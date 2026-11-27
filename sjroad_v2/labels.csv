@@ -1,0 +1,18 @@
+video,crash_s,crash_xy,type,note
+test.mp4,4.5,310:170,vehicle,van and car at the crosswalk (clip starts with 1.8 s of another clip)
+test_videos/test_video_1.mp4,4.0,620:320,vehicle,two cars at a rainy intersection
+test_videos/test_video_2.mp4,8.0,890:360,single,box truck rolls over on a roundabout
+test_videos/test_video_3.mp4,6.7,740:110,vehicle,white car and yellow taxi behind a parked car
+test_videos/test_video_4.mp4,7.6,450:180,vehicle,car hits a motorcycle
+test_videos/test_video_5.mp4,7.0,800:255,vehicle,dark car hits a white car
+test_videos/test_video_6.mp4,6.9,830:305,vehicle,car hits a motorcycle (a truck parks behind a van at the same moment: not the crash)
+test_videos/test_video_7.mp4,4.4,450:250,vehicle,white car hits a parked car then the fence (close-up)
+test_videos/test_video_8.mp4,3.3,415:375,vehicle,SUV hits a white car
+test_videos/test_video_9.mp4,4.1,440:445,single,car hits a pole (the pole falls 2.5 s later)
+test_videos/test_video_10.mp4,3.2,780:220,vehicle,loaded truck hits a car (dust cloud)
+test_videos/test_video_11.mp4,2.6,715:275,vehicle,night: two cars collide on a highway
+test_videos/test_video_12.mp4,3.8,440:190,vehicle,red car and grey SUV
+test_videos/test_video_13.mp4,3.0;9.0,650:310;450:200,single,car hits the railing (3.0) then a parked truck (9.0)
+normal_videos/car-detection.mp4,,,normal,no accident: cars drive through a parking lot (overhead view)
+normal_videos/person-bicycle-car-detection.mp4,,,normal,no accident: car + people + bicycle in a parking lot (overhead view)
+test_videos/test_video_14.mp4,2.5;17.5;35.5;45.6;56.0;77.5;89.0;101.5;113.0;124.0;141.5;154.5;165.0;173.5;184.4;197.0;205.5;216.7;228.2;237.7;249.5;265.5;275.0;285.0;301.3;312.0;333.0;368.5,,vehicle,"6 min compilation of 33 camera views, 28 crashes; times read off frame sheets (+-0.5 s), no positions"

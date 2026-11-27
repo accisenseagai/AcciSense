@@ -1,0 +1,9 @@
+venv/
+__pycache__/
+*.engine
+*.onnx
+incidents/
+runs/
+cache/
+debug_pairs.csv
+*.mp4
