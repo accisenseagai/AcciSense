@@ -50,6 +50,8 @@
     mapView: null,
     mapCameraId: null,
     mapShowResponders: true,
+    myLocation: null,     // { lat, lng, accuracy } from this browser; never stored or sent
+    flyToMe: false,       // "My location" was pressed before the first position arrived
     searchText: "",
     logSearch: "",
     logSeverity: "All severities",
@@ -528,14 +530,64 @@
     else map.setView([13.7565, 121.0583], 13);
     map.on("moveend", () => { state.mapView = { center: map.getCenter(), zoom: map.getZoom() }; });
     leafletMap = map;
+    meLayer = null;
+    drawMyLocation();
+    watchMyLocation();
     if (state.mapCameraId && markers[state.mapCameraId]) markers[state.mapCameraId].openPopup();
+  }
+
+  // ===== Your position on the incident map: the browser's own location, shown only on this screen. It is not
+  // stored or sent anywhere. The browser asks once per site; the watch stops when you leave Maps. =====
+  let locationWatch = null;
+  let meLayer = null;   // { marker, ring } on the current map
+  const PERSON_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><circle cx="12" cy="7.2" r="4.2" fill="currentColor"/><path d="M3.8 21.5c0-4.7 3.7-8.2 8.2-8.2s8.2 3.5 8.2 8.2z" fill="currentColor"/></svg>';
+  function watchMyLocation() {
+    if (locationWatch !== null || !navigator.geolocation) return;
+    locationWatch = navigator.geolocation.watchPosition((position) => {
+      state.myLocation = { lat: position.coords.latitude, lng: position.coords.longitude, accuracy: position.coords.accuracy };
+      drawMyLocation();
+      if (state.flyToMe) { state.flyToMe = false; flyToMe(); }
+    }, (error) => {
+      const denied = error.code === error.PERMISSION_DENIED;
+      if (denied) { stopWatchingLocation(); state.myLocation = null; meLayer?.marker.remove(); meLayer?.ring.remove(); meLayer = null; }   // a timeout keeps the watch going; a refusal ends it and hides the dot
+      if (state.flyToMe || denied) {
+        state.flyToMe = false;
+        showToast("Location not shown", denied ? "Location access is blocked for this site. Allow it in the browser's site settings, then press My location." : "Your location could not be found right now.");
+      }
+    }, { enableHighAccuracy: true, maximumAge: 15000, timeout: 20000 });
+  }
+  function stopWatchingLocation() {
+    if (locationWatch !== null) navigator.geolocation.clearWatch(locationWatch);
+    locationWatch = null;
+  }
+  function drawMyLocation() {
+    const me = state.myLocation;
+    if (!leafletMap || !me) return;
+    const at = [me.lat, me.lng];
+    const note = `<div class="map-popup"><strong>You are here</strong><small>Accurate to about ${Math.round(me.accuracy)} m · only shown on this screen</small></div>`;
+    if (meLayer) {
+      meLayer.marker.setLatLng(at).setPopupContent(note);
+      meLayer.ring.setLatLng(at).setRadius(me.accuracy);
+      return;
+    }
+    const L = window.L;
+    meLayer = {
+      ring: L.circle(at, { radius: me.accuracy, color: "#2f7cf6", weight: 1, opacity: .5, fillColor: "#2f7cf6", fillOpacity: .1, interactive: false }).addTo(leafletMap),
+      marker: L.marker(at, { icon: L.divIcon({ className: "", html: `<span class="me-pin">${PERSON_SVG}</span>`, iconSize: [32, 32], iconAnchor: [16, 16] }), zIndexOffset: 1000, title: "Your location" })
+        .addTo(leafletMap).bindPopup(note)
+    };
+  }
+  function flyToMe() {
+    if (!leafletMap || !state.myLocation) return;
+    leafletMap.flyTo([state.myLocation.lat, state.myLocation.lng], Math.max(leafletMap.getZoom(), 16), { duration: REDUCED_MOTION ? 0 : .8 });
+    meLayer?.marker.openPopup();
   }
 
   function mapsPage() {
     const visibleIncidents = state.incidents.filter((incident) => state.mapSeverities.has(incident.severity));
     const responders = mapResponders();
     return `${pageHeading("Incident map", `<button class="button button-secondary" data-action="map-center">${icon("location", 15)} Show all cameras</button>`)}
-      <div class="map-toolbar"><div class="map-status-line"><span>${escapeHtml(datasetLabel())}</span><i></i><span>${visibleIncidents.length} incidents</span><i></i><span>${state.cameras.length} cameras</span><i></i><span>${responders.length} responders</span></div><div class="map-toolbar-actions"><button class="map-layer-button ${state.mapType === "Traffic" ? "selected" : ""}" data-action="map-type" data-map-type="Traffic">${icon("camera", 15)} Cameras</button><button class="map-layer-button ${state.mapType === "Incident density" ? "selected" : ""}" data-action="map-type" data-map-type="Incident density">${icon("alert", 15)} Incident density</button><button class="map-layer-button ${state.mapShowResponders ? "selected" : ""}" data-action="map-responders" aria-pressed="${state.mapShowResponders}">${icon("plus", 15)} Responders</button><button class="map-tool-button" data-action="map-filter" aria-label="Filter incidents by severity">${icon("filter", 16)}</button></div></div>
+      <div class="map-toolbar"><div class="map-status-line"><span>${escapeHtml(datasetLabel())}</span><i></i><span>${visibleIncidents.length} incidents</span><i></i><span>${state.cameras.length} cameras</span><i></i><span>${responders.length} responders</span></div><div class="map-toolbar-actions"><button class="map-layer-button ${state.mapType === "Traffic" ? "selected" : ""}" data-action="map-type" data-map-type="Traffic">${icon("camera", 15)} Cameras</button><button class="map-layer-button ${state.mapType === "Incident density" ? "selected" : ""}" data-action="map-type" data-map-type="Incident density">${icon("alert", 15)} Incident density</button><button class="map-layer-button" data-action="map-locate" title="Show where you are">${PERSON_SVG.replace('width="15" height="15"', 'width="14" height="14"')} My location</button><button class="map-layer-button ${state.mapShowResponders ? "selected" : ""}" data-action="map-responders" aria-pressed="${state.mapShowResponders}">${icon("plus", 15)} Responders</button><button class="map-tool-button" data-action="map-filter" aria-label="Filter incidents by severity">${icon("filter", 16)}</button></div></div>
       ${state.modal === "map-filters" ? `<div class="map-filter-popover">${["High", "Moderate", "Low"].map((severity) => `<label><input type="checkbox" data-action="map-severity" data-severity="${severity}" ${state.mapSeverities.has(severity) ? "checked" : ""}/>${severityPill(severity)}</label>`).join("")}</div>` : ""}
       <section class="panel map-panel"><div id="leaflet-map" class="leaflet-host" aria-label="Incident map"></div><div class="map-footer"><div class="map-legend"><span><i class="severity-dot high"></i> High</span><span><i class="severity-dot moderate"></i> Moderate</span><span><i class="severity-dot low"></i> Low</span><span><i class="camera-legend-dot"></i> Camera, no incidents</span><span><i class="facility-legend-dot"></i> Responder</span></div><span class="map-updated">Each camera marker shows how many incidents it recorded</span></div></section>
       <section class="panel map-locations-panel"><div class="panel-header"><div><h2>Monitoring areas</h2><p>Barangays covered by this workspace</p></div><span class="fixture-label">${state.locations.length} areas</span></div><div class="map-location-grid">${state.locations.map((location) => `<article class="map-location-card"><strong>${escapeHtml(location.name)}</strong><small>${escapeHtml(location.description)}</small></article>`).join("")}</div></section>`;
@@ -850,7 +902,7 @@
     content.innerHTML = state.page === "dashboard" ? dashboardPage() : state.page === "footage" ? footagePage() : state.page === "maps" ? mapsPage() : state.page === "logs" ? logsPage() : settingsPage();
     if (state.page === "logs") renderLogTable();
     if (state.page === "maps") initMap();
-    else if (leafletMap) { leafletMap.remove(); leafletMap = null; nearestLine = null; }
+    else { if (leafletMap) { leafletMap.remove(); leafletMap = null; nearestLine = null; } stopWatchingLocation(); }
     if (state.page === "footage") {
       const video = $("#camera-video");
       video?.addEventListener("loadedmetadata", () => syncFootageControls());
@@ -1724,6 +1776,14 @@
       case "play-clip": state.recordingClipId = target.dataset.id; renderPage(); $("#camera-video")?.play().catch(() => {}); break;
       case "camera-details": { const camera = getCamera(state.selectedCamera); if (!camera) break; if (window.ACCISENSE_DATA?.enabled && can("admin")) { state.cameraEditId = camera.id; state.modal = "camera-edit"; renderApp(); break; } showToast(`${camera.id} · ${camera.location}`, `${camera.locationDescription || camera.name} · ${isLive() ? `${titleCase(camera.status)}${camera.streamUrl ? " · stream address set" : " · no stream address"}` : `Fixture status: ${camera.status}`}`); break; }
       case "map-camera": state.selectedCamera = target.dataset.camera; setPage("footage"); break;
+      case "map-locate":
+        if (!navigator.geolocation) { showToast("Location not available", "This browser cannot share its location."); break; }
+        if (state.myLocation) { flyToMe(); break; }
+        state.flyToMe = true;
+        stopWatchingLocation();   // start over, so a site that was just allowed is asked again
+        watchMyLocation();
+        showToast("Finding your location…");
+        break;
       case "map-center": state.mapView = null; state.mapCameraId = null; renderPage(); break;
       case "map-responders": state.mapShowResponders = !state.mapShowResponders; renderPage(); break;
       case "map-type": state.mapType = target.dataset.mapType; renderPage(); break;

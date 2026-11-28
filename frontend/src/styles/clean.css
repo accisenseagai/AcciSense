@@ -2000,3 +2000,22 @@ body.glass-ui .global-search-wrap { background: color-mix(in srgb, var(--surface
 }
 /* menus sit over busy content: keep them frostier than the bars so their text stays readable */
 body.glass-ui[data-theme] :is(.popover, .search-results) { background: color-mix(in srgb, var(--surface) 84%, transparent); }
+
+/* ---- incident map: your own position, a blue dot with a person ---- */
+.me-pin {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  color: #fff;
+  border: 3px solid #fff;
+  border-radius: 50%;
+  background: #2f7cf6;
+  box-shadow: 0 2px 8px rgba(16, 24, 40, .35);
+  animation: mePulse 2.6s var(--ease) infinite;
+}
+@keyframes mePulse {
+  0% { box-shadow: 0 2px 8px rgba(16, 24, 40, .35), 0 0 0 0 rgba(47, 124, 246, .45); }
+  70%, 100% { box-shadow: 0 2px 8px rgba(16, 24, 40, .35), 0 0 0 14px rgba(47, 124, 246, 0); }
+}
+.map-layer-button svg { flex: none; }
