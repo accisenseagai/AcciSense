@@ -23,8 +23,9 @@ AcciSense watches existing road CCTV cameras, detects vehicle accidents, and put
 | Operator | Also call responders, mark incidents checked, edit responders |
 | Admin | Also create staff accounts, change roles, remove access, and edit Twilio settings and camera positions |
 
-- **New staff:** an admin opens Settings, then Users, fills in name, email and role, and clicks Create account. The dashboard shows a one-time link. Send it privately. The person opens it and chooses their own password. Links expire after about an hour (Supabase Auth email OTP setting).
-- **Forgotten password:** an admin clicks "Password link" next to the person.
+- **New staff:** an admin opens Settings, then Users, fills in name, email and role, and clicks "Create and email invite". The person gets an email from the AcciSense Gmail account with a one-time link, opens it and chooses their own password. Links expire after about an hour (Supabase Auth email OTP setting). If the email can't be sent, the dashboard shows the link to pass on by hand.
+- **Email setup:** in Supabase, open Edge Functions, then Secrets, and add `GMAIL_USER` (the Gmail address that sends) and `GMAIL_APP_PASSWORD` (a Google app password for that account: Google Account, Security, 2-Step Verification, App passwords). Gmail allows about 500 emails a day.
+- **Forgotten password:** an admin clicks "Send password link" next to the person.
 - **Remove access:** switch the person off. It takes effect at once. Accounts are kept so the incident history still shows who did what.
 - **Keep public sign-ups off** (Supabase, then Authentication, then Sign In / Providers). Accounts come only from admins.
 - **First admin:** created once by the `alerts` function's `bootstrap-admin` action, which needs the database trigger secret and refuses when an admin already exists.

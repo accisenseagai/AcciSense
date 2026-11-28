@@ -21,6 +21,7 @@
 // Test mode (default on): every SMS / call goes to the test numbers instead; the real recipient is only logged.
 // Deployed with verify_jwt = false: this code authorizes every request itself.
 import { createClient } from "npm:@supabase/supabase-js@2";
+import nodemailer from "npm:nodemailer@6";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_KEY = (() => {
@@ -193,6 +194,39 @@ const NEEDS: Record<string, string> = {
 const validOrigin = (o: unknown) => typeof o === "string" && /^(https:\/\/[a-z0-9.-]+|http:\/\/(localhost|127\.0\.0\.1)(:\d+)?)$/i.test(o);
 const validEmail = (e: unknown) => typeof e === "string" && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
 
+// ---- account emails, sent from a Gmail account (Edge Function secrets GMAIL_USER and GMAIL_APP_PASSWORD) ----
+// Gmail needs an app password (Google account -> Security -> 2-Step Verification -> App passwords), not the normal one.
+// Port 465 (TLS): Supabase Edge Functions block outbound 25 and 587.
+const GMAIL_USER = Deno.env.get("GMAIL_USER") ?? "";
+const GMAIL_APP_PASSWORD = (Deno.env.get("GMAIL_APP_PASSWORD") ?? "").replace(/\s+/g, "");
+const esc = (v: string) => v.replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c]!));
+
+async function sendAccountEmail(to: string, name: string, link: string, kind: "invite" | "reset", role: string, invitedBy: string | null) {
+  if (!GMAIL_USER || !GMAIL_APP_PASSWORD) return { sent: false, error: "email is not set up (GMAIL_USER / GMAIL_APP_PASSWORD secrets)" };
+  const subject = kind === "invite" ? "Your AcciSense staff account" : "Set a new AcciSense password";
+  const intro = kind === "invite"
+    ? `${invitedBy ? `${invitedBy} added you` : "You were added"} to AcciSense, the traffic incident dashboard, as ${role}.`
+    : "An admin created a link for you to set a new AcciSense password.";
+  const text = `Hello ${name},\n\n${intro}\n\nOpen this link and choose your password:\n${link}\n\nThe link works once and expires in about an hour. If you did not expect this email, ignore it.\n\nAcciSense`;
+  const html = `<div style="font-family:Segoe UI,Arial,sans-serif;font-size:15px;color:#202124;max-width:520px">
+    <p>Hello ${esc(name)},</p><p>${esc(intro)}</p>
+    <p><a href="${esc(link)}" style="display:inline-block;padding:12px 20px;border-radius:12px;background:#d9fa57;color:#1d2606;text-decoration:none;font-weight:600">Choose your password</a></p>
+    <p style="color:#5f6368;font-size:13px">The link works once and expires in about an hour. If you did not expect this email, ignore it.</p></div>`;
+  try {
+    const mailer = nodemailer.createTransport({ host: "smtp.gmail.com", port: 465, secure: true, auth: { user: GMAIL_USER, pass: GMAIL_APP_PASSWORD } });
+    await mailer.sendMail({ from: `AcciSense <${GMAIL_USER}>`, to, subject, text, html });
+    return { sent: true, error: null };
+  } catch (error) {
+    return { sent: false, error: String((error as Error)?.message ?? error) };
+  }
+}
+
+async function staffName(userId: string | null) {
+  if (!userId) return null;
+  const { data } = await db.from("staff").select("full_name").eq("user_id", userId).maybeSingle();
+  return data?.full_name ?? null;
+}
+
 // One-time link that opens the dashboard, which verifies the token hash and asks for a password.
 async function accountLink(email: string, origin: string) {
   let res = await db.auth.admin.generateLink({ type: "invite", email });
@@ -216,11 +250,14 @@ async function inviteStaff(payload: Record<string, any>, createdBy: string | nul
   if (!validEmail(email)) return json({ error: "enter a valid email address" }, 400);
   if (!ROLES.includes(role)) return json({ error: "role must be viewer, operator or admin" }, 400);
   if (!validOrigin(payload.origin)) return json({ error: "invalid dashboard address" }, 400);
+  const fullName = String(payload.full_name ?? "").trim() || email;
   const { userId, link } = await accountLink(email, payload.origin);
-  const { error } = await db.from("staff").upsert({ user_id: userId, email, full_name: String(payload.full_name ?? "").trim() || email,
+  const { error } = await db.from("staff").upsert({ user_id: userId, email, full_name: fullName,
                                                     role, active: true, created_by: createdBy }, { onConflict: "user_id" });
   if (error) return json({ error: error.message }, 500);
-  return json({ ok: true, link, user_id: userId });
+  const mail = await sendAccountEmail(email, fullName, link, "invite", role, await staffName(createdBy));
+  // the one-time link leaves the server only when it could not be emailed, so the admin can pass it on by hand
+  return json({ ok: true, user_id: userId, emailed: mail.sent, email_error: mail.error, link: mail.sent ? undefined : link });
 }
 
 async function activeAdmins() {
@@ -269,10 +306,11 @@ async function handle(req: Request): Promise<Response> {
   if (payload.action === "invite-staff") return inviteStaff(payload, userId);
   if (payload.action === "reset-link") {
     if (!validOrigin(payload.origin)) return json({ error: "invalid dashboard address" }, 400);
-    const { data: target } = await db.from("staff").select("email").eq("user_id", payload.user_id).maybeSingle();
+    const { data: target } = await db.from("staff").select("email, full_name, role").eq("user_id", payload.user_id).maybeSingle();
     if (!target) return json({ error: "no such staff member" }, 404);
     const { link } = await accountLink(target.email, payload.origin);
-    return json({ ok: true, link });
+    const mail = await sendAccountEmail(target.email, target.full_name, link, "reset", target.role, null);
+    return json({ ok: true, emailed: mail.sent, email_error: mail.error, link: mail.sent ? undefined : link });
   }
   if (payload.action === "update-staff") {
     const changes: Record<string, unknown> = {};

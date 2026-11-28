@@ -638,10 +638,10 @@
         <span class="staff-ident"><strong>${escapeHtml(row.full_name)}${row.user_id === state.staff?.user_id ? " (you)" : ""}</strong><small>${escapeHtml(row.email)}</small></span>
         ${roleSelect(row)}
         <button class="switch ${row.active ? "on" : ""}" role="switch" aria-checked="${row.active}" data-action="staff-active" data-user="${escapeHtml(row.user_id)}" aria-label="${escapeHtml(row.full_name)} has access"><span></span></button>
-        <button class="button button-table" data-action="staff-reset" data-user="${escapeHtml(row.user_id)}">${icon("refresh", 13)} Password link</button></div>`).join("");
-    const invite = state.staffInvite ? `<div class="invite-link"><span><strong>Link for ${escapeHtml(state.staffInvite.email)}</strong><small>Send it privately, for example in a direct message. It works once and expires (Supabase default: 1 hour). They open it and choose their own password.</small></span><input readonly value="${escapeHtml(state.staffInvite.link)}" aria-label="One-time link" onfocus="this.select()"/><button class="button button-primary" data-action="copy-invite">${icon("download", 14)} Copy</button></div>` : "";
+        <button class="button button-table" data-action="staff-reset" data-user="${escapeHtml(row.user_id)}" title="Emails a one-time link to set a new password">${icon("refresh", 13)} Send password link</button></div>`).join("");
+    const invite = state.staffInvite ? `<div class="invite-link"><span><strong>Link for ${escapeHtml(state.staffInvite.email)}</strong><small>${state.staffInvite.error ? `The email was not sent (${escapeHtml(state.staffInvite.error)}). ` : ""}Send it privately, for example in a direct message. It works once and expires in about an hour. They open it and choose their own password.</small></span><input readonly value="${escapeHtml(state.staffInvite.link)}" aria-label="One-time link" onfocus="this.select()"/><button class="button button-primary" data-action="copy-invite">${icon("download", 14)} Copy</button></div>` : "";
     return `<div class="settings-grid"><section class="panel settings-card runs-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("users", 17)}</span><div><h2>Staff accounts</h2><p>Viewer: sees incidents. Operator: also calls responders, marks incidents checked and edits responders. Admin: also manages staff, Twilio and camera locations.</p></div></div>
-      <form id="staff-invite-form" class="staff-row add-row"><input name="full_name" placeholder="Full name" required aria-label="Full name" maxlength="80"/><input name="email" type="email" placeholder="Email" required aria-label="Email" maxlength="120"/><select name="role" aria-label="Role"><option value="viewer">Viewer</option><option value="operator" selected>Operator</option><option value="admin">Admin</option></select><button class="button button-primary" type="submit">${icon("plus", 14)} Create account</button></form>
+      <form id="staff-invite-form" class="staff-row add-row"><input name="full_name" placeholder="Full name" required aria-label="Full name" maxlength="80"/><input name="email" type="email" placeholder="Email" required aria-label="Email" maxlength="120"/><select name="role" aria-label="Role"><option value="viewer">Viewer</option><option value="operator" selected>Operator</option><option value="admin">Admin</option></select><button class="button button-primary" type="submit">${icon("plus", 14)} Create and email invite</button></form>
       ${invite}
       <div class="staff-list">${rows}</div>
       <p class="local-note">Deactivating someone removes their access at once. Accounts are never deleted here, so incident history keeps who did what.</p></section></div>`;
@@ -650,8 +650,9 @@
   async function staffAction(payload, okTitle) {
     try {
       const result = await window.ACCISENSE_DATA.alerts(payload);
-      if (result.link) state.staffInvite = { email: payload.email || state.staffList.find((r) => r.user_id === payload.user_id)?.email || "", link: result.link };
-      showToast(okTitle);
+      const email = payload.email || state.staffList.find((r) => r.user_id === payload.user_id)?.email || "";
+      state.staffInvite = result.link ? { email, link: result.link, error: result.email_error || "" } : null;
+      showToast(result.emailed ? `${okTitle}: email sent` : okTitle, result.emailed ? `The link went to ${email}.` : result.link ? "Email not sent: copy the link below." : "");
     } catch (error) {
       showToast("Not changed", error.message);
     }
