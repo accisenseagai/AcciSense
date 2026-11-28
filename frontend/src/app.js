@@ -185,6 +185,31 @@
     return `<div class="popover profile-popover"><div class="profile-card"><span class="avatar">${escapeHtml(who().initials)}</span><span><strong>${escapeHtml(who().name)}</strong><small>${escapeHtml(who().role)}</small></span></div><button data-action="open-account">${icon("users", 16)} Account preferences</button><button data-action="keyboard-shortcuts">${icon("keyboard", 16)} Keyboard shortcuts <kbd>⌘ K</kbd></button><div class="popover-divider"></div><button data-action="about">${icon("spark", 16)} About AcciSense</button>${state.staff ? `<div class="popover-divider"></div><button data-action="sign-out">${icon("arrow", 16)} Sign out</button>` : ""}</div>`;
   }
 
+  // ===== Scrolling: eased wheel scrolling (Lenis), cards that fade up as they come into view, a lifted top bar =====
+  const REDUCED_MOTION = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  // areas with their own scrolling keep native wheel behaviour
+  const OWN_SCROLL = ".incident-drawer, .modal-card, .popover, .responder-list, .map-popup, .leaflet-container, .search-results, .logs-table-wrap, .map-filter-popover, .camera-list, select";
+  let lenis = null;
+  function startSmoothScroll() {
+    addEventListener("scroll", () => document.body.classList.toggle("scrolled", scrollY > 8), { passive: true });
+    if (!window.Lenis || REDUCED_MOTION) return;
+    lenis = new window.Lenis({ duration: 1.1, easing: (t) => 1 - Math.pow(1 - t, 4), smoothWheel: true, prevent: (node) => Boolean(node.closest?.(OWN_SCROLL)) });
+    const frame = (time) => { lenis.raf(time); requestAnimationFrame(frame); };
+    requestAnimationFrame(frame);
+  }
+  const scrollToTop = () => (lenis ? lenis.scrollTo(0, { duration: .6 }) : scrollTo({ top: 0, behavior: REDUCED_MOTION ? "auto" : "smooth" }));
+
+  // Only after a page change: live refreshes redraw the page without hiding anything.
+  function revealBelowFold() {
+    if (REDUCED_MOTION || !("IntersectionObserver" in window)) return;
+    const fold = scrollY + innerHeight;   // measured in page coordinates: the scroll back to the top is still running
+    const items = $$("#page-content :is(.panel, .metric-card, .settings-card, .map-location-card)").filter((el) => el.getBoundingClientRect().top + scrollY > fold);
+    const seen = new IntersectionObserver((entries) => entries.forEach((entry) => {
+      if (entry.isIntersecting) { entry.target.classList.add("in-view"); seen.unobserve(entry.target); }
+    }), { rootMargin: "0px 0px -6% 0px" });
+    items.forEach((el) => { el.classList.add("reveal"); seen.observe(el); });
+  }
+
   function setPage(page) {
     state.page = page;
     state.modal = null;
@@ -192,7 +217,8 @@
     state.drawerIncidentId = null;
     renderApp();
     $("#page-content")?.classList.add("page-in");
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    revealBelowFold();
+    scrollToTop();
   }
 
   function pageHeading(title, action = "") {
@@ -750,10 +776,16 @@
     state.toastTimer = setTimeout(() => { if (host) host.innerHTML = ""; }, 3600);
   }
 
+  function holdPageScroll() {
+    if (!lenis) return;
+    if (state.drawerIncidentId || (state.modal && !["notifications", "profile", "map-filters"].includes(state.modal))) lenis.stop(); else lenis.start();
+  }
+
   function renderOverlay() {
     const root = $("#overlay-root");
     if (!root) return;
     root.innerHTML = `<div id="toast-region" class="toast-region"></div>${state.drawerIncidentId ? drawerMarkup(state.drawerIncidentId) : ""}${state.modal && state.modal !== "notifications" && state.modal !== "profile" && state.modal !== "map-filters" ? modalMarkup() : ""}`;
+    holdPageScroll();
   }
 
   const MEDICAL_CLASS = { IMMEDIATE: "high", URGENT: "moderate", CHECK: "low" };
@@ -1524,5 +1556,6 @@
     }
   });
 
+  startSmoothScroll();
   boot();
 })();

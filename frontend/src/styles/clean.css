@@ -1743,3 +1743,27 @@ body[data-theme="light"] .toast-check { color: var(--accent-text); background: v
   .staff-row, .staff-row.add-row, .invite-link { grid-template-columns: 1fr 1fr; }
   .staff-ident, .invite-link > span { grid-column: 1 / -1; }
 }
+
+/* ---- scrolling: Lenis base rules, reveal on scroll, lifted top bar ---- */
+html { scroll-behavior: auto; }
+html.lenis, html.lenis body { height: auto; }
+.lenis:not(.lenis-autoToggle).lenis-stopped { overflow: clip; }
+.lenis.lenis-smooth iframe { pointer-events: none; }
+.incident-drawer, .modal-card, .responder-list, .logs-table-wrap, .search-results { overscroll-behavior: contain; }
+
+.reveal {
+  opacity: 0;
+  transform: translateY(16px);
+  transition: opacity .55s var(--ease), transform .55s var(--ease);
+}
+.reveal.in-view {
+  opacity: 1;
+  transform: none;
+}
+
+.topbar { transition: box-shadow .22s var(--ease), background-color .22s var(--ease); }
+body.scrolled .topbar { box-shadow: 0 10px 30px rgba(23, 27, 31, .10); }
+body[data-theme="dark"].scrolled .topbar { box-shadow: 0 10px 30px rgba(0, 0, 0, .35); }
+
+/* thin scrollbars that match the surfaces */
+* { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--text) 22%, transparent) transparent; }
