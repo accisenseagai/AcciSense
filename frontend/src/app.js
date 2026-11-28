@@ -23,7 +23,7 @@
     theme: "light",                                // what is shown: themePref, or the system's choice
     settingsTab: "General",
     incidents: MOCKS.incidents.map((incident) => ({ ...incident })),
-    notifications: MOCKS.notifications.map((notice) => ({ ...notice })),
+    notifications: MOCKS.notifications.filter((notice) => !safeStore.get("dismissedNotices", []).includes(notice.id)).map((notice) => ({ ...notice })),
     locations: MOCKS.locations.map((location) => ({ ...location })),
     cameras: MOCKS.cameras.map((camera) => ({ ...camera })),
     facilities: MOCKS.facilities.map((facility) => ({ ...facility })),
@@ -35,7 +35,8 @@
     auth: window.ACCISENSE_DATA?.currentUser?.() || null,
     alertSettings: null,
     responders: [],
-    alertLog: [],         // Twilio SMS and call attempts (notifications table); the bell uses state.notifications
+    alertLog: [],
+    cameraSources: {},    // camera id -> { rtsp_url, rtsp_tcp }; admins only         // Twilio SMS and call attempts (notifications table); the bell uses state.notifications
     nearestCache: {},
     alertResponderId: null,
     alertBusy: false,
@@ -71,7 +72,9 @@
     footagePlaying: false,
     footageLive: true,
     footageVolume: true,
-    cameraEditId: null,   // camera settings dialog: the camera being edited, null for a new one
+    cameraEditId: null,
+    cameraDeleteId: null,   // camera waiting for the delete confirmation
+    noticePage: 1,   // camera settings dialog: the camera being edited, null for a new one
     mapType: "Traffic",
     chartRange: "Last 7 days",
     footageProgress: 0,
@@ -129,6 +132,8 @@
     location: '<path d="M12 21s7-4.4 7-11a7 7 0 1 0-14 0c0 6.6 7 11 7 11Z"/><circle cx="12" cy="10" r="2"/>',
     monitor: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
     logout: '<path d="M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4"/><path d="m15 8 4 4-4 4M19 12H9"/>',
+    trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/>',
+    history: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/>',
     keyboard: '<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M8 13h.01M12 13h.01M16 13h.01M8 16h8"/>'
   };
   function icon(name, size = 18, extra = "") {
@@ -186,16 +191,17 @@
     </aside>`;
   }
 
-  let bellCount = 0;   // unread count at the last draw: the bell swings only when it goes up
+  let bellCount = 0;
+  let menuOpening = false;   // the open animation plays when a menu opens, not when it redraws (paging, removing)   // unread count at the last draw: the bell swings only when it goes up
   function topbar() {
     const unread = state.notifications.filter((notice) => notice.unread).length;
-    queueMicrotask(() => { bellCount = unread; });
+    queueMicrotask(() => { bellCount = unread; menuOpening = false; });
     return `<header class="topbar">
       <button class="mobile-menu icon-button" data-action="mobile-menu" aria-label="Toggle navigation">${icon("menu", 19)}</button>
       <div class="global-search-wrap">${icon("search", 17)}<input id="global-search" type="search" value="${escapeHtml(state.searchText)}" placeholder="Search incidents, cameras, settings…" autocomplete="off" aria-label="Search incidents, cameras, responders and settings"/><div id="search-results" class="search-results" hidden></div></div>
       <div class="topbar-actions">
         <span class="topbar-date">${icon("calendar", 15)} <span>${new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric", year: "numeric" }).format(new Date())}</span><span class="fixture-indicator">${isLive() ? "Live" : "Fixture"}</span></span>
-        <div class="topbar-popover-wrap"><button class="notification-button ${unread ? "has-unread" : ""} ${unread > bellCount ? "ring" : ""} ${state.modal === "notifications" ? "open" : ""}" data-action="toggle-notifications" aria-label="Notifications, ${unread} unread" aria-expanded="${state.modal === "notifications"}">${icon("bell", 18)}${unread ? `<span class="notification-badge">${unread > 99 ? "99+" : unread}</span>` : ""}</button>${state.modal === "notifications" ? notificationPopover() : ""}</div>
+        <div class="topbar-popover-wrap"><button class="notification-button ${unread ? "has-unread" : ""} ${unread > bellCount ? "ring" : ""} ${state.modal === "notifications" ? "open" : ""}" data-action="toggle-notifications" aria-label="Notifications, ${unread} unread" aria-expanded="${state.modal === "notifications"}">${icon("bell", 18)}<span class="bell-label">${unread ? `${unread > 99 ? "99+" : unread} new` : "Alerts"}</span>${unread ? `<span class="notification-badge">${unread > 99 ? "99+" : unread}</span>` : ""}</button>${state.modal === "notifications" ? notificationPopover() : ""}</div>
         <div class="topbar-popover-wrap profile-wrap"><button class="profile-button ${state.modal === "profile" ? "open" : ""}" data-action="toggle-profile" aria-expanded="${state.modal === "profile"}"><span class="avatar avatar-small">${escapeHtml(who().initials)}</span><span class="profile-name">${escapeHtml(who().name)}</span>${icon("chevron", 14)}</button>${state.modal === "profile" ? profilePopover() : ""}</div>
       </div>
     </header>`;
@@ -209,12 +215,22 @@
     if (bar) bar.outerHTML = topbar(); else renderApp();
   }
 
+  const NOTICES_PER_PAGE = 5;
   function notificationPopover() {
-    return `<div class="popover notification-popover"><div class="popover-head"><div><strong>Notifications</strong><span>${state.notifications.filter((item) => item.unread).length} unread</span></div><button class="text-button" data-action="mark-all-read">Mark all read</button></div><div class="notification-list">${state.notifications.map((item) => `<button class="notification-item ${item.unread ? "unread" : ""}" data-action="open-notification" data-id="${item.id}"><span class="notification-icon ${item.icon}">${icon(item.icon === "alert" ? "alert" : item.icon === "camera" ? "camera" : "check", 15)}</span><span class="notification-copy"><strong>${escapeHtml(item.title)}</strong><span>${escapeHtml(item.text)}</span><small>${escapeHtml(item.time)}</small></span>${item.unread ? '<span class="unread-dot"></span>' : ""}</button>`).join("")}</div><button class="popover-footer-button" data-action="open-logs">View incident logs ${icon("arrow", 14)}</button></div>`;
+    const items = state.notifications;
+    const unread = items.filter((item) => item.unread).length;
+    const pages = Math.max(1, Math.ceil(items.length / NOTICES_PER_PAGE));
+    state.noticePage = Math.min(Math.max(1, state.noticePage), pages);
+    const shown = items.slice((state.noticePage - 1) * NOTICES_PER_PAGE, state.noticePage * NOTICES_PER_PAGE);
+    const row = (item) => `<div class="notification-item ${item.unread ? "unread" : ""}"><button class="notification-open" data-action="open-notification" data-id="${escapeHtml(item.id)}"><span class="notification-icon ${item.icon}">${icon(item.icon === "alert" ? "alert" : item.icon === "camera" ? "camera" : "check", 15)}</span><span class="notification-copy"><strong>${escapeHtml(item.title)}</strong><span>${escapeHtml(item.text)}</span><small>${escapeHtml(item.time)}</small></span>${item.unread ? '<span class="unread-dot"></span>' : ""}</button><button class="notification-remove" data-action="remove-notification" data-id="${escapeHtml(item.id)}" aria-label="Remove this notification" title="Remove">${icon("close", 14)}</button></div>`;
+    const body = items.length ? shown.map(row).join("")
+      : `<div class="notification-empty"><span>${icon("check", 18)}</span><strong>You're all caught up</strong><small>New incidents show up here.</small></div>`;
+    const pager = pages > 1 ? `<div class="notification-pager"><button class="icon-button" data-action="notice-page" data-step="-1" ${state.noticePage === 1 ? "disabled" : ""} aria-label="Newer notifications">${icon("chevronLeft", 15)}</button><span>Page ${state.noticePage} of ${pages}</span><button class="icon-button" data-action="notice-page" data-step="1" ${state.noticePage === pages ? "disabled" : ""} aria-label="Older notifications">${icon("chevronRight", 15)}</button></div>` : "";
+    return `<div class="popover notification-popover ${menuOpening ? "opening" : ""}"><div class="popover-head"><div><strong>Notifications</strong><span>${unread ? `${unread} unread` : `${items.length} total`}</span></div><div class="popover-head-actions">${unread ? `<button class="text-button" data-action="mark-all-read">Mark all read</button>` : ""}${items.length ? `<button class="text-button danger-text" data-action="clear-notifications">Clear all</button>` : ""}</div></div><div class="notification-list">${body}</div>${pager}<button class="popover-footer-button" data-action="open-logs">View incident logs ${icon("arrow", 14)}</button></div>`;
   }
 
   function profilePopover() {
-    return `<div class="popover profile-popover"><div class="profile-card"><span class="avatar">${escapeHtml(who().initials)}</span><span><strong>${escapeHtml(who().name)}</strong><small>${escapeHtml(who().role)}</small></span></div><button data-action="open-account">${icon("users", 16)} Account preferences</button><div class="popover-divider"></div><button data-action="about">${icon("spark", 16)} About AcciSense</button>${state.staff ? `<div class="popover-divider"></div><button data-action="sign-out">${icon("arrow", 16)} Sign out</button>` : ""}</div>`;
+    return `<div class="popover profile-popover ${menuOpening ? "opening" : ""}"><div class="profile-card"><span class="avatar">${escapeHtml(who().initials)}</span><span><strong>${escapeHtml(who().name)}</strong><small>${escapeHtml(who().role)}</small></span></div><button data-action="open-account">${icon("users", 16)} Account preferences</button>${state.staff ? `<div class="popover-divider"></div><button data-action="sign-out">${icon("arrow", 16)} Sign out</button>` : ""}</div>`;
   }
 
   // ===== Scrolling: eased wheel scrolling (Lenis), cards that fade up as they come into view, a lifted top bar =====
@@ -256,6 +272,7 @@
   }
 
   function setPage(page) {
+    if (page !== "dashboard") rememberVisit({ kind: "page", id: page });
     state.page = page;
     state.modal = null;
     state.searchText = "";
@@ -382,7 +399,7 @@
     const detailsLabel = isLive() && can("admin") ? "Camera settings" : "Camera details";
     return `${pageHeading("Footage", action)}
       <div class="toolbar footage-toolbar"><div class="segmented pill-tabs" data-seg="camera-status" aria-label="Filter camera status"><span class="seg-indicator" aria-hidden="true"></span><span class="seg-hover" aria-hidden="true"></span><button class="${state.cameraStatus === "all" ? "selected" : ""}" data-action="camera-filter-status" data-status="all">All cameras <span>${state.cameras.length}</span></button><button class="${state.cameraStatus === "online" ? "selected" : ""}" data-action="camera-filter-status" data-status="online">Online <span>${state.cameras.filter((item) => item.status === "live").length}</span></button><button class="${state.cameraStatus === "attention" ? "selected" : ""}" data-action="camera-filter-status" data-status="attention">Needs attention <span>${state.cameras.filter((item) => item.status !== "live").length}</span></button></div>${state.footageLive ? "" : `<label class="toolbar-select">${icon("clock", 15)}<select id="footage-range" aria-label="Recording time range"><option ${state.footageRange === "Last 24 hours" ? "selected" : ""}>Last 24 hours</option><option ${state.footageRange === "Last 7 days" ? "selected" : ""}>Last 7 days</option><option ${state.footageRange === "Last 30 days" ? "selected" : ""}>Last 30 days</option></select>${icon("chevron", 13)}</label>`}<label class="toolbar-search">${icon("search", 15)}<input id="camera-filter" type="search" value="${escapeHtml(state.footageSearch)}" placeholder="Search cameras…"/></label><button class="button button-quiet" data-action="export-footage">${icon("download", 15)} Export frame</button></div>
-      <div class="footage-layout"><section class="panel camera-list-panel"><div class="panel-header"><div><h2>Camera list</h2><p>${cameraList.length} configured</p></div><button class="icon-button" data-action="refresh-cameras" aria-label="Refresh camera list">${icon("refresh", 15)}</button></div><div class="camera-list">${cameraList.length ? cameraList.map((item) => `<button class="camera-list-item ${state.selectedCamera === item.id ? "selected" : ""}" data-action="select-camera" data-camera="${item.id}"><span class="camera-row-icon">${icon("camera", 16)}</span><span class="camera-row-copy"><strong>${escapeHtml(item.id)} <i class="status-dot ${item.status === "live" ? "online" : item.status === "offline" ? "offline" : "maintenance"}"></i></strong><small>${escapeHtml(item.location)} · ${escapeHtml(item.name)}</small></span>${icon("chevronRight", 14)}</button>`).join("") : '<div class="empty-state small-empty"><span class="empty-icon">' + icon("search", 19) + '</span><strong>No cameras found</strong><small>Try a different search or filter.</small></div>'}</div><div class="camera-list-footer"><span class="status-dot online"></span> ${state.cameras.filter((item) => item.status === "live").length} live</div></section>
+      <div class="footage-layout"><section class="panel camera-list-panel"><div class="panel-header"><div><h2>Camera list</h2><p>${cameraList.length} configured</p></div><button class="icon-button" data-action="refresh-cameras" aria-label="Refresh camera list">${icon("refresh", 15)}</button></div><div class="camera-list">${cameraList.length ? cameraList.map((item) => `<div class="camera-list-row"><button class="camera-list-item ${state.selectedCamera === item.id ? "selected" : ""}" data-action="select-camera" data-camera="${item.id}"><span class="camera-row-icon">${icon("camera", 16)}</span><span class="camera-row-copy"><strong>${escapeHtml(item.id)} <i class="status-dot ${item.status === "live" ? "online" : item.status === "offline" ? "offline" : "maintenance"}"></i></strong><small>${escapeHtml(item.location)} · ${escapeHtml(item.name)}</small></span>${icon("chevronRight", 14)}</button>${can("admin") ? `<button class="camera-delete" data-action="ask-delete-camera" data-camera="${escapeHtml(item.id)}" aria-label="Delete ${escapeHtml(item.id)}" title="Delete camera">${icon("trash", 15)}</button>` : ""}</div>`).join("") : '<div class="empty-state small-empty"><span class="empty-icon">' + icon("search", 19) + '</span><strong>No cameras found</strong><small>Try a different search or filter.</small></div>'}</div><div class="camera-list-footer"><span class="status-dot online"></span> ${state.cameras.filter((item) => item.status === "live").length} live</div></section>
         <section class="panel video-panel"><div class="video-panel-header"><div><div class="video-title-row"><span class="live-indicator ${camera.status !== "live" ? "is-offline" : ""}"><i></i>${escapeHtml(cameraState(camera))}</span><span class="camera-ref">${escapeHtml(camera.id)}</span><span class="stream-mode-badge">${state.footageLive ? "Live view" : `Recordings · ${escapeHtml(state.footageRange)}`}</span></div><h2>${escapeHtml(camera.name)} <span>· ${escapeHtml(camera.location)}</span></h2><p class="location-context">${escapeHtml(camera.locationDescription || "")}</p></div><button class="icon-button" data-action="camera-details" aria-label="${detailsLabel}" title="${detailsLabel}">${icon(detailsLabel === "Camera settings" ? "settings" : "more", 17)}</button></div>
         <div class="video-frame" data-camera-id="${camera.id}">${frame}</div>
         <div class="video-controls"><button class="video-control-button primary-control" data-action="toggle-play" aria-label="${state.footagePlaying ? "Pause" : "Play"}">${icon(state.footagePlaying ? "pause" : "play", 17)}</button><span class="video-time" data-video-position>--:--</span><input class="scrubber" id="footage-seek" type="range" min="0" max="100" value="${state.footageProgress}" aria-label="Seek video" disabled/><span class="video-time" data-video-duration>--:--</span><button class="video-control-button" data-action="toggle-volume" aria-label="Toggle audio">${icon(state.footageVolume ? "volume" : "volumeOff", 16)}</button><button class="video-control-button" data-action="fullscreen">${icon("fullscreen", 16)}<span class="sr-only">Toggle full screen</span></button></div>
@@ -621,7 +638,7 @@
     const visibleIncidents = state.incidents.filter((incident) => state.mapSeverities.has(incident.severity));
     const responders = mapResponders();
     return `${pageHeading("Incident map", `<button class="button button-secondary" data-action="map-center">${icon("location", 15)} Show all cameras</button>`)}
-      <div class="map-toolbar"><div class="map-status-line"><span>${escapeHtml(datasetLabel())}</span><i></i><span>${visibleIncidents.length} incidents</span><i></i><span>${state.cameras.length} cameras</span><i></i><span>${responders.length} responders</span></div><div class="map-toolbar-actions"><button class="map-layer-button ${state.mapType === "Traffic" ? "selected" : ""}" data-action="map-type" data-map-type="Traffic">${icon("camera", 15)} Cameras</button><button class="map-layer-button ${state.mapType === "Incident density" ? "selected" : ""}" data-action="map-type" data-map-type="Incident density">${icon("alert", 15)} Incident density</button><button class="map-layer-button" data-action="map-locate" title="Show where you are">${PERSON_SVG.replace('width="15" height="15"', 'width="14" height="14"')} My location</button><button class="map-layer-button ${state.mapShowResponders ? "selected" : ""}" data-action="map-responders" aria-pressed="${state.mapShowResponders}">${icon("plus", 15)} Responders</button><button class="map-tool-button" data-action="map-filter" aria-label="Filter incidents by severity">${icon("filter", 16)}</button></div></div>
+      <div class="map-toolbar"><div class="map-status-line"><span>${escapeHtml(datasetLabel())}</span><i></i><span>${visibleIncidents.length} incidents</span><i></i><span>${state.cameras.length} cameras</span><i></i><span>${responders.length} responders</span></div><div class="map-toolbar-actions tool-group"><div class="segmented pill-tabs compact" data-seg="map-type" role="radiogroup" aria-label="Map layer"><span class="seg-indicator" aria-hidden="true"></span><span class="seg-hover" aria-hidden="true"></span><button role="radio" aria-checked="${state.mapType === "Traffic"}" class="${state.mapType === "Traffic" ? "selected" : ""}" data-action="map-type" data-map-type="Traffic">${icon("camera", 15)} Cameras</button><button role="radio" aria-checked="${state.mapType === "Incident density"}" class="${state.mapType === "Incident density" ? "selected" : ""}" data-action="map-type" data-map-type="Incident density">${icon("layers", 15)} Incident density</button></div><span class="tool-sep" aria-hidden="true"></span><button class="tool-chip ${state.mapShowResponders ? "on" : ""}" data-action="map-responders" aria-pressed="${state.mapShowResponders}">${icon("plus", 15)} Responders</button><button class="tool-chip ${state.myLocation ? "on" : ""}" data-action="map-locate" title="Show where you are">${PERSON_SVG.replace('width="15" height="15"', 'width="15" height="15"')} My location</button><button class="tool-chip icon-only ${state.mapSeverities.size < 3 ? "on" : ""}" data-action="map-filter" aria-label="Filter incidents by severity" title="Filter by severity">${icon("filter", 15)}${state.mapSeverities.size < 3 ? `<span class="chip-count">${state.mapSeverities.size}</span>` : ""}</button></div></div>
       ${state.modal === "map-filters" ? `<div class="map-filter-popover">${["High", "Moderate", "Low"].map((severity) => `<label><input type="checkbox" data-action="map-severity" data-severity="${severity}" ${state.mapSeverities.has(severity) ? "checked" : ""}/>${severityPill(severity)}</label>`).join("")}</div>` : ""}
       <section class="panel map-panel"><div id="leaflet-map" class="leaflet-host" aria-label="Incident map"></div><div class="map-footer"><div class="map-legend"><span><i class="severity-dot high"></i> High</span><span><i class="severity-dot moderate"></i> Moderate</span><span><i class="severity-dot low"></i> Low</span><span><i class="camera-legend-dot"></i> Camera, no incidents</span><span><i class="facility-legend-dot"></i> Responder</span></div><span class="map-updated">Each camera marker shows how many incidents it recorded</span></div></section>
       <section class="panel map-locations-panel"><div class="panel-header"><div><h2>Monitoring areas</h2><p>Barangays covered by this workspace</p></div><span class="fixture-label">${state.locations.length} areas</span></div><div class="map-location-grid">${state.locations.map((location) => `<article class="map-location-card"><strong>${escapeHtml(location.name)}</strong><small>${escapeHtml(location.description)}</small></article>`).join("")}</div></section>`;
@@ -763,8 +780,8 @@
     const rangeFilter = `<label class="filter-select date-filter">${icon("calendar", 14)}<select id="log-range" aria-label="Filter by date range"><option ${state.logRange === "All dates" ? "selected" : ""}>All dates</option><option ${state.logRange === "Last 30 days" ? "selected" : ""}>Last 30 days</option><option ${state.logRange === "Last 7 days" ? "selected" : ""}>Last 7 days</option><option ${state.logRange === "Last 24 hours" ? "selected" : ""}>Last 24 hours</option></select>${icon("chevron", 13)}</label>`;
     const exactDateFilter = `<label class="exact-date-filter"><span>On date</span><input id="log-date" type="date" value="${escapeHtml(state.logDate)}" max="${localDateKey(new Date())}" aria-label="Show incidents on a date"/></label>`;
     const searchFilter = `<label class="logs-search">${icon("search", 15)}<input id="log-search" type="search" value="${escapeHtml(state.logSearch)}" placeholder="Search incidents, cameras, places…"/></label>`;
-    const chips = `<button class="filter-chip ${state.logChipHigh ? "on" : ""}" data-action="log-chip" data-chip="High" aria-pressed="${state.logChipHigh}">High only</button><button class="filter-chip ${state.logChipToday ? "on" : ""}" data-action="log-chip" data-chip="Today" aria-pressed="${state.logChipToday}">Today</button>`;
-    const filtersButton = `<button class="filter-chip ${state.logFiltersOpen ? "on" : ""}" data-action="log-filters" aria-expanded="${state.logFiltersOpen}">${icon("filter", 14)} Filters${advanced ? `<span class="chip-count">${advanced}</span>` : ""}</button>`;
+    const chips = `<span class="tool-group"><button class="tool-chip ${state.logChipHigh ? "on" : ""}" data-action="log-chip" data-chip="High" aria-pressed="${state.logChipHigh}">${icon("alert", 15)} High only</button><button class="tool-chip ${state.logChipToday ? "on" : ""}" data-action="log-chip" data-chip="Today" aria-pressed="${state.logChipToday}">${icon("calendar", 15)} Today</button>`;
+    const filtersButton = `<button class="tool-chip ${state.logFiltersOpen || advanced ? "on" : ""}" data-action="log-filters" aria-expanded="${state.logFiltersOpen}">${icon("filter", 15)} Filters${advanced ? `<span class="chip-count">${advanced}</span>` : ""}</button></span>`;
     const headingAction = `<button class="button button-secondary" data-action="export-csv">${icon("download", 15)} Export CSV</button><button class="button button-primary" data-action="create-report">${icon("layers", 15)} Create report</button>`;
     return `${pageHeading("Incident logs", headingAction)}
       <div class="logs-toolbar"><div class="log-tabs segmented pill-tabs" data-seg="log-view" role="tablist" aria-label="Incident queue"><span class="seg-indicator" aria-hidden="true"></span><span class="seg-hover" aria-hidden="true"></span>${tabs}</div><div class="logs-toolbar-right">${searchFilter}${chips}${filtersButton}</div></div>
@@ -817,12 +834,18 @@
     const services = [
       ["Supabase", "Incidents, cameras, staff accounts, clips and snapshots.", "shield", "Database", ["online", `Connected · loaded ${state.dataLoadedAt?.toLocaleTimeString() || ""}`], ""],
       ["Twilio", "SMS and calls to the team and the nearest responders.", "bell", "Alerts", twilio, can("admin") ? `<button class="button button-secondary" data-action="settings-tab" data-tab="Emergency alerts">Alert settings</button>` : ""],
-      ["Camera streams", "Live video on the Footage page (HLS or MJPEG over HTTPS).", "camera", "Video", [streams ? "online" : "offline", `${streams} of ${state.cameras.length} cameras have a stream address`], `<button class="button button-secondary" data-page="footage">Footage</button>`],
+      ["Camera streams", "Live video on the Footage page, through the camera gateway.", "camera", "Video", [streams ? "online" : "offline", `${streams} of ${state.cameras.length} cameras have a stream address`], `<button class="button button-secondary" data-page="footage">Footage</button>`],
       ["Road routing", "Road distance from each camera to the nearest responders (OSRM).", "pin", "Routing", ["online", router], ""],
       ["Map tiles", "The base map on the incident map.", "location", "Mapping", ["online", "OpenStreetMap"], ""],
       ["Staff email", "Invites and password links, sent from Gmail by the alerts function.", "users", "Email", ["maintenance", "Checked each time an invite is sent"], can("admin") ? `<button class="button button-secondary" data-action="settings-tab" data-tab="Users">Staff</button>` : ""]
     ];
-    return `<div class="integration-intro"><span class="settings-card-icon info-icon">${icon("layers", 17)}</span><div><h2>Connected services</h2><p>What AcciSense uses right now. Each one is changed where it lives: alert settings, camera settings or Supabase.</p></div></div><div class="integration-grid">${services.map(([name, text, glyph, type, [dot, status], button], index) => `<article class="panel integration-card"><div class="integration-card-top"><span class="integration-icon integration-${index % 4}">${icon(glyph, 20)}</span><span class="integration-type">${type}</span></div><h3>${name}</h3><p>${text}</p><div class="integration-card-footer"><span class="integration-state"><i class="status-dot ${dot}"></i>${escapeHtml(status)}</span>${button}</div></article>`).join("")}</div>`;
+    const seen = s?.stream_gateway_seen_at ? new Date(s.stream_gateway_seen_at) : null;
+    const fresh = seen && Date.now() - seen.getTime() < 60000;
+    const rtspCount = Object.keys(state.cameraSources).length;
+    const gatewayCard = can("admin") ? `<section class="panel settings-card gateway-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("camera", 17)}</span><div><h2>Camera gateway</h2><p>Turns each camera's RTSP address into live video for this dashboard. It runs on a PC on the same network as the cameras.</p></div><span class="integration-state"><i class="status-dot ${fresh ? "online" : seen ? "offline" : "maintenance"}"></i>${fresh ? "Running" : seen ? `Last seen ${escapeHtml(seen.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }))}` : "Not set up yet"}</span></div>
+      <ol class="gateway-steps"><li><span>On that PC, in the sjroad_v2 folder, run <code>.\\gateway\\start_gateway.ps1</code> in PowerShell. It downloads MediaMTX once and keeps it in sync with the RTSP addresses you enter here.</span></li><li><span>Publish it over HTTPS once with <a href="https://tailscale.com/kb/1223/funnel" target="_blank" rel="noopener">Tailscale Funnel</a>: <code>tailscale funnel --bg 8888</code>. It prints an address like https://camera-pc.your-tailnet.ts.net.</span></li><li><span>Paste that address below, then give each camera its RTSP address in Footage › camera settings (${rtspCount} ${rtspCount === 1 ? "camera has" : "cameras have"} one).</span></li></ol>
+      <form id="gateway-form" class="gateway-form"><label class="form-field">Gateway address<input name="stream_gateway_url" type="url" value="${escapeHtml(s?.stream_gateway_url || "")}" placeholder="https://camera-pc.your-tailnet.ts.net" autocomplete="off" spellcheck="false"/></label><button class="button button-primary" type="submit">${icon("check", 15)} Save address</button></form></section>` : "";
+    return `${gatewayCard}<div class="integration-intro"><span class="settings-card-icon info-icon">${icon("layers", 17)}</span><div><h2>Connected services</h2><p>What AcciSense uses right now. Each one is changed where it lives: alert settings, camera settings or Supabase.</p></div></div><div class="integration-grid">${services.map(([name, text, glyph, type, [dot, status], button], index) => `<article class="panel integration-card"><div class="integration-card-top"><span class="integration-icon integration-${index % 4}">${icon(glyph, 20)}</span><span class="integration-type">${type}</span></div><h3>${name}</h3><p>${text}</p><div class="integration-card-footer"><span class="integration-state"><i class="status-dot ${dot}"></i>${escapeHtml(status)}</span>${button}</div></article>`).join("")}</div>`;
   }
 
   function dataSourceStatus() {
@@ -1395,6 +1418,7 @@
 
   function modalMarkup() {
     if (state.modal === "camera-edit") return cameraEditModal();
+    if (state.modal === "camera-delete") { const c = getCamera(state.cameraDeleteId); if (!c) return ""; return `<div class="modal-backdrop" data-action="close-modal"><section class="modal-card confirm-modal" role="alertdialog" aria-modal="true" aria-labelledby="modal-title" aria-describedby="modal-text"><span class="confirm-icon">${icon("trash", 20)}</span><h2 id="modal-title">Delete ${escapeHtml(c.id)}?</h2><p id="modal-text"><strong>${escapeHtml(c.name)}</strong> disappears from Footage, the map and the camera list${isLive() ? ", and the stream gateway stops pulling it" : ""}. Its past incidents and clips stay in Incident logs.${isLive() ? " The detector's new alerts for this camera ID will have no camera attached." : ""}</p><div class="modal-actions"><button class="button button-secondary" data-action="close-modal">Cancel</button><button class="button button-danger" data-action="confirm-delete-camera">${icon("trash", 15)} Delete camera</button></div></section></div>`; }
     if (state.modal === "new-camera") return `<div class="modal-backdrop" data-action="close-modal">
       <section class="modal-card camera-setup-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
         <div class="modal-header"><div><span class="modal-kicker">Local camera fixture</span><h2 id="modal-title">Set up a camera</h2></div><button class="icon-button" data-action="close-modal" aria-label="Close dialog">${icon("close", 18)}</button></div>
@@ -1479,18 +1503,37 @@
         <label class="form-field">Camera name<input name="name" maxlength="80" value="${escapeHtml(camera?.name || "")}" placeholder="e.g. Rizal Avenue · northbound" required/><small class="field-error" data-error="name" role="alert"></small></label>
         <div class="form-pair"><label class="form-field">Area<select name="location">${places.map((name) => `<option ${name === camera?.location ? "selected" : ""}>${escapeHtml(name)}</option>`).join("")}</select>${icon("chevron", 13)}</label>
         <label class="form-field">Status<select name="status">${["live", "maintenance", "offline"].map((v) => `<option value="${v}" ${v === status ? "selected" : ""}>${titleCase(v)}</option>`).join("")}</select>${icon("chevron", 13)}</label></div>
-        <label class="form-field">Stream address<input name="stream_url" type="url" maxlength="500" value="${escapeHtml(camera?.streamUrl || "")}" placeholder="https://cams.example.org/cam9/index.m3u8" autocomplete="off"/><small class="field-hint">HTTPS only: an HLS playlist (.m3u8), an MP4/WebM file or an MJPEG address. RTSP cameras need a gateway such as MediaMTX or go2rtc that republishes them as HLS. Leave it empty if there is none yet.</small><small class="field-error" data-error="stream_url" role="alert"></small></label>
+        <label class="form-field">Camera RTSP address<input name="rtsp_url" maxlength="500" value="${escapeHtml(state.cameraSources[camera?.id]?.rtsp_url || "")}" placeholder="rtsp://user:password@192.168.1.64:554/Streaming/Channels/101" autocomplete="off" spellcheck="false"/><small class="field-hint">${state.alertSettings?.stream_gateway_url ? "The camera gateway picks it up within about 10 seconds and fills in the stream address below." : "Needs the camera gateway running next to the cameras: see Settings › Integrations › Camera gateway."} Only admins can see this address.</small><small class="field-error" data-error="rtsp_url" role="alert"></small></label>
+        <details class="form-more" ${camera?.streamUrl && !state.cameraSources[camera?.id] ? "open" : ""}><summary>Stream address (filled in by the gateway)</summary>
+        <label class="form-field">Stream address<input name="stream_url" type="url" maxlength="500" value="${escapeHtml(camera?.streamUrl || "")}" placeholder="https://cams.example.org/cam9/index.m3u8" autocomplete="off"/><small class="field-hint">Only for cameras that already have an HTTPS address of their own (HLS .m3u8, MP4/WebM or MJPEG). With an RTSP address above, leave this to the gateway.</small><small class="field-error" data-error="stream_url" role="alert"></small></label></details>
         ${camera ? "" : `<div class="form-pair"><label class="form-field">Latitude<input name="lat" type="number" step="any" min="-90" max="90" placeholder="13.7565"/></label><label class="form-field">Longitude<input name="lng" type="number" step="any" min="-180" max="180" placeholder="121.0583"/></label></div>`}
-        <div class="modal-actions"><button type="button" class="button button-secondary" data-action="close-modal">Cancel</button><button type="submit" class="button button-primary">${camera ? "Save camera" : `Add camera ${icon("arrow", 14)}`}</button></div>
+        <div class="modal-actions">${camera ? `<button type="button" class="button button-danger-quiet" data-action="ask-delete-camera" data-camera="${escapeHtml(camera.id)}">${icon("trash", 15)} Delete</button><span class="modal-actions-gap"></span>` : ""}<button type="button" class="button button-secondary" data-action="close-modal">Cancel</button><button type="submit" class="button button-primary">${camera ? "Save camera" : `Add camera ${icon("arrow", 14)}`}</button></div>
       </form></section></div>`;
+  }
+
+  async function deleteCamera(id) {
+    const camera = getCamera(id);
+    if (!camera) return;
+    state.modal = null;
+    if (state.selectedCamera === id) state.selectedCamera = state.cameras.find((c) => c.id !== id)?.id || "";
+    if (!window.ACCISENSE_DATA?.enabled) {   // fixtures: this browser session only
+      state.cameras = state.cameras.filter((c) => c.id !== id);
+      renderApp();
+      showToast("Camera deleted", `${id} was removed from this demo session.`);
+      return;
+    }
+    await opsWrite(() => window.ACCISENSE_DATA.write("PATCH", "cameras", `?id=eq.${encodeURIComponent(id)}`, { removed_at: new Date().toISOString(), status: "offline" }), `${id} deleted`);
   }
 
   async function saveCamera(form) {
     const f = form.elements;
     const editing = state.cameraEditId;
     const row = { name: f.name.value.trim(), location: f.location.value, status: f.status.value, stream_url: f.stream_url.value.trim() || null };
+    const rtsp = f.rtsp_url.value.trim();
+    const hadRtsp = Boolean(editing && state.cameraSources[editing]);
     const errors = {
       name: row.name ? "" : "Enter a camera name.",
+      rtsp_url: !rtsp || /^rtsps?:\/\/\S+$/i.test(rtsp) ? "" : "An RTSP address starts with rtsp:// (for example rtsp://user:password@192.168.1.64:554/stream1).",
       stream_url: !row.stream_url ? "" : /^rtsps?:/i.test(row.stream_url) ? "Browsers cannot play RTSP. Put a gateway (MediaMTX or go2rtc) in front and use its HTTPS HLS address."
         : /^https:\/\/\S+$/i.test(row.stream_url) ? "" : "Use an https:// address: the dashboard is served over HTTPS, so browsers block plain http video."
     };
@@ -1513,12 +1556,18 @@
     form.querySelector("button[type=submit]").disabled = true;
     state.modal = null;
     if (!editing) { state.selectedCamera = row.id; state.footageLive = true; state.page = "footage"; }   // the reload after saving shows it
-    await opsWrite(() => editing
-      ? window.ACCISENSE_DATA.write("PATCH", "cameras", `?id=eq.${encodeURIComponent(editing)}`, row)
-      : window.ACCISENSE_DATA.write("POST", "cameras", "", row), editing ? "Camera saved" : "Camera added");
+    if (!rtsp && hadRtsp && row.stream_url === state.cameras.find((c) => c.id === editing)?.streamUrl) row.stream_url = null;   // the gateway's address goes with the RTSP address
+    await opsWrite(async () => {
+      const id = editing || row.id;
+      if (editing) await window.ACCISENSE_DATA.write("PATCH", "cameras", `?id=eq.${encodeURIComponent(editing)}`, row);
+      else await window.ACCISENSE_DATA.write("POST", "cameras", "", row);
+      if (rtsp) await window.ACCISENSE_DATA.write("POST", "camera_sources", "?on_conflict=camera_id", { camera_id: id, rtsp_url: rtsp, updated_at: new Date().toISOString() }, "resolution=merge-duplicates,return=minimal");
+      else if (hadRtsp) await window.ACCISENSE_DATA.write("DELETE", "camera_sources", `?camera_id=eq.${encodeURIComponent(id)}`);
+    }, editing ? "Camera saved" : "Camera added");
   }
 
   function openIncident(id) {
+    rememberVisit({ kind: "incident", id });
     state.drawerIncidentId = id;
     state.alertResponderId = null;
     loadNearest(getIncident(id)?.cameraId);
@@ -1582,6 +1631,7 @@
       state.events = data.events;
       state.responders = data.ops.responders;
       state.alertSettings = data.ops.settings;
+      state.cameraSources = Object.fromEntries((data.ops.sources || []).map((row) => [row.camera_id, row]));
       state.alertLog = data.ops.notifications;
       fresh = syncIncidentFeed();
       state.auth = window.ACCISENSE_DATA.currentUser();
@@ -1614,6 +1664,14 @@
   // turned on, a tone for high severity. SMS and calls are separate (the alerts Edge Function). =====
   const APP_TITLE = document.title;
   let knownIncidentIds = null;   // null until the first load, so signing in does not alert for old records
+  // Removed notifications stay removed (by id) in this browser; new incidents still arrive.
+  function dismissNotices(ids) {
+    const gone = new Set([...safeStore.get("dismissedNotices", []), ...ids]);
+    safeStore.set("dismissedNotices", [...gone].slice(-500));
+    markSeen(ids);
+    state.notifications = state.notifications.filter((item) => !gone.has(item.id));
+    syncTitle();
+  }
   function markSeen(ids) {
     const seen = new Set(safeStore.get("seenIncidents", []));
     ids.forEach((id) => seen.add(id));
@@ -1625,7 +1683,8 @@
     if (!safeStore.get("seenIncidents", null)) safeStore.set("seenIncidents", state.incidents.map((i) => i.id));   // first visit: nothing is new yet
     const seen = new Set(safeStore.get("seenIncidents", []));
     const newest = [...state.incidents].sort((a, b) => incidentTime(b) - incidentTime(a));
-    state.notifications = newest.slice(0, 8).map((i) => ({
+    const dismissed = new Set(safeStore.get("dismissedNotices", []));
+    state.notifications = newest.filter((i) => !dismissed.has(i.id)).slice(0, 40).map((i) => ({
       id: i.id, incidentId: i.id, icon: i.severity === "Low" ? "check" : "alert", unread: !seen.has(i.id), time: relativeTime(i),
       title: `${i.severity} severity · ${i.location || i.cameraId}`, text: `${i.id} · ${i.dispatchStatus}`
     }));
@@ -1686,7 +1745,7 @@
     const host = $("#search-results");
     if (!host) return;
     const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    if (!words.length) { host.hidden = true; host.innerHTML = ""; return; }
+    if (!words.length) { searchSuggestions(host); return; }
     const hit = (text) => { const t = text.toLowerCase(); return words.every((w) => t.includes(w)); };
     const result = (attrs, glyph, tone, title, note) => `<button data-action="search-result" ${attrs}><span class="search-result-icon ${tone}">${icon(glyph, 14)}</span><span><strong>${escapeHtml(title)}</strong><small>${escapeHtml(note)}</small></span>${icon("chevronRight", 14, "result-go")}</button>`;
     // one group per place in the app, named after where the result opens
@@ -1710,6 +1769,36 @@
       : `<div class="search-empty">Nothing found for “${escapeHtml(query)}”</div>`;
     host.hidden = false;
   }
+
+  // Empty search box: where you were recently, and the areas with the most incidents.
+  function rememberVisit(entry) {
+    const key = `${entry.kind}:${entry.id}`;
+    const list = safeStore.get("recentVisits", []).filter((item) => `${item.kind}:${item.id}` !== key);
+    safeStore.set("recentVisits", [{ ...entry, at: Date.now() }, ...list].slice(0, 8));
+  }
+  function searchSuggestions(host) {
+    const result = (attrs, glyph, tone, title, note) => `<button data-action="search-result" ${attrs}><span class="search-result-icon ${tone}">${icon(glyph, 14)}</span><span><strong>${escapeHtml(title)}</strong><small>${escapeHtml(note)}</small></span>${icon("chevronRight", 14, "result-go")}</button>`;
+    const recent = safeStore.get("recentVisits", []).filter((item) => item.kind !== "incident" || getIncident(item.id)).filter((item) => item.kind !== "camera" || getCamera(item.id)).slice(0, 5).map((item) => {
+      if (item.kind === "incident") { const i = getIncident(item.id); return result(`data-kind="incident" data-id="${escapeHtml(i.id)}"`, "alert", "result-alert", i.id, `${i.severity} · ${i.location}`); }
+      if (item.kind === "camera") { const c = getCamera(item.id); return result(`data-kind="camera" data-camera="${escapeHtml(c.id)}"`, "camera", "result-camera", `${c.id} · ${c.name}`, c.location); }
+      if (item.kind === "setting") return result(`data-kind="setting" data-tab="${escapeHtml(item.id)}" data-label=""`, "settings", "result-setting", item.id, "Settings");
+      if (item.kind === "area") return result(`data-kind="area" data-area="${escapeHtml(item.id)}"`, "location", "result-page", item.id, "Area · incident logs");
+      const page = PAGES.find(([key]) => key === item.id);
+      return page ? result(`data-kind="page" data-page="${page[0]}"`, page[3], "result-page", page[1], "Page") : "";
+    }).filter(Boolean);
+    const counts = new Map();
+    state.incidents.forEach((i) => { if (i.location) counts.set(i.location, (counts.get(i.location) || 0) + 1); });
+    const areas = [...counts].sort((a, b) => b[1] - a[1]).slice(0, 4)
+      .map(([area, n]) => result(`data-kind="area" data-area="${escapeHtml(area)}"`, "location", "result-page", area, `${n} ${n === 1 ? "incident" : "incidents"}`));
+    const groups = [
+      recent.length && `<div class="search-group"><div class="search-result-label">Recently visited <button class="search-clear" data-action="clear-recent">Clear</button></div>${recent.join("")}</div>`,
+      areas.length && `<div class="search-group"><div class="search-result-label">Suggested areas</div>${areas.join("")}</div>`
+    ].filter(Boolean);
+    host.innerHTML = groups.length ? groups.join("") : `<div class="search-empty">Type to search incidents, cameras and settings</div>`;
+    host.hidden = false;
+  }
+  // on focus, and on a click into a box that already has focus (after Escape closed the list)
+  ["focusin", "click"].forEach((type) => document.addEventListener(type, (event) => { if (event.target.id === "global-search" && !event.target.value.trim()) searchSuggestions($("#search-results")); }));
 
   const PAGES = [["dashboard", "Dashboard", "home overview metrics summary", "grid"], ["footage", "Footage", "video stream camera recordings clips live", "camera"],
     ["maps", "Incident map", "map location area responders", "pin"], ["logs", "Incident logs", "records history queue reports csv", "list"], ["settings", "Settings", "preferences options configuration", "settings"]];
@@ -1857,8 +1946,11 @@
       case "pick-responder": state.alertResponderId = Number(target.value); return;
       case "toggle-theme": toggleTheme(null, target); break;
       case "set-theme": toggleTheme(target.dataset.theme, target); break;
-      case "toggle-notifications": state.modal = state.modal === "notifications" ? null : "notifications"; renderTopbar(); break;
-      case "toggle-profile": state.modal = state.modal === "profile" ? null : "profile"; renderTopbar(); break;
+      case "toggle-notifications": state.modal = state.modal === "notifications" ? null : "notifications"; state.noticePage = 1; menuOpening = true; renderTopbar(); break;
+      case "notice-page": state.noticePage += Number(target.dataset.step) || 0; renderTopbar(); break;
+      case "remove-notification": dismissNotices([target.dataset.id]); renderTopbar(); break;
+      case "clear-notifications": dismissNotices(state.notifications.map((item) => item.id)); renderTopbar(); showToast("Notifications cleared", "New incidents will show up again."); break;
+      case "toggle-profile": state.modal = state.modal === "profile" ? null : "profile"; menuOpening = true; renderTopbar(); break;
       case "mark-all-read": markSeen(state.notifications.map((item) => item.id)); state.notifications.forEach((item) => item.unread = false); state.modal = "notifications"; renderTopbar(); showToast("You're all caught up", "All notifications have been marked as read."); break;
       case "open-notification": { const notice = state.notifications.find((item) => item.id === target.dataset.id); if (notice) { notice.unread = false; markSeen([notice.id]); } state.modal = null; const match = notice && (notice.incidentId || notice.text.match(/INC-\d{8}-\d{3}/)?.[0]); if (match && getIncident(match)) { state.logView = "all"; setPage("logs"); openIncident(match); } else { renderApp(); showToast(notice?.title || "Notification", notice?.text || ""); } break; }
       case "open-logs": setPage("logs"); break;
@@ -1867,7 +1959,7 @@
       case "workspace-menu": showToast("AcciSense workspace", "You are viewing the city monitoring workspace."); break;
       case "refresh-dashboard": refreshDashboard(); break;
       case "open-camera": state.selectedCamera = target.dataset.camera; state.footageLive = true; setPage("footage"); break;
-      case "select-camera": state.selectedCamera = target.dataset.camera; state.footagePlaying = false; state.recordingClipId = null; renderPage(); break;
+      case "select-camera": rememberVisit({ kind: "camera", id: target.dataset.camera }); state.selectedCamera = target.dataset.camera; state.footagePlaying = false; state.recordingClipId = null; renderPage(); break;
       case "camera-filter-status": state.cameraStatus = target.dataset.status; renderPage(); break;
       case "footage-mode": { state.footageLive = target.dataset.mode === "live"; state.footagePlaying = false; state.recordingClipId = null; streamCommand("mode", { mode: state.footageLive ? "live" : "recordings", range: state.footageRange }); renderPage(); break; }
       case "retry-camera": { const camera = getCamera(state.selectedCamera); if (!camera) break; streamCommand("retry"); if (isLive() && camera.streamUrl) { attachStreams(); showToast("Reconnecting", `${camera.id} stream is starting again.`); } else showToast("Nothing to reconnect", isLive() ? `${camera.id} has no stream address yet.` : `${camera.id} is still marked ${camera.status} in the local fixtures.`); break; }
@@ -1878,6 +1970,8 @@
       case "open-camera-map": state.mapCameraId = state.selectedCamera; state.mapView = null; setPage("maps"); break;
       case "refresh-cameras": if (isLive()) { lastDataSignature = ""; loadLiveData().then(() => showToast("Cameras refreshed", `${state.cameras.length} cameras loaded from Supabase.`)); } else { renderPage(); showToast("Camera fixtures reloaded", "Displayed camera states come from the local fixture set."); } break;
       case "export-footage": exportFrame(); break;
+      case "ask-delete-camera": if (!can("admin")) break; state.cameraDeleteId = target.dataset.camera; state.modal = "camera-delete"; renderApp(); break;
+      case "confirm-delete-camera": deleteCamera(state.cameraDeleteId); break;
       case "add-camera": if (window.ACCISENSE_DATA?.enabled) { if (!can("admin")) break; state.cameraEditId = null; state.modal = "camera-edit"; } else state.modal = "new-camera"; renderApp(); break;
       case "play-clip": state.recordingClipId = target.dataset.id; renderPage(); $("#camera-video")?.play().catch(() => {}); break;
       case "camera-details": { const camera = getCamera(state.selectedCamera); if (!camera) break; if (window.ACCISENSE_DATA?.enabled && can("admin")) { state.cameraEditId = camera.id; state.modal = "camera-edit"; renderApp(); break; } showToast(`${camera.id} · ${camera.location}`, `${camera.locationDescription || camera.name} · ${isLive() ? `${titleCase(camera.status)}${camera.streamUrl ? " · stream address set" : " · no stream address"}` : `Fixture status: ${camera.status}`}`); break; }
@@ -1907,7 +2001,8 @@
       case "create-report": openModal("report-ready"); break;
       case "download-report": downloadCsv(); break;
       case "print-report": window.print(); break;
-      case "settings-tab": state.settingsTab = target.dataset.tab; renderPage(); break;
+      case "settings-tab": state.settingsTab = target.dataset.tab; rememberVisit({ kind: "setting", id: target.dataset.tab }); renderPage(); break;
+      case "clear-recent": safeStore.set("recentVisits", []); searchSuggestions($("#search-results")); break;
       case "toggle-setting": {
         const key = target.dataset.setting;
         target.classList.toggle("on");   // the knob slides first; the redraw follows
@@ -1925,9 +2020,11 @@
       case "activity-details": showToast(isLive() ? "Detector notes" : "Fixture activity", isLive() ? `${state.events.length} detector notes loaded. Open an incident to see the notes around it.` : `${MOCKS.activity.length} sample activity records are displayed.`); break;
       case "search-result": {
         const { kind, id, camera, tab, label } = target.dataset;
+        if (kind === "setting") rememberVisit({ kind: "setting", id: tab });
         if (kind === "incident") { state.logSearch = id; state.logView = "all"; setPage("logs"); openIncident(id); }
+        else if (kind === "area") { rememberVisit({ kind: "area", id: target.dataset.area }); state.logSearch = target.dataset.area; state.logView = "all"; state.logPage = 1; setPage("logs"); }
         else if (kind === "setting") { state.settingsTab = tab; setPage("settings"); requestAnimationFrame(() => highlightSearchTarget(label)); }
-        else { state.selectedCamera = camera; state.recordingClipId = null; setPage("footage"); }
+        else if (kind === "camera") { rememberVisit({ kind: "camera", id: camera }); state.selectedCamera = camera; state.recordingClipId = null; setPage("footage"); }
         break;
       }
       case "dismiss-toast": { const host = $("#toast-region"); if (host) host.innerHTML = ""; break; }
@@ -2021,6 +2118,13 @@
       return;
     }
     if (event.target.id === "camera-edit-form") { event.preventDefault(); saveCamera(event.target); return; }
+    if (event.target.id === "gateway-form") {
+      event.preventDefault();
+      const value = event.target.elements.stream_gateway_url.value.trim().replace(/\/+$/, "");
+      if (value && !/^https:\/\/[^\s/]+(\/[^\s]*)?$/i.test(value)) { showToast("Use an https:// address", "The dashboard is served over HTTPS, so the gateway must be too."); return; }
+      opsWrite(() => window.ACCISENSE_DATA.write("PATCH", "alert_settings", "?id=eq.1", { stream_gateway_url: value || null }), "Gateway address saved");
+      return;
+    }
     if (event.target.id === "camera-form") {
       event.preventDefault();
       const form = event.target;
@@ -2093,7 +2197,7 @@
   function handleOutsideClick(event) {
     if (state.gate) return;
     const searchWrap = $(".global-search-wrap");
-    if (searchWrap && !searchWrap.contains(event.target)) { const result = $("#search-results"); if (result) result.hidden = true; }
+    if (searchWrap && !searchWrap.contains(event.target) && !event.target.closest?.(".search-clear")) { const result = $("#search-results"); if (result) result.hidden = true; }
     if (!event.target.closest(".topbar-popover-wrap") && (state.modal === "profile" || state.modal === "notifications")) { state.modal = null; renderTopbar(); }
     if (state.modal === "map-filters" && !event.target.closest(".map-filter-popover") && !event.target.closest('[data-action="map-filter"]')) { state.modal = null; renderPage(); }
     const sidebarElement = $("#sidebar");

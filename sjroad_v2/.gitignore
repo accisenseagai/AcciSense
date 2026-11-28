@@ -9,3 +9,9 @@ debug_pairs.csv
 *.mp4
 supabase.env
 *.jsonl
+# camera gateway: downloaded binary and per-PC state
+gateway/mediamtx.exe
+gateway/mediamtx
+gateway/*.zip
+gateway/mediamtx-unpack/
+gateway/gateway_state.json

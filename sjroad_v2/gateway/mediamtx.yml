@@ -1,0 +1,41 @@
+# MediaMTX settings for the AcciSense stream gateway (MediaMTX v1.21.4).
+# Cameras are not listed here: stream_gateway.py adds them through the API from the RTSP addresses admins enter
+# in the dashboard. Keys left out keep MediaMTX's defaults.
+
+logLevel: info
+
+# Control API, for stream_gateway.py only: bound to this PC, never published through the tunnel.
+api: true
+apiAddress: 127.0.0.1:9997
+
+authMethod: internal
+authInternalUsers:
+  # anyone may watch (the tunnel and the dashboard need no login); stream names carry a random part that only
+  # signed-in staff can see, because only they can read cameras.stream_url
+  - user: any
+    pass:
+    ips: []
+    permissions:
+      - action: read
+  # the API answers this PC only
+  - user: any
+    pass:
+    ips: ["127.0.0.1", "::1"]
+    permissions:
+      - action: api
+
+# Only HLS is needed for browsers. It listens on this PC only; the HTTPS tunnel (Tailscale Funnel or
+# Cloudflare Tunnel) forwards https://<your address>/ to it.
+hls: true
+hlsAddress: 127.0.0.1:8888
+hlsAllowOrigins: ["https://accisense.vercel.app", "http://localhost:5173"]
+hlsVariant: lowLatency
+hlsEncryption: false        # the tunnel already provides HTTPS
+
+# Servers the gateway does not use.
+rtsp: false
+rtmp: false
+webrtc: false
+srt: false
+
+paths: {}

@@ -1,0 +1,182 @@
+"""AcciSense stream gateway: keeps MediaMTX pulling every camera an admin gave an RTSP address in the dashboard,
+and tells the dashboard where to watch each one and whether it is up.
+
+Every few seconds it:
+  1. reads cameras and their RTSP addresses from Supabase (service key, from ../supabase.env, like upload_supabase.py),
+  2. adds, changes or removes the matching MediaMTX paths through MediaMTX's local API (127.0.0.1:9997),
+  3. writes each camera's browser address (https://<gateway>/<stream name>/index.m3u8) and live/offline status,
+  4. checks in, so Settings > Integrations shows the gateway as running.
+
+MediaMTX forgets API changes when it restarts; the next pass puts them back.
+Stream names are "<camera id>-<random>": the HLS port is public through the tunnel, and only signed-in staff can
+read the random part (cameras.stream_url). Names are kept in gateway_state.json next to this script.
+
+Run:  python stream_gateway.py            (keeps running; Ctrl+C stops)
+      python stream_gateway.py --once     (one pass, then exit: for testing)
+"""
+import argparse
+import json
+import os
+import secrets
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import quote
+
+import requests
+
+HERE = Path(__file__).resolve().parent
+STATE_FILE = HERE / "gateway_state.json"
+API = os.environ.get("MEDIAMTX_API", "http://127.0.0.1:9997")
+
+
+def load_env():
+    env_file = HERE.parent / "supabase.env"
+    if env_file.exists():
+        for line in env_file.read_text(encoding="utf-8").splitlines():
+            if "=" in line and not line.lstrip().startswith("#"):
+                key, value = line.split("=", 1)
+                os.environ.setdefault(key.strip(), value.strip().strip('"'))
+    url, key = os.environ.get("SUPABASE_URL", "").rstrip("/"), os.environ.get("SUPABASE_SERVICE_KEY", "")
+    if not url or not key:
+        raise SystemExit("Set SUPABASE_URL and SUPABASE_SERVICE_KEY (environment or sjroad_v2/supabase.env).")
+    return url, key
+
+
+class Supabase:
+    def __init__(self, url, key):
+        self.url = url
+        self.s = requests.Session()
+        self.s.headers["apikey"] = key
+        if key.startswith("eyJ"):          # legacy JWT keys also go in Authorization; sb_secret_ keys must not
+            self.s.headers["Authorization"] = f"Bearer {key}"
+
+    def get(self, table, query):
+        r = self.s.get(f"{self.url}/rest/v1/{table}?{query}", timeout=15)
+        r.raise_for_status()
+        return r.json()
+
+    def patch(self, table, query, body):
+        r = self.s.patch(f"{self.url}/rest/v1/{table}?{query}", json=body, headers={"Prefer": "return=minimal"}, timeout=15)
+        r.raise_for_status()
+
+
+class MediaMTX:
+    def __init__(self, base):
+        self.base = base.rstrip("/")
+        self.s = requests.Session()
+
+    def call(self, method, path, body=None):
+        r = self.s.request(method, f"{self.base}{path}", json=body, timeout=10)
+        if r.status_code >= 400:
+            raise RuntimeError(f"MediaMTX {method} {path}: HTTP {r.status_code} {r.text.strip()[:200]}")
+        return r.json() if r.content and "json" in r.headers.get("Content-Type", "") else None
+
+    def configured(self):
+        return {item["name"]: item for item in self.call("GET", "/v3/config/paths/list?itemsPerPage=1000")["items"]}
+
+    def available(self):
+        return {item["name"]: bool(item.get("available", item.get("ready"))) for item in self.call("GET", "/v3/paths/list?itemsPerPage=1000")["items"]}
+
+
+def load_state():
+    try:
+        return json.loads(STATE_FILE.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        return {"streams": {}}
+
+
+def save_state(state):
+    STATE_FILE.write_text(json.dumps(state, indent=2), encoding="utf-8")
+
+
+def now_iso():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def sync(db, mtx, state, log):
+    settings = (db.get("alert_settings", "select=stream_gateway_url&id=eq.1") or [{}])[0]
+    gateway = (settings.get("stream_gateway_url") or "").rstrip("/")
+    cameras = {c["id"]: c for c in db.get("cameras", "select=id,stream_url,status&removed_at=is.null")}
+    sources = {s["camera_id"]: s for s in db.get("camera_sources", "select=camera_id,rtsp_url,rtsp_tcp") if s["camera_id"] in cameras}
+
+    streams = state["streams"]                     # camera id -> stream name (MediaMTX path)
+    for cam in sources:
+        streams.setdefault(cam, f"{cam}-{secrets.token_hex(6)}")
+
+    # 1. MediaMTX paths: add new cameras, update changed ones, remove cameras that lost their RTSP address
+    configured = mtx.configured()
+    wanted = {}
+    for cam, src in sources.items():
+        wanted[streams[cam]] = {"source": src["rtsp_url"], "sourceOnDemand": False,   # always pulling: status is real
+                                "rtspTransport": "tcp" if src.get("rtsp_tcp", True) else "automatic"}
+    for name, conf in wanted.items():
+        current = configured.get(name)
+        if current is None:
+            mtx.call("POST", f"/v3/config/paths/add/{quote(name)}", conf)
+            log(f"added {name}")
+        elif any(current.get(k) != v for k, v in conf.items()):
+            mtx.call("PATCH", f"/v3/config/paths/patch/{quote(name)}", conf)
+            log(f"updated {name}")
+    for cam in [c for c in streams if c not in sources]:
+        name = streams.pop(cam)
+        if name in configured:
+            mtx.call("DELETE", f"/v3/config/paths/delete/{quote(name)}")
+            log(f"removed {name}")
+
+    # 2. the dashboard: where to watch, and whether the camera is up (a "maintenance" status set by hand is kept)
+    up = mtx.available()
+    for cam, camera in cameras.items():
+        change = {}
+        if cam in sources:
+            url = f"{gateway}/{streams[cam]}/index.m3u8" if gateway else None
+            if url and camera.get("stream_url") != url:
+                change["stream_url"] = url
+            status = "live" if up.get(streams[cam]) else "offline"
+            if camera.get("status") in ("live", "offline", None) and camera.get("status") != status:
+                change["status"] = status
+        elif gateway and (camera.get("stream_url") or "").startswith(gateway + "/"):
+            change["stream_url"] = None              # its RTSP address was removed: stop pointing at the gateway
+        if change:
+            db.patch("cameras", f"id=eq.{quote(cam)}", change)
+            log(f"{cam}: {change}")
+
+    db.patch("alert_settings", "id=eq.1", {"stream_gateway_seen_at": now_iso()})
+    save_state(state)
+    if not gateway and sources:
+        log("no gateway address yet: set it in the dashboard, Settings > Integrations > Camera gateway")
+    return len(sources), sum(1 for cam in sources if up.get(streams[cam]))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--once", action="store_true", help="one pass, then exit")
+    parser.add_argument("--interval", type=float, default=10, help="seconds between passes (default 10)")
+    args = parser.parse_args()
+
+    db, mtx, state = Supabase(*load_env()), MediaMTX(API), load_state()
+    log = lambda text: print(f"{time.strftime('%H:%M:%S')}  {text}", flush=True)
+    log(f"stream gateway: Supabase {db.url}, MediaMTX API {API}")
+    last = None
+    while True:
+        try:
+            total, live = sync(db, mtx, state, log)
+            if (total, live) != last:
+                log(f"{live} of {total} cameras streaming")
+                last = (total, live)
+        except requests.ConnectionError as error:
+            target = "MediaMTX" if API in str(error) or "9997" in str(error) else "Supabase"
+            log(f"cannot reach {target}: {'is mediamtx running?' if target == 'MediaMTX' else 'check the internet connection'}")
+        except Exception as error:       # keep running: a bad pass is retried on the next one
+            log(f"error: {error}")
+        if args.once:
+            break
+        time.sleep(args.interval)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit(0)

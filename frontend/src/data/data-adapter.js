@@ -227,12 +227,13 @@
   // Operator data: alert settings, responders, notification log (settings and log need a signed-in operator).
   async function loadOps() {
     const signedIn = Boolean(await accessToken());
-    const [responders, settings, notifications] = await Promise.all([
+    const [responders, settings, notifications, sources] = await Promise.all([
       optional(select("responders", "&order=name.asc")),
       signedIn ? optional(select("alert_settings", "&id=eq.1")) : [],
-      signedIn ? optional(select("notifications", "&order=id.desc&limit=500")) : []
+      signedIn ? optional(select("notifications", "&order=id.desc&limit=500")) : [],
+      signedIn ? optional(select("camera_sources", "")) : []      // RTSP addresses: only admins get rows (RLS)
     ]);
-    return { responders, settings: settings[0] || null, notifications };
+    return { responders, settings: settings[0] || null, notifications, sources };
   }
   const nearestResponders = (cameraId, limit = 3) => rpc("nearest_responders", { p_camera_id: cameraId, p_limit: limit });
 
@@ -295,7 +296,7 @@
     const t = CONFIG.tables;
     const [incidents, cameras, runs, events] = await Promise.all([
       select(t.incidents, "&order=id.desc&limit=500"),
-      select(t.cameras, "&order=id.asc"),
+      select(t.cameras, "&removed_at=is.null&order=id.asc"),   // deleted cameras stay in the table for incident history
       optional(select(t.runs, "&order=finished.desc&limit=50")),
       optional(select(t.events, "&limit=1000"))
     ]);

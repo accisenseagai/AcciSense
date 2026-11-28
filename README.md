@@ -32,9 +32,11 @@ AcciSense watches existing road CCTV cameras, detects vehicle accidents, and put
 
 ## Live camera video
 
-- **Footage › Live** plays each camera's stream address. Admins set it in Footage, then the camera's settings icon (or "Set up camera" for a new one).
-- Browsers cannot play RTSP. Run a gateway such as [MediaMTX](https://github.com/bluenviron/mediamtx) or go2rtc next to the cameras, and give AcciSense the HLS address it publishes (`https://…/index.m3u8`). MP4/WebM and MJPEG addresses also work.
-- The address must be HTTPS (the dashboard is HTTPS, so browsers block plain http video), and the gateway must allow this site in its CORS settings (needed for "Export frame").
+- **Footage › Live** plays each camera.
+- Admins type the camera's RTSP address in Footage › the camera's settings icon (or "Set up camera").
+- The camera gateway in `sjroad_v2/gateway/` (MediaMTX plus a sync script, started with one PowerShell command) turns it into HLS. It also fills in the stream address and marks the camera live or offline. Setup is in `sjroad_v2/gateway/README.md`.
+- A camera that already has its own HTTPS address (HLS, MP4/WebM, MJPEG) can use it directly instead.
+- **Delete camera** hides the camera everywhere. Its past incidents keep their camera ID.
 - **Footage › Recordings** lists the crash clips the detector uploaded for the selected camera, newest first.
 - While the dashboard is open, a new incident shows a pop-up (and a tone for high severity, if Sound alerts is on in Settings › Notifications). SMS and calls are separate: see Emergency alerts.
 
