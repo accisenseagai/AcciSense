@@ -7,3 +7,5 @@ runs/
 cache/
 debug_pairs.csv
 *.mp4
+supabase.env
+*.jsonl

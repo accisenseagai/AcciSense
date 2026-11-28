@@ -1,0 +1,321 @@
+"""upload_supabase.py - send detect_accidents.py output to Supabase, with a human connecting each alert to a camera.
+
+    python upload_supabase.py                    # review every new alert in incidents/, pick its camera, upload
+    python upload_supabase.py --folder runs_cam1 # another --incidents folder
+    python upload_supabase.py --camera CAM-001   # every new alert came from this camera: no questions asked
+    python upload_supabase.py --dry-run          # show what would be sent, send nothing
+    python upload_supabase.py --backfill-clips   # add video clips to alerts already in Supabase that have none
+
+Reads (all written by detect_accidents.py):
+    incidents.jsonl + incidents_final.jsonl  -> table incidents   (one row per alert, final values merged in)
+    <snapshot>.jpg                           -> Storage bucket snapshots
+    <snapshot>.mp4 (25 s around the crash)   -> Storage bucket clips; cut from the source video when the detector
+                                                saved none (older runs, --no-clips) and that video file is on this PC
+    runs.jsonl                               -> table detection_runs
+    events.jsonl                             -> table detection_events
+Running it again is safe: alerts already in Supabase (same source + t_event) are skipped, and runs and events are
+de-duplicated by unique constraints in the database.
+
+Credentials: SUPABASE_URL and SUPABASE_SERVICE_KEY, from the environment or from a supabase.env file next to this
+script (KEY=value lines). The service key can write to every table: keep it on this PC, never commit supabase.env,
+never put it in the frontend. Find it in Supabase: Project Settings -> API Keys -> service_role / secret key.
+Column meanings: BACKEND_DATA_CONTRACT.md in the frontend folder.
+"""
+import argparse
+import shutil
+import subprocess
+import json
+import os
+import re
+import sys
+from pathlib import Path
+from urllib.parse import quote
+
+import requests
+
+HERE = Path(__file__).resolve().parent
+CLIP_PRE_S, CLIP_POST_S = 10.0, 15.0     # same window as detect_accidents.py
+SEVERITY_UI = {"MINOR": "Low", "MODERATE": "Moderate", "SEVERE": "High", "CRITICAL": "High"}
+
+
+def load_env():
+    env_file = HERE / "supabase.env"
+    if env_file.exists():
+        for line in env_file.read_text(encoding="utf-8").splitlines():
+            key, sep, value = line.partition("=")
+            if sep and not line.lstrip().startswith("#"):
+                os.environ.setdefault(key.strip(), value.strip().strip('"'))
+    url, key = os.environ.get("SUPABASE_URL", "").rstrip("/"), os.environ.get("SUPABASE_SERVICE_KEY", "")
+    if not url or not key:
+        raise SystemExit("Set SUPABASE_URL and SUPABASE_SERVICE_KEY (environment or supabase.env next to this script).")
+    return url, key
+
+
+def read_jsonl(path):
+    if not path.exists():
+        return []
+    rows = []
+    for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if line.strip():
+            try:
+                rows.append(json.loads(line))
+            except json.JSONDecodeError:
+                print(f"  ! {path.name} line {n} is not valid JSON, skipped")
+    return rows
+
+
+def snapshot_stamp(name):
+    """'20261127_105108_test_video_8_3.2s.jpg' -> ('2026-11-27', '10:51 AM'): when the detector raised the alert."""
+    m = re.match(r"(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})", name or "")
+    if not m:
+        return None, None
+    hour = int(m[4])
+    return f"{m[1]}-{m[2]}-{m[3]}", f"{hour % 12 or 12:02d}:{m[5]} {'AM' if hour < 12 else 'PM'}"
+
+
+def local_video(source):
+    """The source video file on this PC, or None (camera streams, files that were moved)."""
+    if not source or "://" in str(source) or str(source).isdigit():
+        return None
+    path = Path(str(source))
+    for candidate in ([path] if path.is_absolute() else [HERE / path, Path.cwd() / path]):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def cut_clip(video, t_event, out):
+    """CLIP_PRE_S before to CLIP_POST_S after t_event from a video file -> browser-playable MP4. True on success."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        print("  ! ffmpeg not on PATH: no clip cut")
+        return False
+    start = max(0.0, float(t_event) - CLIP_PRE_S)
+    cmd = [ffmpeg, "-y", "-loglevel", "error", "-ss", f"{start:.2f}", "-i", str(video), "-t", f"{float(t_event) + CLIP_POST_S - start:.2f}",
+           "-vf", "scale='min(1280,iw)':-2", "-c:v", "libx264", "-preset", "veryfast", "-crf", "28", "-pix_fmt", "yuv420p",
+           "-an", "-movflags", "+faststart", str(out)]
+    proc = subprocess.run(cmd, capture_output=True)
+    if proc.returncode:
+        print(f"  ! ffmpeg could not cut {video.name}: {proc.stderr.decode(errors='replace')[-200:]}")
+    return proc.returncode == 0 and out.exists()
+
+
+def find_clip(folder, alert):
+    """The alert's clip: the one the detector saved, else one cut now from the source video, else None."""
+    name = alert.get("clip") or (alert["snapshot"][:-4] + ".mp4" if alert.get("snapshot") else None)
+    if not name:
+        return None
+    path = folder / name
+    if path.exists():
+        return path
+    video = local_video(alert.get("source"))
+    if video and cut_clip(video, alert["t_event"], path):
+        print(f"  cut clip {path.name} from {video.name}")
+        return path
+    return None
+
+
+def source_key(source, t_event):
+    return (str(source).replace("\\", "/"), round(float(t_event), 2))
+
+
+def incident_row(alert, final, camera, incident_id):
+    """One incidents row (columns: BACKEND_DATA_CONTRACT.md). final = the incidents_final.jsonl line, or {}."""
+    date, time_ = snapshot_stamp(alert.get("snapshot"))
+    detector_sev = final.get("final_severity") or alert.get("severity")
+    return dict(
+        id=incident_id, date=date, time=time_,
+        severity=SEVERITY_UI.get(str(detector_sev).upper(), "Low"),
+        type=alert.get("type"), description="; ".join(alert.get("reasons") or []),
+        camera_id=camera["id"], location=camera.get("location"), location_description=camera.get("location_description"),
+        x=camera.get("x"), y=camera.get("y"),
+        footage_ref=f"snapshots/{alert['snapshot']}" if alert.get("snapshot") else None,
+        confidence=alert.get("confidence"), medical=alert.get("medical"), medical_why=alert.get("medical_why"),
+        detector_severity=alert.get("severity"), impact=alert.get("impact"), vehicles=alert.get("vehicles"), box=alert.get("box"),
+        sound_db=alert.get("sound_db"), degraded=alert.get("degraded"), source=source_key(alert["source"], 0)[0],
+        t_event=alert.get("t_event"), reasons=alert.get("reasons"), kind=alert.get("kind"), vru=alert.get("vru"),
+        evidence=alert.get("evidence"),
+        final_severity=final.get("final_severity"), final_medical=final.get("final_medical"),
+        final_medical_why=final.get("final_medical_why"), final_confidence=final.get("final_confidence"),
+        visible_damage=final.get("visible_damage"), impact_level=final.get("impact_level"),
+        vehicles_involved=final.get("vehicles_involved"), debris=final.get("debris"))
+
+
+RUN_COLUMNS = ("source", "finished", "frames", "video_seconds", "avg_vehicles_per_frame", "max_vehicles_per_frame",
+               "frames_no_vehicle", "tracks_created", "relinks", "track_resets", "shake_frames", "low_light_frames",
+               "low_visibility_frames", "scene_cuts", "touching_frames", "best_pair_score", "candidates", "verified",
+               "rejected", "solo", "damage_model_hits", "alerts", "hints")
+
+
+class Supabase:
+    def __init__(self, url, key, dry_run):
+        self.url, self.dry_run = url, dry_run
+        self.s = requests.Session()
+        self.s.headers["apikey"] = key
+        if key.startswith("eyJ"):                      # legacy JWT keys also go in Authorization; sb_secret_ keys must not
+            self.s.headers["Authorization"] = f"Bearer {key}"
+
+    def get(self, table, query):
+        r = self.s.get(f"{self.url}/rest/v1/{table}?{query}", timeout=30)
+        r.raise_for_status()
+        return r.json()
+
+    def insert(self, table, rows, on_conflict):
+        """Insert, skipping rows that hit the unique constraint (re-runs are harmless). Returns rows actually added."""
+        if not rows or self.dry_run:
+            return rows if self.dry_run else []
+        r = self.s.post(f"{self.url}/rest/v1/{table}?on_conflict={on_conflict}", json=rows, timeout=60,
+                        headers={"Prefer": "resolution=ignore-duplicates,return=representation"})
+        if not r.ok:
+            raise SystemExit(f"{table}: HTTP {r.status_code} {r.text}")
+        return r.json()
+
+    def upload_file(self, bucket, path, content_type):
+        if self.dry_run:
+            return
+        with open(path, "rb") as fh:
+            r = self.s.post(f"{self.url}/storage/v1/object/{bucket}/{quote(path.name)}", data=fh, timeout=600,
+                            headers={"Content-Type": content_type, "x-upsert": "true"})
+        if not r.ok:
+            raise SystemExit(f"{bucket}/{path.name}: HTTP {r.status_code} {r.text}")
+
+    def update(self, table, match, values):
+        if self.dry_run:
+            return
+        r = self.s.patch(f"{self.url}/rest/v1/{table}?{match}", json=values, timeout=30)
+        if not r.ok:
+            raise SystemExit(f"{table}: HTTP {r.status_code} {r.text}")
+
+
+def next_ids(db, date, cache):
+    """INC-YYYYMMDD-NNN, continuing after the highest number already in Supabase for that day."""
+    if date not in cache:
+        day = date.replace("-", "")
+        ids = [row["id"] for row in db.get("incidents", f"select=id&id=like.INC-{day}-*")]
+        cache[date] = max([int(i.rsplit("-", 1)[1]) for i in ids if i.rsplit("-", 1)[1].isdigit()] + [0])
+    cache[date] += 1
+    return f"INC-{date.replace('-', '')}-{cache[date]:03d}"
+
+
+def ask_camera(alert, cameras, last):
+    print(f"\n  ALERT  {alert.get('type')}  |  severity {alert.get('severity')}  |  medical {alert.get('medical')}  "
+          f"·  confidence {alert.get('confidence')}")
+    print(f"         source {alert.get('source')} at {alert.get('t_event')} s  |  snapshot {alert.get('snapshot')}")
+    print("         why: " + "; ".join(alert.get("reasons") or []))
+    for n, cam in enumerate(cameras, 1):
+        print(f"    {n}. {cam['id']}  {cam['name']} ({cam.get('location') or 'no location'})")
+    while True:
+        hint = f" [Enter = {last['id']}]" if last else ""
+        answer = input(f"  Which camera recorded this? number or ID{hint}, s = skip, q = stop: ").strip()
+        if answer == "" and last:
+            return last
+        if answer.lower() in ("s", "q"):
+            return answer.lower()
+        by_id = {c["id"].lower(): c for c in cameras}
+        if answer.lower() in by_id:
+            return by_id[answer.lower()]
+        if answer.isdigit() and 1 <= int(answer) <= len(cameras):
+            return cameras[int(answer) - 1]
+        print("  not a camera from the list")
+
+
+def backfill_clips(db, folder):
+    rows = db.get("incidents", "select=id,source,t_event,footage_ref&clip_ref=is.null&source=not.is.null&order=id.asc")
+    done = 0
+    for row in rows:
+        snapshot = (row.get("footage_ref") or "").split("/")[-1]
+        alert = dict(source=row["source"], t_event=row["t_event"], snapshot=snapshot or f"{row['id']}.jpg")
+        clip = find_clip(folder, alert)
+        if not clip:
+            print(f"  {row['id']}: no clip (source {row['source']} not on this PC)")
+            continue
+        db.upload_file("clips", clip, "video/mp4")
+        db.update("incidents", f"id=eq.{quote(row['id'])}", {"clip_ref": f"clips/{clip.name}"})
+        print(f"  {row['id']}: clip {clip.name} ({clip.stat().st_size / 1e6:.1f} MB)")
+        done += 1
+    print(f"\n{'[dry run] ' if db.dry_run else ''}clips added to {done} of {len(rows)} incidents without one")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--folder", default="incidents", help="the --incidents folder detect_accidents.py wrote to")
+    ap.add_argument("--camera", help="camera ID for every new alert (skips the questions)")
+    ap.add_argument("--dry-run", action="store_true", help="print what would be uploaded, send nothing")
+    ap.add_argument("--backfill-clips", action="store_true",
+                    help="only add clips to incidents already in Supabase without one (cut from their source videos)")
+    args = ap.parse_args()
+    folder = Path(args.folder)
+    if not folder.is_absolute():
+        folder = (Path.cwd() / folder) if (Path.cwd() / folder).exists() else HERE / folder
+    if not folder.exists():
+        raise SystemExit(f"No such folder: {folder}")
+
+    db = Supabase(*load_env(), args.dry_run)
+    if args.backfill_clips:
+        return backfill_clips(db, folder)
+    cameras = db.get("cameras", "select=*&order=id.asc")
+    if not cameras:
+        raise SystemExit("The cameras table is empty: add the cameras in Supabase first.")
+    fixed = None
+    if args.camera:
+        fixed = next((c for c in cameras if c["id"].lower() == args.camera.lower()), None)
+        if not fixed:
+            raise SystemExit(f"--camera {args.camera} is not in the cameras table: {', '.join(c['id'] for c in cameras)}")
+
+    alerts = read_jsonl(folder / "incidents.jsonl")
+    finals = {f["snapshot"]: f for f in read_jsonl(folder / "incidents_final.jsonl") if f.get("snapshot")}
+    have = {source_key(r["source"], r["t_event"]) for r in db.get("incidents", "select=source,t_event&source=not.is.null")}
+    added, skipped, id_cache, last = 0, 0, {}, None
+    for alert in alerts:
+        if alert.get("severity") == "NONE" or "source" not in alert or "t_event" not in alert:
+            continue
+        key = source_key(alert["source"], alert["t_event"])
+        if key in have:                                   # already uploaded, or the same clip run twice
+            continue
+        have.add(key)
+        camera = fixed or ask_camera(alert, cameras, last)
+        if camera == "q":
+            break
+        if camera == "s":
+            skipped += 1
+            continue
+        last = camera
+        final = finals.get(alert.get("snapshot"), {})
+        if not final:
+            print("  (no incidents_final.jsonl line for this alert: alert-time severity and confidence are used)")
+        date, _ = snapshot_stamp(alert.get("snapshot"))
+        row = incident_row(alert, final, camera, next_ids(db, date, id_cache) if date and not args.dry_run else "INC-DRY-RUN")
+        snap = folder / alert["snapshot"] if alert.get("snapshot") else None
+        if snap and snap.exists():
+            db.upload_file("snapshots", snap, "image/jpeg")
+        elif snap:
+            print(f"  ! snapshot {snap.name} not found: row uploaded without an image")
+            row["footage_ref"] = None
+        clip = find_clip(folder, alert)
+        if clip:
+            db.upload_file("clips", clip, "video/mp4")
+            row["clip_ref"] = f"clips/{clip.name}"
+        else:
+            print("  (no video clip: the detector saved none and the source video is not on this PC)")
+        if db.dry_run:
+            print("  would insert:", json.dumps(row)[:300], "...")
+        elif db.insert("incidents", [row], "source,t_event"):
+            print(f"  uploaded {row['id']}  {row['severity']}  {camera['id']}")
+        added += 1
+
+    runs = [{k: r.get(k) for k in RUN_COLUMNS} | {"source": source_key(r.get("source", ""), 0)[0]} for r in read_jsonl(folder / "runs.jsonl")]
+    events = [{"source": source_key(e.get("source", ""), 0)[0], "event": e.get("event"), "t": e.get("t"), "detail": e.get("detail")}
+              for e in read_jsonl(folder / "events.jsonl")]
+    new_runs = db.insert("detection_runs", runs, "source,finished")
+    new_events = db.insert("detection_events", events, "source,event,t,detail")
+    print(f"\n{'[dry run] ' if args.dry_run else ''}incidents: {added} uploaded, {skipped} skipped | "
+          f"detection runs: {len(new_runs)} new | detector notes: {len(new_events)} new")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (KeyboardInterrupt, EOFError):
+        sys.exit("\nstopped")
+    except requests.RequestException as error:
+        sys.exit(f"Supabase request failed: {error}")

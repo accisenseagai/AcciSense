@@ -1042,6 +1042,83 @@ class SoundMonitor:
         return best
 
 
+# ===== CLIPS (25 s of video around each alert, for the human reviewer and the dashboard) =========================
+CLIP_PRE_S, CLIP_POST_S = 10.0, 15.0   # seconds kept before / after the moment of the crash (t_event)
+CLIP_BUFFER_S = CLIP_PRE_S + 25.0      # the alert can come many seconds after the crash (verification, damage looks); ~80 MB at 30 fps
+CLIP_WIDTH = 1280                      # clips are scaled down to this width: smaller file, less memory
+CLIP_JPEG_Q = 80                       # frames wait in memory as JPEG: ~80 KB each at 720p instead of 2.7 MB raw
+
+
+class ClipRecorder:
+    """Keeps the last CLIP_BUFFER_S of raw frames (JPEG in memory) and, per alert, writes the frames from
+    CLIP_PRE_S before to CLIP_POST_S after the crash as an H.264 MP4 that browsers play. Encoding runs in ffmpeg in
+    a thread of its own, so the detector does not wait for it. No ffmpeg on PATH: enabled is False, nothing saved."""
+
+    def __init__(self):
+        self.ffmpeg = shutil.which("ffmpeg")
+        self.enabled = bool(self.ffmpeg)
+        self.buffer = deque()     # (time, jpeg bytes)
+        self.open = []            # clips still collecting frames after their alert
+        self.threads = []
+
+    def add(self, t, frame):
+        if not self.enabled:
+            return
+        h, w = frame.shape[:2]
+        if w > CLIP_WIDTH:
+            frame = cv2.resize(frame, (CLIP_WIDTH, int(h * CLIP_WIDTH / w) // 2 * 2), interpolation=cv2.INTER_AREA)
+        ok, jpg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, CLIP_JPEG_Q])
+        if not ok:
+            return
+        item = (t, jpg.tobytes())
+        self.buffer.append(item)
+        while self.buffer and self.buffer[0][0] < t - CLIP_BUFFER_S:
+            self.buffer.popleft()
+        for clip in self.open:
+            if clip["start"] <= t <= clip["end"]:
+                clip["frames"].append(item)
+        for clip in [c for c in self.open if t >= c["end"]]:
+            self._finish(clip)
+
+    def start(self, t_event, path):
+        if self.enabled:
+            start = t_event - CLIP_PRE_S
+            self.open.append(dict(start=start, end=t_event + CLIP_POST_S, path=Path(path),
+                                  frames=[f for f in self.buffer if f[0] >= start]))
+
+    def _finish(self, clip):
+        self.open.remove(clip)
+        frames = clip["frames"]
+        if len(frames) < 2:
+            return
+        fps = (len(frames) - 1) / max(frames[-1][0] - frames[0][0], 1e-3)   # real rate: live streams drop frames
+        th = threading.Thread(target=self._encode, args=(frames, fps, clip["path"]), daemon=False)
+        th.start()
+        self.threads.append(th)
+
+    def _encode(self, frames, fps, path):
+        tmp = path.with_suffix(".part.mp4")
+        cmd = [self.ffmpeg, "-y", "-loglevel", "error", "-f", "image2pipe", "-framerate", f"{fps:.3f}", "-c:v", "mjpeg",
+               "-i", "-", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-c:v", "libx264", "-preset", "veryfast", "-crf", "28", "-pix_fmt", "yuv420p",
+               "-movflags", "+faststart", str(tmp)]
+        try:
+            proc = subprocess.run(cmd, input=b"".join(j for _, j in frames), capture_output=True, timeout=300)
+            if proc.returncode == 0:
+                tmp.replace(path)                    # appears only when complete: an uploader never sees half a file
+                print(f"[CLIP] saved {path.name} ({len(frames) / fps:.0f} s, {path.stat().st_size / 1e6:.1f} MB)", flush=True)
+            else:
+                print(f"[CLIP] ffmpeg failed for {path.name}: {proc.stderr.decode(errors='replace')[-300:]}", flush=True)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            print(f"[CLIP] could not write {path.name}: {error}", flush=True)
+
+    def close(self):
+        """End of the run: clips still recording are saved with what there is, then wait for the encoders."""
+        for clip in list(self.open):
+            self._finish(clip)
+        for th in self.threads:
+            th.join()
+
+
 def print_summary(st, engine, fps):
     """One glance at WHY a run did or did not alert."""
     n = max(st["frames"], 1)
@@ -1089,7 +1166,7 @@ def clean_source(source):
     return re.sub(r"//[^/]*@", "//", str(source))
 
 
-def save_incident(folder, source, frame, conf, ids, box, impact, info, **more):
+def save_incident(folder, source, frame, conf, ids, box, impact, info, clip=False, **more):
     """Evidence for a human reviewer: a snapshot with the crash boxed + one JSON line in incidents.jsonl.
     more: type / severity / medical priority as judged at the moment of the alert (severity can still rise)."""
     folder.mkdir(parents=True, exist_ok=True)
@@ -1102,7 +1179,7 @@ def save_incident(folder, source, frame, conf, ids, box, impact, info, **more):
     rec = dict(source=str(source), t_event=round(info["t_event"], 2), confidence=round(float(conf), 3),
                vehicles=[int(i) for i in ids], impact=round(float(impact), 2), box=[int(v) for v in box],
                reasons=info["reasons"], degraded=info["degraded"], snapshot=f"{stem}.jpg", kind=info["kind"],
-               vru=bool(info["vru"]), evidence=float(info["evidence"]), **more)
+               vru=bool(info["vru"]), evidence=float(info["evidence"]), clip=f"{stem}.mp4" if clip else None, **more)
     append_jsonl(folder, "incidents.jsonl", rec)
     return rec["snapshot"]
 
@@ -1157,6 +1234,8 @@ def main():
                     help="playback speed for video files: 1 = real time (default), 0.5 = slow-mo, 0 = as fast as possible")
     ap.add_argument("--incidents", default="incidents",
                     help="folder for alert snapshots + incidents.jsonl ('' = don't save)")
+    ap.add_argument("--no-clips", action="store_true",
+                    help=f"do not save {CLIP_PRE_S + CLIP_POST_S:.0f} s video clips of each alert (needs ffmpeg) in the incidents folder")
     ap.add_argument("--no-sound", action="store_true",
                     help="do not listen to the sound track (for a stream it costs a second connection to the camera)")
     ap.add_argument("--no-show", action="store_true", help="no video window (batch/headless runs); implies --speed 0")
@@ -1204,6 +1283,11 @@ def main():
     if Path(SEV_WEIGHTS).exists() and SEV_WEIGHTS not in args.damage_weights:
         sev_model = load_damage_model(SEV_WEIGHTS, args.imgsz)
     sound = None
+    clips = None
+    if args.incidents and not args.no_clips:
+        clips = ClipRecorder()
+        if not clips.enabled:
+            log("WARNING: ffmpeg not found on PATH: no alert video clips will be saved (snapshots still are)")
     if isinstance(source, str) and not args.no_sound and shutil.which("ffmpeg"):
         sound = SoundMonitor(source, not is_file)
     draw = bool(args.save) or not args.no_show          # headless runs skip the frame copy and every drawing call
@@ -1225,6 +1309,8 @@ def main():
             t_start = time.perf_counter()               # playback clock starts at the first frame
         ts = idx / vid_fps if is_file else time.time()
         frame = r.orig_img.copy() if draw else r.orig_img
+        if clips:
+            clips.add(ts, r.orig_img)                   # the raw picture, before any boxes are drawn on it
         if r.boxes is not None and r.boxes.id is not None:
             dets = r.boxes.data.cpu().numpy()                      # x1,y1,x2,y2,id,conf,cls
         else:
@@ -1284,9 +1370,12 @@ def main():
             level = engine.severity(incident, ts)[0]
             med, med_why = triage(info["kind"], info["vru"], level)
             if inc_dir:
-                incident["snapshot"] = save_incident(inc_dir, args.source, frame, conf, ids, box, impact, info, type=incident["kind"],
+                incident["snapshot"] = save_incident(inc_dir, args.source, frame, conf, ids, box, impact, info,
+                              clip=bool(clips and clips.enabled), type=incident["kind"],
                               severity=SEVERITY_NAMES[level], medical=MEDICAL[med], medical_why=med_why,
                               sound_db=None if bang is None else round(bang, 1))
+                if clips:
+                    clips.start(info["t_event"], inc_dir / (incident["snapshot"][:-4] + ".mp4"))
             print(f"[ALERT] {incident['kind']} at {info['t_event']:6.1f}s  confidence={conf:.2f}  "
                   f"vehicles {' and '.join(f'#{i}' for i in ids) or '(not tracked)'}  "
                   f"impact={impact:.1f} vehicle-lengths/s", flush=True)
@@ -1391,6 +1480,8 @@ def main():
 
     if sound:
         sound.proc.kill()
+    if clips:
+        clips.close()
     if writer:
         writer.release()
     if dbg:

@@ -1,0 +1,251 @@
+// alerts: Twilio SMS and voice calls for sjroad_v2 incidents.
+//
+// Callers and actions (POST JSON):
+//   database trigger on new incidents   {action: "auto", incident_id}            header x-alerts-secret
+//   signed-in operator (dashboard)      {action: "auto" | "voice" | "bridge" | "checked", incident_id, responder_id?}
+//                                       {action: "save-token", token}             Authorization: Bearer <user JWT>
+//   either caller                       {action: "routes", camera_ids?}          road distances (OSRM) camera -> responders
+//
+// auto:    SMS with the clip link to the team + the nearest responder's mobile (every severity);
+//          Severe/Critical also get an automated voice call to the nearest responder's hotline.
+// voice:   automated voice call to a responder (Minor/Moderate, operator decides).
+// bridge:  rings the operator's phone, then connects it to the responder's hotline.
+// Test mode (default on): every SMS / call goes to the test numbers instead; the real recipient is only logged.
+// Deployed with verify_jwt = false: this code authorizes every request itself.
+import { createClient } from "npm:@supabase/supabase-js@2";
+
+const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
+const SERVICE_KEY = (() => {
+  try { return JSON.parse(Deno.env.get("SUPABASE_SECRET_KEYS") ?? "{}").default ?? Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!; }
+  catch { return Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!; }
+})();
+const db = createClient(SUPABASE_URL, SERVICE_KEY, { auth: { persistSession: false }, db: { schema: "public" } });
+
+const CORS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+};
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { ...CORS, "Content-Type": "application/json" } });
+
+const SEVERE = new Set(["SEVERE", "CRITICAL"]);
+const isSevere = (i: Record<string, any>) =>
+  SEVERE.has(String(i.final_severity ?? "").toUpperCase()) ||
+  (!i.final_severity && (SEVERE.has(String(i.detector_severity ?? "").toUpperCase()) || i.severity === "High"));
+const xml = (s: string) => s.replace(/[<>&"']/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;", "'": "&apos;" }[c]!));
+const e164 = (n?: string | null) => (n && /^\+\d{8,15}$/.test(n.trim()) ? n.trim() : null);
+
+async function twilio(settings: Record<string, any>, token: string, path: "Messages" | "Calls", params: Record<string, string>) {
+  const res = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${settings.twilio_account_sid}/${path}.json`, {
+    method: "POST",
+    headers: { Authorization: "Basic " + btoa(`${settings.twilio_account_sid}:${token}`), "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ From: settings.twilio_from_number, ...params }),
+  });
+  const body = await res.json().catch(() => ({}));
+  return res.ok ? { ok: true, sid: body.sid as string, status: body.status as string } : { ok: false, error: `${body.code ?? res.status}: ${body.message ?? res.statusText}` };
+}
+
+// ownNumber: the operator's own phone (first leg of a bridge) is rung even in test mode; only responders are redirected.
+type Send = { channel: "sms" | "voice" | "bridge"; to: string; name: string; responderId?: number | null; params: Record<string, string>; ownNumber?: boolean };
+
+// Sends (or skips) one message/call, applying test mode, and logs it in notifications.
+async function deliver(ctx: Ctx, s: Send) {
+  const { settings, token, incident, purpose, userId } = ctx;
+  const intended = e164(s.to);
+  const base = { incident_id: incident.id, channel: s.channel, purpose, intended_to: s.to, recipient_name: s.name,
+                 responder_id: s.responderId ?? null, test_mode: settings.test_mode, created_by: userId };
+  const targets = settings.test_mode && !s.ownNumber ? (settings.test_numbers ?? []).map(e164).filter(Boolean) as string[] : intended ? [intended] : [];
+  const problem = !settings.enabled ? "alerts are switched off in the dashboard"
+    : !token || !settings.twilio_account_sid || !settings.twilio_from_number ? "Twilio is not configured"
+    : !intended ? `no valid phone number for ${s.name}`
+    : !targets.length ? "test mode is on but no test numbers are set" : null;
+  if (problem) {
+    await db.from("notifications").insert({ ...base, to_number: null, status: "skipped", error: problem });
+    return { ok: false, error: problem };
+  }
+  let last: { ok: boolean; error?: string } = { ok: false };
+  for (const to of targets) {
+    const params = { ...s.params };
+    if (s.channel === "sms" && settings.test_mode) params.Body = `[TEST - for ${s.name}] ` + params.Body;
+    const r = await twilio(settings, token!, s.channel === "sms" ? "Messages" : "Calls", { To: to, ...params });
+    await db.from("notifications").insert({ ...base, to_number: to, status: r.ok ? (r.status ?? "sent") : "failed",
+                                            twilio_sid: r.ok ? r.sid : null, error: r.ok ? null : r.error });
+    last = r;
+  }
+  return last;
+}
+
+type Ctx = { settings: Record<string, any>; token: string | null; incident: Record<string, any>; camera: Record<string, any> | null; purpose: string; userId: string | null };
+
+function describe(i: Record<string, any>, camera: Record<string, any> | null) {
+  const sev = (i.final_severity ?? i.detector_severity ?? i.severity ?? "").toString().toLowerCase();
+  const place = [camera?.name, i.location, "Batangas City"].filter(Boolean).join(", ");
+  return { sev, place, type: (i.kind ?? i.type ?? "accident").toString(), medical: (i.final_medical ?? i.medical ?? "").toString().toLowerCase() };
+}
+
+function smsBody(i: Record<string, any>, camera: Record<string, any> | null) {
+  const d = describe(i, camera);
+  const clip = i.clip_ref ? `${SUPABASE_URL}/storage/v1/object/public/${String(i.clip_ref).split("/").map(encodeURIComponent).join("/")}` : null;
+  const map = camera?.lat != null ? `https://maps.google.com/?q=${camera.lat},${camera.lng}` : null;
+  return [`AcciSense ALERT ${i.id}: ${d.sev.toUpperCase()} ${d.type} at ${d.place}, ${i.time ?? ""} ${i.date ?? ""}.`.replace(/\s+/g, " ").trim(),
+          d.medical && `Medical priority: ${d.medical}.`, clip && `Video: ${clip}`, map && `Map: ${map}`].filter(Boolean).join("\n");
+}
+
+function voiceTwiml(i: Record<string, any>, camera: Record<string, any> | null) {
+  const d = describe(i, camera);
+  const say = `This is an automated accident alert from AcciSense. A ${d.sev} ${d.type} was detected at ${d.place}` +
+    `${i.time ? ` at ${i.time}` : ""}.${d.medical ? ` Medical priority: ${d.medical}.` : ""} The video and map location were sent by text message.`;
+  return `<Response><Say voice="Polly.Joanna">${xml(say)}</Say><Pause length="1"/><Say voice="Polly.Joanna">Repeating. ${xml(say)}</Say></Response>`;
+}
+
+async function nearest(cameraId: string | null) {
+  if (!cameraId) return [];
+  const { data } = await db.rpc("nearest_responders", { p_camera_id: cameraId, p_limit: 5 });
+  return (data ?? []) as Record<string, any>[];
+}
+
+async function autoAlert(ctx: Ctx) {
+  const { incident, camera, settings } = ctx;
+  const severe = isSevere(incident);
+  const responders = (await nearest(incident.camera_id)).filter((r) => r.distance_km <= Number(settings.responder_radius_km ?? 15));
+  const callee = responders.find((r) => r.hotline);
+  const texter = responders.find((r) => r.sms_number);
+  const body = smsBody(incident, camera);
+  const results: Record<string, unknown>[] = [];
+  for (const n of settings.team_sms_numbers ?? []) results.push(await deliver(ctx, { channel: "sms", to: n, name: "operations team", params: { Body: body } }));
+  if (texter) results.push(await deliver(ctx, { channel: "sms", to: texter.sms_number, name: texter.name, responderId: texter.id, params: { Body: body } }));
+  let called: { ok: boolean } | null = null;
+  if (severe) {
+    called = callee
+      ? await deliver(ctx, { channel: "voice", to: callee.hotline, name: callee.name, responderId: callee.id, params: { Twiml: voiceTwiml(incident, camera) } })
+      : await deliver(ctx, { channel: "voice", to: "", name: "nearest responder (none with a hotline in range)", params: {} });
+  }
+  const status = severe ? (called?.ok ? "Auto-called" : "Call failed") : "Awaiting review";
+  await db.from("incidents").update({ dispatch_status: status, responder_id: (callee ?? texter)?.id ?? null,
+    responder_destination: (callee ?? texter)?.name ?? "No responder found in range" }).eq("id", incident.id);
+  return { severe, status, responder: (callee ?? texter)?.name ?? null, results };
+}
+
+// Road distance and drive time from each camera to its nearest responders, from an OSRM server's table service
+// (contraction hierarchies: one request answers camera -> 25 responders in milliseconds). Stored in responder_routes,
+// so alerts and the dashboard read them from the database and never wait on the routing server.
+const ROUTE_CANDIDATES = 25;
+const straightKm = (a: { lat: number; lng: number }, b: { lat: number; lng: number }) => {
+  const r = Math.PI / 180, dLat = (b.lat - a.lat) * r, dLng = (b.lng - a.lng) * r;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLng / 2) ** 2;
+  return 6371 * 2 * Math.asin(Math.sqrt(h));
+};
+
+async function computeRoutes(settings: Record<string, any>, cameraIds?: string[]) {
+  const base = String(settings.routing_url || "https://router.project-osrm.org").replace(/\/$/, "");
+  let camQuery = db.from("cameras").select("id, lat, lng").not("lat", "is", null).not("lng", "is", null);
+  if (cameraIds?.length) camQuery = camQuery.in("id", cameraIds);
+  const [{ data: cameras }, { data: responders }] = await Promise.all([
+    camQuery,
+    db.from("responders").select("id, lat, lng, hotline, sms_number").eq("active", true),
+  ]);
+  const reachable = (responders ?? []).filter((r) => r.hotline || r.sms_number);
+  const report: Record<string, unknown>[] = [];
+  for (const [n, cam] of (cameras ?? []).entries()) {
+    if (n) await new Promise((r) => setTimeout(r, 1100));   // the public demo server allows about 1 request per second
+    const cand = reachable.map((r) => ({ ...r, km: straightKm(cam, r) })).sort((a, b) => a.km - b.km).slice(0, ROUTE_CANDIDATES);
+    if (!cand.length) { report.push({ camera: cam.id, routed: 0 }); continue; }
+    const coords = [cam, ...cand].map((p) => `${p.lng},${p.lat}`).join(";");
+    try {
+      const res = await fetch(`${base}/table/v1/driving/${coords}?sources=0&annotations=distance,duration`);
+      const j = await res.json();
+      if (j.code !== "Ok") throw new Error(j.message || j.code || `HTTP ${res.status}`);
+      const rows = cand.map((r, i) => ({ camera_id: cam.id, responder_id: r.id, distance_km: j.distances[0][i + 1] / 1000,
+                                         duration_min: j.durations[0][i + 1] / 60, computed_at: new Date().toISOString() }))
+                       .filter((r) => Number.isFinite(r.distance_km) && Number.isFinite(r.duration_min));
+      await db.from("responder_routes").delete().eq("camera_id", cam.id);
+      if (rows.length) await db.from("responder_routes").insert(rows);
+      report.push({ camera: cam.id, routed: rows.length });
+    } catch (error) {
+      report.push({ camera: cam.id, routed: 0, error: String((error as Error).message ?? error) });
+    }
+  }
+  return report;
+}
+
+async function responderFor(incident: Record<string, any>, responderId?: number) {
+  if (responderId) {
+    const { data } = await db.from("responders").select("*").eq("id", responderId).single();
+    return data;
+  }
+  return (await nearest(incident.camera_id)).find((r) => r.hotline) ?? null;
+}
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
+  if (req.method !== "POST") return json({ error: "POST only" }, 405);
+  let payload: Record<string, any>;
+  try { payload = await req.json(); } catch { return json({ error: "invalid JSON" }, 400); }
+
+  // ---- who is calling ----
+  // private.alert_secrets, through service-role-only SQL functions (the private schema is not on the API)
+  const { data: rows } = await db.rpc("alert_secrets_get");
+  const secrets = (rows ?? [])[0] as { twilio_auth_token: string | null; trigger_secret: string } | undefined;
+  let userId: string | null = null;
+  const fromTrigger = !!secrets?.trigger_secret && req.headers.get("x-alerts-secret") === secrets.trigger_secret;
+  if (!fromTrigger) {
+    const jwt = (req.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "");
+    const { data } = jwt ? await db.auth.getUser(jwt) : { data: { user: null } };
+    if (!data?.user) return json({ error: "sign in first" }, 401);
+    userId = data.user.id;
+  }
+  if (fromTrigger && !["auto", "routes"].includes(payload.action)) return json({ error: "not allowed" }, 403);
+
+  if (payload.action === "routes") {
+    const { data: settings } = await db.from("alert_settings").select("*").eq("id", 1).single();
+    return json({ ok: true, cameras: await computeRoutes(settings ?? {}, payload.camera_ids) });
+  }
+
+  if (payload.action === "save-token") {
+    const token = String(payload.token ?? "").trim();
+    if (token && !/^[0-9a-f]{32}$/i.test(token)) return json({ error: "a Twilio Auth Token is 32 hexadecimal characters" }, 400);
+    const { error } = await db.rpc("alert_secrets_set_token", { p_token: token });
+    if (error) return json({ error: error.message }, 500);
+    await db.from("alert_settings").update({ twilio_token_set: !!token, updated_at: new Date().toISOString() }).eq("id", 1);
+    return json({ ok: true, token_set: !!token });
+  }
+
+  const { data: incident } = await db.from("incidents").select("*").eq("id", payload.incident_id).single();
+  if (!incident) return json({ error: "no such incident" }, 404);
+  const [{ data: settings }, { data: camera }] = await Promise.all([
+    db.from("alert_settings").select("*").eq("id", 1).single(),
+    incident.camera_id ? db.from("cameras").select("*").eq("id", incident.camera_id).single() : Promise.resolve({ data: null }),
+  ]);
+  const ctx: Ctx = { settings: settings!, token: secrets?.twilio_auth_token ?? null, incident, camera, purpose: fromTrigger ? "auto" : "manual", userId };
+
+  switch (payload.action) {
+    case "auto": {
+      if (fromTrigger) {   // the trigger fires once per insert; never alert twice for one incident
+        const { count } = await db.from("notifications").select("id", { count: "exact", head: true }).eq("incident_id", incident.id).eq("purpose", "auto");
+        if (count) return json({ ok: true, skipped: "already alerted" });
+      }
+      return json(await autoAlert(ctx));
+    }
+    case "voice":
+    case "bridge": {
+      const responder = await responderFor(incident, payload.responder_id);
+      if (!responder?.hotline) return json({ error: "no responder with a hotline found near this camera" }, 400);
+      if (payload.action === "bridge" && settings!.test_mode && !e164((settings!.test_numbers ?? [])[0]))
+        return json({ error: "test mode is on: add a test number to connect to instead of the real hotline" }, 400);
+      const r = payload.action === "voice"
+        ? await deliver(ctx, { channel: "voice", to: responder.hotline, name: responder.name, responderId: responder.id, params: { Twiml: voiceTwiml(incident, camera) } })
+        : await deliver(ctx, { channel: "bridge", to: settings!.operator_phone ?? "", name: `operator, then ${responder.name}`, responderId: responder.id, ownNumber: true,
+            params: { Twiml: `<Response><Say voice="Polly.Joanna">${xml(`AcciSense. Connecting you to ${responder.name} for incident ${incident.id}.`)}</Say>` +
+                             `<Dial callerId="${xml(settings!.twilio_from_number ?? "")}" timeout="40">${xml(settings!.test_mode ? ((settings!.test_numbers ?? [])[0] ?? "") : responder.hotline)}</Dial></Response>` } });
+      if (r.ok) await db.from("incidents").update({ dispatch_status: "Responder called", responder_id: responder.id, responder_destination: responder.name,
+                                                    reviewed_at: new Date().toISOString(), reviewed_by: userId }).eq("id", incident.id);
+      return json(r, r.ok ? 200 : 400);
+    }
+    case "checked": {
+      await db.from("incidents").update({ dispatch_status: "Checked", reviewed_at: new Date().toISOString(), reviewed_by: userId }).eq("id", incident.id);
+      return json({ ok: true });
+    }
+    default:
+      return json({ error: `unknown action ${payload.action}` }, 400);
+  }
+});
