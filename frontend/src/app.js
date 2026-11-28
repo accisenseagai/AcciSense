@@ -74,7 +74,8 @@
     footageVolume: true,
     cameraEditId: null,
     cameraDeleteId: null,   // camera waiting for the delete confirmation
-    noticePage: 1,   // camera settings dialog: the camera being edited, null for a new one
+    noticePage: 1,
+    online: 1,            // staff with the dashboard open right now (presence_ping); 1 = just you   // camera settings dialog: the camera being edited, null for a new one
     mapType: "Traffic",
     chartRange: "Last 7 days",
     footageProgress: 0,
@@ -132,6 +133,7 @@
     location: '<path d="M12 21s7-4.4 7-11a7 7 0 1 0-14 0c0 6.6 7 11 7 11Z"/><circle cx="12" cy="10" r="2"/>',
     monitor: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
     logout: '<path d="M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4"/><path d="m15 8 4 4-4 4M19 12H9"/>',
+    broadcast: '<circle cx="12" cy="12" r="2"/><path d="M16.2 7.8a6 6 0 0 1 0 8.4M7.8 16.2a6 6 0 0 1 0-8.4M19.1 4.9a10 10 0 0 1 0 14.2M4.9 19.1a10 10 0 0 1 0-14.2"/>',
     trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/>',
     history: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/>',
     keyboard: '<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M8 13h.01M12 13h.01M16 13h.01M8 16h8"/>'
@@ -200,7 +202,9 @@
       <button class="mobile-menu icon-button" data-action="mobile-menu" aria-label="Toggle navigation">${icon("menu", 19)}</button>
       <div class="global-search-wrap">${icon("search", 17)}<input id="global-search" type="search" value="${escapeHtml(state.searchText)}" placeholder="Search incidents, cameras, settings…" autocomplete="off" aria-label="Search incidents, cameras, responders and settings"/><div id="search-results" class="search-results" hidden></div></div>
       <div class="topbar-actions">
-        <span class="topbar-date">${icon("calendar", 15)} <span>${new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric", year: "numeric" }).format(new Date())}</span><span class="fixture-indicator">${isLive() ? "Live" : "Fixture"}</span></span>
+        <span class="topbar-date">${icon("calendar", 15)} <span>${new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric", year: "numeric" }).format(new Date())}</span>
+        <span class="live-status ${isLive() ? "is-live" : ""}" title="${isLive() ? "Connected to Supabase: new records load by themselves" : "Showing sample data"}">${icon("broadcast", 15)}<span>${isLive() ? "Live" : "Fixture"}</span>${isLive() ? '<i class="live-pulse" aria-hidden="true"></i>' : ""}</span>
+        <span class="online-count" title="${onlineLabel()}" aria-label="${onlineLabel()}"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="12" cy="8" r="4.2" fill="currentColor"/><path d="M4 21c0-4.4 3.6-7.6 8-7.6s8 3.2 8 7.6z" fill="currentColor"/></svg><b>${state.online}</b></span></span>
         <div class="topbar-popover-wrap"><button class="notification-button ${unread ? "has-unread" : ""} ${unread > bellCount ? "ring" : ""} ${state.modal === "notifications" ? "open" : ""}" data-action="toggle-notifications" aria-label="Notifications, ${unread} unread" aria-expanded="${state.modal === "notifications"}">${icon("bell", 18)}<span class="bell-label">${unread ? `${unread > 99 ? "99+" : unread} new` : "Alerts"}</span>${unread ? `<span class="notification-badge">${unread > 99 ? "99+" : unread}</span>` : ""}</button>${state.modal === "notifications" ? notificationPopover() : ""}</div>
         <div class="topbar-popover-wrap profile-wrap"><button class="profile-button ${state.modal === "profile" ? "open" : ""}" data-action="toggle-profile" aria-expanded="${state.modal === "profile"}"><span class="avatar avatar-small">${escapeHtml(who().initials)}</span><span class="profile-name">${escapeHtml(who().name)}</span>${icon("chevron", 14)}</button>${state.modal === "profile" ? profilePopover() : ""}</div>
       </div>
@@ -925,6 +929,26 @@
     $("#app input")?.focus();
   }
 
+  // ===== People online: each open dashboard checks in every 30 s (presence_ping counts the last 75 s) =====
+  const onlineLabel = () => `${state.online} ${state.online === 1 ? "person" : "people"} using AcciSense now`;
+  let presenceTimer = null;
+  async function pingPresence() {
+    if (!window.ACCISENSE_DATA?.enabled || !state.staff || document.hidden) return;
+    try {
+      const count = await window.ACCISENSE_DATA.rpc("presence_ping", {});
+      if (!state.staff || typeof count !== "number") return;
+      state.online = Math.max(1, count);
+      const badge = $(".online-count");
+      if (badge) { $("b", badge).textContent = state.online; badge.title = onlineLabel(); badge.setAttribute("aria-label", onlineLabel()); }
+    } catch { /* offline for a moment: the next ping tries again */ }
+  }
+  function startPresence() {
+    clearInterval(presenceTimer);
+    pingPresence();
+    presenceTimer = setInterval(pingPresence, 30000);
+  }
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) pingPresence(); });
+
   // Each sign-in or sign-out starts a new epoch: a data load started under the old one is thrown away.
   let authEpoch = 0;
   const pause = (ms) => new Promise((resolve) => setTimeout(resolve, reducedMotion() ? 0 : ms));
@@ -944,11 +968,14 @@
     lastDataSignature = "";
     await loadLiveData();
     scheduleLiveRefresh();
+    startPresence();
   }
 
   async function signOutToGate(alreadySignedOut = false) {
     authEpoch += 1;
     clearInterval(refreshTimer);
+    clearInterval(presenceTimer);
+    if (!alreadySignedOut) await window.ACCISENSE_DATA.rpc("presence_leave", {}).catch(() => {});   // while the session still works
     $(".app-shell")?.classList.add("is-leaving");
     await Promise.all([alreadySignedOut ? null : window.ACCISENSE_DATA.signOut(), pause(300)]);
     // open menus and dialogs belong to the old session: left set, the next click would redraw the app

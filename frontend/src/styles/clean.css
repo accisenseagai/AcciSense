@@ -2605,3 +2605,37 @@ body.depth-ui[data-theme="dark"] .tool-chip { box-shadow: 0 1px 0 rgba(255, 255,
 .form-more { border-top: 1px solid var(--line-soft); padding-top: 10px; }
 .form-more summary { color: var(--text-2); cursor: pointer; font-size: 12.5px; font-weight: 600; }
 .form-more[open] summary { margin-bottom: 10px; }
+
+/* ---- top bar: Live with a soft pulse, and how many people are signed in right now ---- */
+.topbar-date { gap: 10px; }
+.live-status { display: inline-flex; align-items: center; gap: 6px; color: var(--text-2); font-weight: 600; }
+.live-status .icon { color: var(--muted); }
+.live-status.is-live, .live-status.is-live .icon { color: #2f9e5b; }
+body[data-theme="dark"] .live-status.is-live, body[data-theme="dark"] .live-status.is-live .icon { color: #5fd38d; }
+.live-pulse { position: relative; width: 8px; height: 8px; margin-left: 1px; border-radius: 50%; background: #34c06e; }
+.live-pulse::after {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: #34c06e;
+  content: "";
+  animation: livePulse 2.4s ease-out infinite;
+}
+@keyframes livePulse {
+  0% { opacity: .55; transform: scale(1); }
+  70%, 100% { opacity: 0; transform: scale(2.6); }
+}
+.online-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: 4px;
+  padding: 3px 9px 3px 7px;
+  color: #2f9e5b;
+  border-radius: 999px;
+  background: color-mix(in srgb, #34c06e 14%, transparent);
+  font-weight: 700;
+}
+body[data-theme="dark"] .online-count { color: #5fd38d; background: color-mix(in srgb, #34c06e 16%, transparent); }
+.online-count b { font-variant-numeric: tabular-nums; }
+.topbar-date, .topbar-date > span { white-space: nowrap; }
