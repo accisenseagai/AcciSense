@@ -13,13 +13,14 @@
   const DEFAULT_SETTINGS = {
     refreshInterval: "1 minute", defaultMap: "Traffic", realTimeAlerts: true,
     autoReports: true, videoClips: true, quietHours: false, emailAlerts: true,
-    soundAlerts: false, twoFactor: true, compactMode: false, glassUI: false,
+    soundAlerts: false, twoFactor: true, compactMode: false, glassUI: false, reduceMotion: false, depthUI: true,
     quietHoursStart: "22:00", quietHoursEnd: "07:00"
   };
 
   const state = {
     page: "dashboard",
-    theme: safeStore.get("theme", "light"),
+    themePref: safeStore.get("themeMode", "system"),   // "light" | "dark" | "system"
+    theme: "light",                                // what is shown: themePref, or the system's choice
     settingsTab: "General",
     incidents: MOCKS.incidents.map((incident) => ({ ...incident })),
     notifications: MOCKS.notifications.map((notice) => ({ ...notice })),
@@ -140,7 +141,7 @@
   // Fixture mode has no accounts: everything is a local demo, so the demo user may do everything.
   const can = (role) => !window.ACCISENSE_DATA?.enabled || (ROLE_RANK[state.staff?.role] ?? -1) >= ROLE_RANK[role];
   function who() {
-    if (!state.staff) return MOCKS.operator;
+    if (!state.staff) return window.ACCISENSE_DATA?.enabled ? { name: "Signed out", initials: "?", role: "" } : MOCKS.operator;
     const name = state.staff.full_name || state.staff.email;
     const initials = name.split(/[\s@._-]+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("") || "?";
     return { name, initials, role: state.staff.role.replace(/^./, (c) => c.toUpperCase()) };
@@ -172,21 +173,30 @@
     </aside>`;
   }
 
+  let bellCount = 0;   // unread count at the last draw: the bell swings only when it goes up
   function topbar() {
     const unread = state.notifications.filter((notice) => notice.unread).length;
+    queueMicrotask(() => { bellCount = unread; });
     return `<header class="topbar">
       <button class="mobile-menu icon-button" data-action="mobile-menu" aria-label="Toggle navigation">${icon("menu", 19)}</button>
       <div class="global-search-wrap">${icon("search", 17)}<input id="global-search" type="search" value="${escapeHtml(state.searchText)}" placeholder="Search incidents, cameras, settings…" autocomplete="off" aria-label="Search incidents, cameras, responders and settings"/><kbd>⌘ K</kbd><div id="search-results" class="search-results" hidden></div></div>
       <div class="topbar-actions">
         <span class="topbar-date">${icon("calendar", 15)} <span>${new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric", year: "numeric" }).format(new Date())}</span><span class="fixture-indicator">${isLive() ? "Live" : "Fixture"}</span></span>
         ${themeButton()}
-        <div class="topbar-popover-wrap"><button class="notification-button" data-action="toggle-notifications" aria-label="Notifications, ${unread} unread">${icon("bell", 18)}${unread ? `<span class="notification-badge">${unread}</span>` : ""}</button>${state.modal === "notifications" ? notificationPopover() : ""}</div>
-        <div class="topbar-popover-wrap profile-wrap"><button class="profile-button" data-action="toggle-profile"><span class="avatar avatar-small">${escapeHtml(who().initials)}</span><span class="profile-name">${escapeHtml(who().name)}</span>${icon("chevron", 14)}</button>${state.modal === "profile" ? profilePopover() : ""}</div>
+        <div class="topbar-popover-wrap"><button class="notification-button ${unread ? "has-unread" : ""} ${unread > bellCount ? "ring" : ""} ${state.modal === "notifications" ? "open" : ""}" data-action="toggle-notifications" aria-label="Notifications, ${unread} unread" aria-expanded="${state.modal === "notifications"}">${icon("bell", 18)}${unread ? `<span class="notification-badge">${unread > 99 ? "99+" : unread}</span>` : ""}</button>${state.modal === "notifications" ? notificationPopover() : ""}</div>
+        <div class="topbar-popover-wrap profile-wrap"><button class="profile-button ${state.modal === "profile" ? "open" : ""}" data-action="toggle-profile" aria-expanded="${state.modal === "profile"}"><span class="avatar avatar-small">${escapeHtml(who().initials)}</span><span class="profile-name">${escapeHtml(who().name)}</span>${icon("chevron", 14)}</button>${state.modal === "profile" ? profilePopover() : ""}</div>
       </div>
     </header>`;
   }
 
+  const DARK_QUERY = window.matchMedia("(prefers-color-scheme: dark)");
+  const resolvedTheme = () => (state.themePref === "system" ? (DARK_QUERY.matches ? "dark" : "light") : state.themePref);
   const themeButton = () => `<button class="theme-button" data-action="toggle-theme" aria-label="Switch to ${state.theme === "dark" ? "light" : "dark"} theme" title="Switch theme">${icon(state.theme === "dark" ? "sun" : "moon", 17)}</button>`;
+
+  function renderTopbar() {
+    const bar = $(".topbar");
+    if (bar) bar.outerHTML = topbar(); else renderApp();
+  }
 
   function notificationPopover() {
     return `<div class="popover notification-popover"><div class="popover-head"><div><strong>Notifications</strong><span>${state.notifications.filter((item) => item.unread).length} unread</span></div><button class="text-button" data-action="mark-all-read">Mark all read</button></div><div class="notification-list">${state.notifications.map((item) => `<button class="notification-item ${item.unread ? "unread" : ""}" data-action="open-notification" data-id="${item.id}"><span class="notification-icon ${item.icon}">${icon(item.icon === "alert" ? "alert" : item.icon === "camera" ? "camera" : "check", 15)}</span><span class="notification-copy"><strong>${escapeHtml(item.title)}</strong><span>${escapeHtml(item.text)}</span><small>${escapeHtml(item.time)}</small></span>${item.unread ? '<span class="unread-dot"></span>' : ""}</button>`).join("")}</div><button class="popover-footer-button" data-action="open-logs">View incident logs ${icon("arrow", 14)}</button></div>`;
@@ -197,22 +207,27 @@
   }
 
   // ===== Scrolling: eased wheel scrolling (Lenis), cards that fade up as they come into view, a lifted top bar =====
-  const REDUCED_MOTION = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const MOTION_QUERY = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const reducedMotion = () => MOTION_QUERY.matches || Boolean(state.settings.reduceMotion);
   // areas with their own scrolling keep native wheel behaviour
   const OWN_SCROLL = ".incident-drawer, .modal-card, .popover, .responder-list, .map-popup, .leaflet-container, .search-results, .logs-table-wrap, .map-filter-popover, .camera-list, select";
   let lenis = null;
   function startSmoothScroll() {
     addEventListener("scroll", () => document.body.classList.toggle("scrolled", scrollY > 8), { passive: true });
-    if (!window.Lenis || REDUCED_MOTION) return;
-    lenis = new window.Lenis({ duration: 1.1, easing: (t) => 1 - Math.pow(1 - t, 4), smoothWheel: true, prevent: (node) => Boolean(node.closest?.(OWN_SCROLL)) });
-    const frame = (time) => { lenis.raf(time); requestAnimationFrame(frame); };
-    requestAnimationFrame(frame);
+    setSmoothScroll(!reducedMotion());
   }
-  const scrollToTop = () => (lenis ? lenis.scrollTo(0, { duration: .6 }) : scrollTo({ top: 0, behavior: REDUCED_MOTION ? "auto" : "smooth" }));
+  function setSmoothScroll(on) {
+    if (on && !lenis && window.Lenis) {
+      lenis = new window.Lenis({ duration: 1.1, easing: (t) => 1 - Math.pow(1 - t, 4), smoothWheel: true, prevent: (node) => Boolean(node.closest?.(OWN_SCROLL)) });
+      const frame = (time) => { if (!lenis) return; lenis.raf(time); requestAnimationFrame(frame); };
+      requestAnimationFrame(frame);
+    } else if (!on && lenis) { lenis.destroy(); lenis = null; }
+  }
+  const scrollToTop = () => (lenis ? lenis.scrollTo(0, { duration: .6 }) : scrollTo({ top: 0, behavior: reducedMotion() ? "auto" : "smooth" }));
 
   // Only after a page change: live refreshes redraw the page without hiding anything.
   function revealBelowFold() {
-    if (REDUCED_MOTION || !("IntersectionObserver" in window)) return;
+    if (reducedMotion() || !("IntersectionObserver" in window)) return;
     const fold = scrollY + innerHeight;   // measured in page coordinates: the scroll back to the top is still running
     const items = $$("#page-content :is(.panel, .metric-card, .settings-card, .map-location-card)").filter((el) => el.getBoundingClientRect().top + scrollY > fold);
     const seen = new IntersectionObserver((entries) => entries.forEach((entry) => {
@@ -336,7 +351,7 @@
       return statusMatch && searchMatch;
     });
     const range = state.footageRange.toLowerCase();
-    const action = `${can("admin") ? `<button class="button button-secondary" data-action="add-camera">${icon("plus", 15)} Set up camera</button>` : ""}<div class="segmented footage-mode"><button id="live-mode-button" class="${state.footageLive ? "selected" : ""}" data-action="footage-mode" data-mode="live">Live</button><button id="recorded-mode-button" class="${state.footageLive ? "" : "selected"}" data-action="footage-mode" data-mode="recordings">Recordings</button></div>${state.footageLive && (camera.status !== "live" || camera.streamUrl) ? `<button class="button button-primary" data-action="retry-camera">${icon("refresh", 15)} Reconnect</button>` : ""}`;
+    const action = `${can("admin") ? `<button class="button button-secondary" data-action="add-camera">${icon("plus", 15)} Set up camera</button>` : ""}<div class="segmented footage-mode pill-tabs" data-seg="footage-mode"><span class="seg-indicator" aria-hidden="true"></span><span class="seg-hover" aria-hidden="true"></span><button id="live-mode-button" class="${state.footageLive ? "selected" : ""}" data-action="footage-mode" data-mode="live">Live</button><button id="recorded-mode-button" class="${state.footageLive ? "" : "selected"}" data-action="footage-mode" data-mode="recordings">Recordings</button></div>${state.footageLive && (camera.status !== "live" || camera.streamUrl) ? `<button class="button button-primary" data-action="retry-camera">${icon("refresh", 15)} Reconnect</button>` : ""}`;
     const frame = state.footageLive ? streamSurface(camera)
       : clip ? `<div class="stream-surface"><video id="camera-video" class="stream-video" playsinline preload="metadata" crossorigin="anonymous" src="${escapeHtml(clip.clipUrl)}"${clip.snapshotUrl ? ` poster="${escapeHtml(clip.snapshotUrl)}"` : ""}></video></div>`
       : `<div class="stream-surface"><video id="camera-video" class="stream-video" playsinline></video><div class="stream-empty">${icon("clock", 24)}<strong>No recorded clips</strong><small>No crash clips from ${escapeHtml(camera.id)} in the ${escapeHtml(range)}.${isLive() ? "" : " Fixture records carry no clips."}</small></div></div>`;
@@ -347,7 +362,7 @@
     else if (camera.status === "live") footerText = isLive() ? "No stream address yet" : "No stream source attached";
     const detailsLabel = isLive() && can("admin") ? "Camera settings" : "Camera details";
     return `${pageHeading("Footage", action)}
-      <div class="toolbar footage-toolbar"><div class="segmented" aria-label="Filter camera status"><button class="${state.cameraStatus === "all" ? "selected" : ""}" data-action="camera-filter-status" data-status="all">All cameras <span>${state.cameras.length}</span></button><button class="${state.cameraStatus === "online" ? "selected" : ""}" data-action="camera-filter-status" data-status="online">Online <span>${state.cameras.filter((item) => item.status === "live").length}</span></button><button class="${state.cameraStatus === "attention" ? "selected" : ""}" data-action="camera-filter-status" data-status="attention">Needs attention <span>${state.cameras.filter((item) => item.status !== "live").length}</span></button></div>${state.footageLive ? "" : `<label class="toolbar-select">${icon("clock", 15)}<select id="footage-range" aria-label="Recording time range"><option ${state.footageRange === "Last 24 hours" ? "selected" : ""}>Last 24 hours</option><option ${state.footageRange === "Last 7 days" ? "selected" : ""}>Last 7 days</option><option ${state.footageRange === "Last 30 days" ? "selected" : ""}>Last 30 days</option></select>${icon("chevron", 13)}</label>`}<label class="toolbar-search">${icon("search", 15)}<input id="camera-filter" type="search" value="${escapeHtml(state.footageSearch)}" placeholder="Search cameras…"/></label><button class="button button-quiet" data-action="export-footage">${icon("download", 15)} Export frame</button></div>
+      <div class="toolbar footage-toolbar"><div class="segmented pill-tabs" data-seg="camera-status" aria-label="Filter camera status"><span class="seg-indicator" aria-hidden="true"></span><span class="seg-hover" aria-hidden="true"></span><button class="${state.cameraStatus === "all" ? "selected" : ""}" data-action="camera-filter-status" data-status="all">All cameras <span>${state.cameras.length}</span></button><button class="${state.cameraStatus === "online" ? "selected" : ""}" data-action="camera-filter-status" data-status="online">Online <span>${state.cameras.filter((item) => item.status === "live").length}</span></button><button class="${state.cameraStatus === "attention" ? "selected" : ""}" data-action="camera-filter-status" data-status="attention">Needs attention <span>${state.cameras.filter((item) => item.status !== "live").length}</span></button></div>${state.footageLive ? "" : `<label class="toolbar-select">${icon("clock", 15)}<select id="footage-range" aria-label="Recording time range"><option ${state.footageRange === "Last 24 hours" ? "selected" : ""}>Last 24 hours</option><option ${state.footageRange === "Last 7 days" ? "selected" : ""}>Last 7 days</option><option ${state.footageRange === "Last 30 days" ? "selected" : ""}>Last 30 days</option></select>${icon("chevron", 13)}</label>`}<label class="toolbar-search">${icon("search", 15)}<input id="camera-filter" type="search" value="${escapeHtml(state.footageSearch)}" placeholder="Search cameras…"/></label><button class="button button-quiet" data-action="export-footage">${icon("download", 15)} Export frame</button></div>
       <div class="footage-layout"><section class="panel camera-list-panel"><div class="panel-header"><div><h2>Camera list</h2><p>${cameraList.length} configured</p></div><button class="icon-button" data-action="refresh-cameras" aria-label="Refresh camera list">${icon("refresh", 15)}</button></div><div class="camera-list">${cameraList.length ? cameraList.map((item) => `<button class="camera-list-item ${state.selectedCamera === item.id ? "selected" : ""}" data-action="select-camera" data-camera="${item.id}"><span class="camera-row-icon">${icon("camera", 16)}</span><span class="camera-row-copy"><strong>${escapeHtml(item.id)} <i class="status-dot ${item.status === "live" ? "online" : item.status === "offline" ? "offline" : "maintenance"}"></i></strong><small>${escapeHtml(item.location)} · ${escapeHtml(item.name)}</small></span>${icon("chevronRight", 14)}</button>`).join("") : '<div class="empty-state small-empty"><span class="empty-icon">' + icon("search", 19) + '</span><strong>No cameras found</strong><small>Try a different search or filter.</small></div>'}</div><div class="camera-list-footer"><span class="status-dot online"></span> ${state.cameras.filter((item) => item.status === "live").length} live</div></section>
         <section class="panel video-panel"><div class="video-panel-header"><div><div class="video-title-row"><span class="live-indicator ${camera.status !== "live" ? "is-offline" : ""}"><i></i>${escapeHtml(cameraState(camera))}</span><span class="camera-ref">${escapeHtml(camera.id)}</span><span class="stream-mode-badge">${state.footageLive ? "Live view" : `Recordings · ${escapeHtml(state.footageRange)}`}</span></div><h2>${escapeHtml(camera.name)} <span>· ${escapeHtml(camera.location)}</span></h2><p class="location-context">${escapeHtml(camera.locationDescription || "")}</p></div><button class="icon-button" data-action="camera-details" aria-label="${detailsLabel}" title="${detailsLabel}">${icon(detailsLabel === "Camera settings" ? "settings" : "more", 17)}</button></div>
         <div class="video-frame" data-camera-id="${camera.id}">${frame}</div>
@@ -579,7 +594,7 @@
   }
   function flyToMe() {
     if (!leafletMap || !state.myLocation) return;
-    leafletMap.flyTo([state.myLocation.lat, state.myLocation.lng], Math.max(leafletMap.getZoom(), 16), { duration: REDUCED_MOTION ? 0 : .8 });
+    leafletMap.flyTo([state.myLocation.lat, state.myLocation.lng], Math.max(leafletMap.getZoom(), 16), { duration: reducedMotion() ? 0 : .8 });
     meLayer?.marker.openPopup();
   }
 
@@ -733,16 +748,24 @@
     const filtersButton = `<button class="filter-chip ${state.logFiltersOpen ? "on" : ""}" data-action="log-filters" aria-expanded="${state.logFiltersOpen}">${icon("filter", 14)} Filters${advanced ? `<span class="chip-count">${advanced}</span>` : ""}</button>`;
     const headingAction = `<button class="button button-secondary" data-action="export-csv">${icon("download", 15)} Export CSV</button><button class="button button-primary" data-action="create-report">${icon("layers", 15)} Create report</button>`;
     return `${pageHeading("Incident logs", headingAction)}
-      <div class="logs-toolbar"><div class="log-tabs segmented" role="tablist" aria-label="Incident queue">${tabs}</div><div class="logs-toolbar-right">${searchFilter}${chips}${filtersButton}</div></div>
+      <div class="logs-toolbar"><div class="log-tabs segmented pill-tabs" data-seg="log-view" role="tablist" aria-label="Incident queue"><span class="seg-indicator" aria-hidden="true"></span><span class="seg-hover" aria-hidden="true"></span>${tabs}</div><div class="logs-toolbar-right">${searchFilter}${chips}${filtersButton}</div></div>
       ${state.logFiltersOpen ? `<div class="logs-advanced">${severityFilter}${statusFilter}${rangeFilter}${exactDateFilter}<button class="button button-quiet" data-action="clear-log-filters">${icon("refresh", 14)} Reset all</button></div>` : ""}
       <section class="panel logs-panel"><div class="logs-table-wrap"><table class="logs-table compact-logs"><thead><tr><th>Incident</th><th>When</th><th>Status</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody id="logs-body"></tbody></table></div><div class="table-footer"><span id="page-label"></span><div class="pagination"><div id="pagination" class="pagination-buttons"></div></div></div></section>
       <div class="logs-summary"><div class="summary-note">${icon("shield", 16)} <span>${isLive() ? "Records come from the sjroad_v2 detector via <strong>Supabase</strong>." : "Records and dispatch information use <strong>local fixtures</strong>."} Alerts from one camera within 2 minutes are grouped as one incident.</span></div><span>${state.incidents.length} total records</span></div>`;
+  }
+
+  function applyBodyPrefs() {
+    document.body.classList.toggle("compact-mode", Boolean(state.settings.compactMode));
+    document.body.classList.toggle("glass-ui", Boolean(state.settings.glassUI));
+    document.body.classList.toggle("reduce-motion", Boolean(state.settings.reduceMotion));
+    document.body.classList.toggle("depth-ui", state.settings.depthUI !== false);
   }
 
   function switchSetting(key, value) {
     state.settings[key] = value;
     if (key === "defaultMap") state.mapType = value;
     if (key === "refreshInterval") scheduleLiveRefresh();
+    if (key === "reduceMotion") setSmoothScroll(!reducedMotion());
     safeStore.set("settings", state.settings);
     renderPage();
     showToast("Preference updated", "Your change is saved in this browser.");
@@ -761,7 +784,7 @@
     if (state.settingsTab === "Integrations") return `<div class="integration-intro"><span class="settings-card-icon info-icon">${icon("layers", 17)}</span><div><h2>Connected services</h2><p>Connect tools to enhance your traffic monitoring workflow. Connections are visual demo states only.</p></div></div><div class="integration-grid">${[
       ["City emergency services", "Share incident summaries with response teams.", "shield", "Emergency"], ["Map data provider", "Traffic and road context for the incident map.", "pin", "Mapping"], ["Email notifications", "Send incident alerts and scheduled summaries.", "bell", "Notifications"], ["Video storage", "Organize and retain relevant footage clips.", "camera", "Storage"]
     ].map(([name, description, glyph, type], index) => { const connected = state.connectedIntegrations.includes(name); return `<article class="panel integration-card"><div class="integration-card-top"><span class="integration-icon integration-${index}">${icon(glyph, 20)}</span><span class="integration-type">${type}</span></div><h3>${name}</h3><p>${description}</p><div class="integration-card-footer"><span class="integration-state ${connected ? "connected" : ""}"><i></i>${connected ? "Connected (demo)" : "Not connected"}</span><button class="button ${connected ? "button-secondary" : "button-primary"}" data-action="toggle-integration" data-integration="${name}">${connected ? "Disconnect" : "Connect"}</button></div></article>`; }).join("")}</div>`;
-    return `<div class="panel appearance-panel"><div class="settings-card-heading"><span class="settings-card-icon">${icon("sun", 17)}</span><div><h2>Appearance</h2><p>Personalize the AcciSense workspace to your preference.</p></div></div><div class="appearance-options"><button class="theme-option ${state.theme === "light" ? "selected" : ""}" data-action="set-theme" data-theme="light"><span class="theme-preview light-preview"><i></i><i></i><i></i></span><strong>Light</strong><small>Clear and bright</small>${state.theme === "light" ? `<span class="option-check">${icon("check", 13)}</span>` : ""}</button><button class="theme-option ${state.theme === "dark" ? "selected" : ""}" data-action="set-theme" data-theme="dark"><span class="theme-preview dark-preview"><i></i><i></i><i></i></span><strong>Dark</strong><small>Focused and low glare</small>${state.theme === "dark" ? `<span class="option-check">${icon("check", 13)}</span>` : ""}</button></div><div class="setting-line compact-setting"><span><strong>Compact tables</strong><small>Reduce row spacing in incident records.</small></span><button class="switch ${state.settings.compactMode ? "on" : ""}" role="switch" aria-checked="${state.settings.compactMode}" data-action="toggle-setting" data-setting="compactMode" aria-label="Compact tables"><span></span></button></div>${toggleControl("Glass interface", "glassUI", `<span class="beta-tag">Beta</span> Frosted, see-through sidebar, top bar and menus. Still being tested.`)}<div class="appearance-footnote">Your appearance preference is saved in this browser.</div></div>`;
+    return `<div class="panel appearance-panel"><div class="settings-card-heading"><span class="settings-card-icon">${icon("sun", 17)}</span><div><h2>Appearance</h2><p>Personalize the AcciSense workspace to your preference.</p></div></div><div class="appearance-options three">${[["light", "Light", "Clear and bright"], ["dark", "Dark", "Focused and low glare"], ["system", "System", "Follows this device"]].map(([value, label, note]) => `<button class="theme-option ${state.themePref === value ? "selected" : ""}" data-action="set-theme" data-theme="${value}"><span class="theme-preview ${value}-preview"><i></i><i></i><i></i></span><strong>${label}</strong><small>${note}</small>${state.themePref === value ? `<span class="option-check">${icon("check", 13)}</span>` : ""}</button>`).join("")}</div><div class="setting-line compact-setting"><span><strong>Compact tables</strong><small>Reduce row spacing in incident records.</small></span><button class="switch ${state.settings.compactMode ? "on" : ""}" role="switch" aria-checked="${state.settings.compactMode}" data-action="toggle-setting" data-setting="compactMode" aria-label="Compact tables"><span></span></button></div>${toggleControl("Glass interface", "glassUI", `<span class="beta-tag">Beta</span> Frosted, see-through sidebar, top bar and menus. Still being tested.`)}<div class="performance-block"><div class="settings-card-heading"><span class="settings-card-icon">${icon("spark", 17)}</span><div><h2>Performance</h2><p>Turn effects down on slower computers.</p></div></div>${toggleControl("Reduce motion", "reduceMotion", "Stops page, menu and theme animations and eased scrolling.")}${toggleControl("3D depth", "depthUI", "Soft shadows and raised buttons and tabs. Turn off for a flat, lighter interface.")}</div><div class="appearance-footnote">Your appearance preferences are saved in this browser.</div></div>`;
   }
 
   // Live: the real state of each service the dashboard depends on (read-only; each is changed where it lives).
@@ -851,28 +874,47 @@
 
   function renderGate() {
     clearInterval(refreshTimer);
+    stopStreams();
+    stopWatchingLocation();
+    if (leafletMap) { leafletMap.remove(); leafletMap = null; nearestLine = null; }
+    document.body.dataset.theme = state.theme;
     $("#app").innerHTML = gateMarkup();
     $("#overlay-root").innerHTML = `<div id="toast-region" class="toast-region"></div>`;
     $("#app input")?.focus();
   }
 
+  // Each sign-in or sign-out starts a new epoch: a data load started under the old one is thrown away.
+  let authEpoch = 0;
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, reducedMotion() ? 0 : ms));
+
   async function enterApp() {
+    const epoch = ++authEpoch;
     state.auth = window.ACCISENSE_DATA.currentUser();
     state.staff = state.auth ? await window.ACCISENSE_DATA.loadMe() : null;
+    if (epoch !== authEpoch) return;
     if (!state.auth || !state.staff) { state.gate = state.auth ? "no-access" : "login"; renderGate(); return; }
-    state.gate = null;
-    state.gateError = "";
-    state.staffList = null;
+    const card = $(".gate");
+    if (card) { card.classList.add("is-leaving"); await pause(320); }   // the sign-in card lifts away, then the app rises in
+    Object.assign(state, { gate: null, gateError: "", staffList: null, modal: null, drawerIncidentId: null });
     renderApp();
+    const shell = $(".app-shell");
+    if (card && shell && !reducedMotion()) { shell.classList.add("is-entering"); setTimeout(() => shell.classList.remove("is-entering"), 900); }
     lastDataSignature = "";
     await loadLiveData();
     scheduleLiveRefresh();
   }
 
-  async function signOutToGate() {
-    await window.ACCISENSE_DATA.signOut();
-    Object.assign(state, { auth: null, staff: null, staffList: null, staffInvite: null, alertSettings: null, alertLog: [], notifications: [], incidents: [], gate: "login", gateError: "" });
+  async function signOutToGate(alreadySignedOut = false) {
+    authEpoch += 1;
+    clearInterval(refreshTimer);
+    $(".app-shell")?.classList.add("is-leaving");
+    await Promise.all([alreadySignedOut ? null : window.ACCISENSE_DATA.signOut(), pause(300)]);
+    // open menus and dialogs belong to the old session: left set, the next click would redraw the app
+    Object.assign(state, { auth: null, staff: null, staffList: null, staffInvite: null, alertSettings: null, alertLog: [], notifications: [], incidents: [],
+      responders: [], modal: null, drawerIncidentId: null, myLocation: null, gate: "login", gateError: "" });
     lastDataSignature = "";
+    knownIncidentIds = null;
+    document.title = APP_TITLE;
     renderGate();
   }
 
@@ -886,6 +928,12 @@
       renderGate();
       return;
     }
+    // sign-in or sign-out in another tab of this browser
+    window.ACCISENSE_DATA.onSessionChange?.(() => {
+      const user = window.ACCISENSE_DATA.currentUser();
+      if (!user && state.staff) signOutToGate(true);
+      else if (user && (!state.staff || state.staff.user_id !== user.id) && state.gate !== "set-password") enterApp();
+    });
     await enterApp();
   }
 
@@ -913,13 +961,46 @@
       streamCommand("connect", { videoElement: video, mode: state.footageLive ? "live" : "recordings", range: state.footageRange });
     }
     if (isLive()) attachStreams();
+    placeSegments();
     document.body.dataset.theme = state.theme;
     document.body.classList.toggle("compact-mode", state.settings.compactMode);
-    document.body.classList.toggle("glass-ui", Boolean(state.settings.glassUI));
+    applyBodyPrefs();
   }
+
+  // The selected pill slides from where it was (the tabs are redrawn, so the old place is remembered by group).
+  const segPlaces = {};
+  function placeSegments() {
+    $$("#page-content .pill-tabs").forEach((group) => {
+      const pill = $(".seg-indicator", group);
+      const selected = $("button.selected", group);
+      if (!pill || !selected) return;
+      const to = { x: selected.offsetLeft, w: selected.offsetWidth, h: selected.offsetHeight, y: selected.offsetTop };
+      Object.assign(pill.style, { width: `${to.w}px`, height: `${to.h}px`, transform: `translate(${to.x}px, ${to.y}px)`, opacity: "1" });
+      const from = segPlaces[group.dataset.seg];
+      segPlaces[group.dataset.seg] = to;
+      if (from && (from.x !== to.x || from.w !== to.w) && !reducedMotion()) {
+        pill.animate([{ transform: `translate(${from.x}px, ${from.y}px)`, width: `${from.w}px` }, { transform: `translate(${to.x}px, ${to.y}px)`, width: `${to.w}px` }], { duration: 380, easing: "cubic-bezier(.2, .7, .2, 1)" });
+      }
+    });
+  }
+  // A soft highlight follows the pointer from tab to tab.
+  document.addEventListener("pointerover", (event) => {
+    const button = event.target.closest?.(".pill-tabs button");
+    if (!button) return;
+    const hover = $(".seg-hover", button.parentElement);
+    if (!hover) return;
+    const first = hover.style.opacity !== "1";
+    hover.classList.toggle("instant", first);
+    Object.assign(hover.style, { width: `${button.offsetWidth}px`, height: `${button.offsetHeight}px`, transform: `translate(${button.offsetLeft}px, ${button.offsetTop}px)`, opacity: button.classList.contains("selected") ? "0" : "1" });
+  });
+  document.addEventListener("pointerout", (event) => {
+    const group = event.target.closest?.(".pill-tabs");
+    if (group && !group.contains(event.relatedTarget)) { const hover = $(".seg-hover", group); if (hover) hover.style.opacity = "0"; }
+  });
 
   // The sidebar is built once and then only updated, so its indicator can slide between pages.
   function renderApp() {
+    if (window.ACCISENSE_DATA?.enabled && !state.staff) { if (state.gate !== "set-password" && state.gate !== "no-access") state.gate = "login"; renderGate(); return; }
     const main = $("#app .main-area");
     const inner = `${topbar()}<main class="page-content" id="page-content" tabindex="-1"></main>`;
     if (main && $("#sidebar")) { main.innerHTML = inner; syncSidebar(); }
@@ -940,7 +1021,7 @@
     const footer = $(".sidebar-footer > span", bar);
     if (footer) footer.textContent = isLive() ? "AcciSense · Live" : "AcciSense · Fixtures";
     bar.classList.remove("mobile-open");   // a full re-render used to close the mobile menu
-    placeNavIndicator(!REDUCED_MOTION);
+    placeNavIndicator(!reducedMotion());
   }
 
   // One ink pill under the active link; it moves with a transform instead of each link swapping its own background.
@@ -1120,9 +1201,6 @@
 
   function emergencySettings() {
     if (!window.ACCISENSE_DATA?.enabled) return `<div class="panel settings-card"><h2>Emergency alerts</h2><p class="muted">Connect Supabase in src/data/supabase-config.js first.</p></div>`;
-    if (!state.auth) return `<div class="settings-grid"><section class="panel settings-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("shield", 17)}</span><div><h2>Operator sign-in</h2><p>Twilio settings, responders and call buttons need an operator account.</p></div></div>
-      <form id="signin-form" class="ops-form"><label class="form-field">Email<input name="email" type="email" autocomplete="username" required/></label><label class="form-field">Password<input name="password" type="password" autocomplete="current-password" required/></label><div class="ops-actions"><button class="button button-primary" type="submit">Sign in</button></div></form>
-      <p class="local-note">Operator accounts are created in Supabase → Authentication → Users. Turn off public sign-ups there so only your team can sign in.</p></section></div>`;
     const s = state.alertSettings || {};
     const checked = (v) => (v ? "checked" : "");
     const twilio = `<section class="panel settings-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("bell", 17)}</span><div><h2>Twilio alerts</h2><p>Minor and Moderate: SMS with the clip link, then an operator decides. Severe and Critical: automated call to the nearest hotline plus SMS.</p></div></div>
@@ -1433,18 +1511,21 @@
   // The new theme spreads out in a circle from the button that was pressed (View Transitions where supported).
   // Only the theme button and the Appearance cards depend on the theme, so the page (and a loaded map) stays as it is.
   function toggleTheme(theme, origin = $(".theme-button")) {
-    const next = theme || (state.theme === "dark" ? "light" : "dark");
-    if (next === state.theme) return;
+    const pref = theme || (state.theme === "dark" ? "light" : "dark");
+    const next = pref === "system" ? (DARK_QUERY.matches ? "dark" : "light") : pref;
+    const changed = pref !== state.themePref;
+    state.themePref = pref;
+    safeStore.set("themeMode", pref);
+    if (next === state.theme) { if (changed && state.page === "settings" && !state.gate) renderPage(); return; }
     const apply = () => {
       state.theme = next;
-      safeStore.set("theme", next);
       document.body.dataset.theme = next;
       const button = $(".theme-button");
       if (button) button.outerHTML = themeButton();
-      if (state.page === "settings") renderPage();
+      if (state.page === "settings" && !state.gate) renderPage();
     };
-    const done = () => showToast(`${next === "dark" ? "Dark" : "Light"} theme enabled`);
-    if (!document.startViewTransition || REDUCED_MOTION) { apply(); done(); return; }
+    const done = () => { if (!state.gate && origin) showToast(pref === "system" ? `Following the system: ${next}` : `${next === "dark" ? "Dark" : "Light"} theme enabled`); };
+    if (!document.startViewTransition || reducedMotion()) { apply(); done(); return; }
     const box = origin?.getBoundingClientRect();
     const x = box ? box.left + box.width / 2 : innerWidth - 60;
     const y = box ? box.top + box.height / 2 : 34;
@@ -1459,11 +1540,14 @@
   }
   let lastDataSignature = "";
   async function loadLiveData() {
-    if (!window.ACCISENSE_DATA?.enabled) return false;
+    if (!window.ACCISENSE_DATA?.enabled || !state.staff) return false;
+    const epoch = authEpoch;
     let fresh = [];
     let camerasChanged = true;
     try {
       const [data, ops] = await Promise.all([window.ACCISENSE_DATA.load(), window.ACCISENSE_DATA.loadOps()]);
+      if (epoch !== authEpoch) return false;
+      if (!window.ACCISENSE_DATA.currentUser()) { signOutToGate(true); return false; }   // the session ended (expired or signed out elsewhere)
       data.ops = ops;
       state.dataMode = "live";
       state.dataError = "";
@@ -1483,6 +1567,7 @@
       state.auth = window.ACCISENSE_DATA.currentUser();
       if (!getCamera(state.selectedCamera)) state.selectedCamera = state.cameras[0]?.id || "";
     } catch (error) {
+      if (epoch !== authEpoch) return false;
       if (/HTTP 40[13]|JWT|permission denied/i.test(error.message) && window.ACCISENSE_DATA.enabled) {
         state.staff = await window.ACCISENSE_DATA.loadMe().catch(() => null);
         if (!state.staff) { state.gate = window.ACCISENSE_DATA.currentUser() ? "no-access" : "login"; renderGate(); return true; }
@@ -1629,7 +1714,9 @@
       ["Integrations", "Connected services", "integrations twilio supabase email gmail map services", "layers", "Status of linked services"],
       ["Appearance", "Appearance", "theme dark mode light mode colors", "sun", "Light or dark theme"],
       ["Appearance", "Compact tables", "density rows spacing compact", "list", "Tighter incident rows"],
-      ["Appearance", "Glass interface", "glass blur transparent frosted beta", "spark", "Beta: frosted sidebar and top bar"]
+      ["Appearance", "Glass interface", "glass blur transparent frosted beta", "spark", "Beta: frosted sidebar and top bar"],
+      ["Appearance", "Reduce motion", "animation motion performance slow lag reduce", "spark", "Turn animations off"],
+      ["Appearance", "3D depth", "3d depth shadow raised performance flat", "layers", "Raised, shadowed interface"]
     ];
   }
 
@@ -1639,7 +1726,7 @@
     const node = $$("#page-content :is(h2, strong)").find((el) => el.textContent.trim().toLowerCase() === wanted);
     const box = node?.closest(".setting-line, .responder-row, .theme-option, .check-field, .settings-card, .panel");
     if (!box) return;
-    if (lenis) lenis.scrollTo(box, { offset: -140, duration: .8 }); else box.scrollIntoView({ behavior: REDUCED_MOTION ? "auto" : "smooth", block: "center" });
+    if (lenis) lenis.scrollTo(box, { offset: -140, duration: .8 }); else box.scrollIntoView({ behavior: reducedMotion() ? "auto" : "smooth", block: "center" });
     box.classList.remove("search-hit");
     void box.offsetWidth;   // restart the pulse when the same result is opened twice
     box.classList.add("search-hit");
@@ -1750,9 +1837,9 @@
       case "pick-responder": state.alertResponderId = Number(target.value); return;
       case "toggle-theme": toggleTheme(null, target); break;
       case "set-theme": toggleTheme(target.dataset.theme, target); break;
-      case "toggle-notifications": state.modal = state.modal === "notifications" ? null : "notifications"; renderApp(); break;
-      case "toggle-profile": state.modal = state.modal === "profile" ? null : "profile"; renderApp(); break;
-      case "mark-all-read": markSeen(state.notifications.map((item) => item.id)); state.notifications.forEach((item) => item.unread = false); state.modal = "notifications"; renderApp(); showToast("You're all caught up", "All notifications have been marked as read."); break;
+      case "toggle-notifications": state.modal = state.modal === "notifications" ? null : "notifications"; renderTopbar(); break;
+      case "toggle-profile": state.modal = state.modal === "profile" ? null : "profile"; renderTopbar(); break;
+      case "mark-all-read": markSeen(state.notifications.map((item) => item.id)); state.notifications.forEach((item) => item.unread = false); state.modal = "notifications"; renderTopbar(); showToast("You're all caught up", "All notifications have been marked as read."); break;
       case "open-notification": { const notice = state.notifications.find((item) => item.id === target.dataset.id); if (notice) { notice.unread = false; markSeen([notice.id]); } state.modal = null; const match = notice && (notice.incidentId || notice.text.match(/INC-\d{8}-\d{3}/)?.[0]); if (match && getIncident(match)) { state.logView = "all"; setPage("logs"); openIncident(match); } else { renderApp(); showToast(notice?.title || "Notification", notice?.text || ""); } break; }
       case "open-logs": setPage("logs"); break;
       case "open-account": state.settingsTab = "Users"; setPage("settings"); break;
@@ -1979,9 +2066,10 @@
   }
 
   function handleOutsideClick(event) {
+    if (state.gate) return;
     const searchWrap = $(".global-search-wrap");
     if (searchWrap && !searchWrap.contains(event.target)) { const result = $("#search-results"); if (result) result.hidden = true; }
-    if (!event.target.closest(".topbar-popover-wrap") && (state.modal === "profile" || state.modal === "notifications")) { state.modal = null; renderApp(); }
+    if (!event.target.closest(".topbar-popover-wrap") && (state.modal === "profile" || state.modal === "notifications")) { state.modal = null; renderTopbar(); }
     if (state.modal === "map-filters" && !event.target.closest(".map-filter-popover") && !event.target.closest('[data-action="map-filter"]')) { state.modal = null; renderPage(); }
     const sidebarElement = $("#sidebar");
     if (sidebarElement?.classList.contains("mobile-open") && !sidebarElement.contains(event.target) && !event.target.closest(".mobile-menu")) sidebarElement.classList.remove("mobile-open");
@@ -2007,13 +2095,18 @@
     else if (!typing && !event.metaKey && !event.ctrlKey && event.key.toLowerCase() === "g") { gShortcutAt = Date.now(); }
     else if (!typing && Date.now() - gShortcutAt < 900 && event.key.toLowerCase() === "d") { gShortcutAt = 0; setPage("dashboard"); }
     else if (!typing && Date.now() - gShortcutAt < 900 && event.key.toLowerCase() === "i") { gShortcutAt = 0; setPage("logs"); }
-    if (event.key === "Escape") {
+    if (event.key === "Escape" && !state.gate) {
       if (state.drawerIncidentId) { state.drawerIncidentId = null; renderOverlay(); }
-      if (state.modal) { state.modal = null; renderApp(); }
+      if (state.modal === "profile" || state.modal === "notifications") { state.modal = null; renderTopbar(); }
+      else if (state.modal) { state.modal = null; renderApp(); }
       const results = $("#search-results"); if (results) results.hidden = true;
     }
   });
 
+  state.theme = resolvedTheme();
+  document.body.dataset.theme = state.theme;
+  DARK_QUERY.addEventListener("change", () => { if (state.themePref === "system") toggleTheme("system", null); });
+  MOTION_QUERY.addEventListener("change", () => setSmoothScroll(!reducedMotion()));
   startSmoothScroll();
   boot();
 })();

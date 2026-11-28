@@ -2019,3 +2019,184 @@ body.glass-ui[data-theme] :is(.popover, .search-results) { background: color-mix
   70%, 100% { box-shadow: 0 2px 8px rgba(16, 24, 40, .35), 0 0 0 14px rgba(47, 124, 246, 0); }
 }
 .map-layer-button svg { flex: none; }
+
+/* ---- sign in and sign out: the card lifts away, the app rises in; signing out reverses it ---- */
+@keyframes gateIn {
+  from { opacity: 0; transform: translateY(18px) scale(.97); }
+  to { opacity: 1; transform: none; }
+}
+.gate { transition: opacity .32s var(--ease); }
+.gate-card { animation: gateIn .5s var(--ease) both; }
+.gate.is-leaving { opacity: 0; }
+.gate.is-leaving .gate-card { transform: translateY(-14px) scale(1.02); transition: transform .32s var(--ease); }
+@keyframes shellSidebarIn {
+  from { opacity: 0; transform: translateX(-24px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes shellMainIn {
+  from { opacity: 0; transform: translateY(14px); }
+  to { opacity: 1; transform: none; }
+}
+.app-shell.is-entering .sidebar { animation: shellSidebarIn .55s var(--ease) both; }
+.app-shell.is-entering .main-area { animation: shellMainIn .55s var(--ease) .08s both; }
+.app-shell { transition: opacity .3s var(--ease), transform .3s var(--ease), filter .3s var(--ease); }
+.app-shell.is-leaving { opacity: 0; transform: scale(.985); filter: blur(4px); pointer-events: none; }
+
+/* ---- the bell: plain when all is read; filled lime with a red count when something is new ---- */
+.topbar .notification-button { position: relative; transition: background-color .2s var(--ease), color .2s var(--ease), border-color .2s var(--ease), transform .2s var(--ease); }
+.topbar .notification-button.has-unread {
+  color: var(--accent-ink);
+  border-color: var(--accent);
+  background: var(--accent);
+  box-shadow: 0 6px 16px -6px color-mix(in srgb, var(--accent-text) 70%, transparent);
+}
+.topbar .notification-button.has-unread:hover { color: var(--accent-ink); background: var(--accent); transform: translateY(-1px); filter: brightness(.97); }
+.topbar .notification-button.open { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-text) 28%, transparent); }
+.topbar .notification-badge {
+  top: -5px;
+  right: -5px;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border: 2px solid var(--surface);
+  border-radius: 999px;
+  background: #e5484d;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+@keyframes bellSwing {
+  0%, 100% { transform: rotate(0); }
+  15% { transform: rotate(16deg); }
+  30% { transform: rotate(-14deg); }
+  45% { transform: rotate(10deg); }
+  60% { transform: rotate(-6deg); }
+  75% { transform: rotate(3deg); }
+}
+.topbar .notification-button.ring .icon { transform-origin: 50% 2px; animation: bellSwing .9s var(--ease); }
+@keyframes badgePop {
+  from { transform: scale(.4); }
+  60% { transform: scale(1.15); }
+  to { transform: scale(1); }
+}
+.topbar .notification-button.ring .notification-badge { animation: badgePop .45s var(--ease) both; }
+
+/* ---- menus from the top bar open with a small scale from their corner ---- */
+@keyframes menuIn {
+  from { opacity: 0; transform: translateY(-6px) scale(.96); }
+  to { opacity: 1; transform: none; }
+}
+.topbar .popover { transform-origin: top right; animation: menuIn .22s var(--ease) both; }
+.topbar .profile-popover > * { animation: shellMainIn .3s var(--ease) both; }
+.topbar .profile-popover > :nth-child(2) { animation-delay: 30ms; }
+.topbar .profile-popover > :nth-child(3) { animation-delay: 60ms; }
+.topbar .profile-popover > :nth-child(n + 4) { animation-delay: 90ms; }
+.profile-button > .icon { transition: transform .25s var(--ease); }
+.profile-button.open > .icon { transform: rotate(180deg); }
+
+/* ---- pill tabs (Footage, Incident logs): lime selection that slides, a soft highlight that follows the pointer ---- */
+.segmented.pill-tabs {
+  position: relative;
+  display: inline-flex;
+  gap: 4px;
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  isolation: isolate;
+}
+.segmented.pill-tabs button {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 38px;
+  height: auto;
+  padding: 0 16px;
+  color: var(--text-2);
+  border: 0;
+  border-radius: 13px;
+  background: transparent;
+  box-shadow: none;
+  font-size: 13.5px;
+  font-weight: 600;
+  transition: color .25s var(--ease);
+}
+.segmented.pill-tabs button:hover { color: var(--text); background: transparent; }
+.segmented.pill-tabs button.selected { color: var(--accent-ink); background: transparent; box-shadow: none; }
+.segmented.pill-tabs button span {
+  display: inline-grid;
+  place-items: center;
+  min-width: 26px;
+  height: 22px;
+  padding: 0 8px;
+  color: var(--text-2);
+  border-radius: 999px;
+  background: var(--surface-3);
+  font-size: 12px;
+  font-weight: 600;
+  transition: background-color .25s var(--ease), color .25s var(--ease);
+}
+.segmented.pill-tabs button.selected span { color: var(--accent-ink); background: color-mix(in srgb, var(--accent-ink) 14%, transparent); }
+.seg-indicator, .seg-hover {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  border-radius: 13px;
+  pointer-events: none;
+  opacity: 0;
+}
+.seg-indicator { background: var(--accent); }
+.seg-hover { background: var(--surface-2); transition: transform .28s var(--ease), width .28s var(--ease), opacity .18s var(--ease); }
+.seg-hover.instant { transition: opacity .18s var(--ease); }
+body[data-theme="dark"] .seg-hover { background: color-mix(in srgb, var(--text) 8%, transparent); }
+
+/* ---- Appearance: three theme cards and the performance switches ---- */
+.appearance-options.three { flex-wrap: wrap; }
+.system-preview { background: linear-gradient(115deg, #edf4f2 0 50%, #101a1e 50% 100%); }
+.system-preview i:first-child { border-color: #dce7e4; background: #ffffff; }
+.system-preview i:nth-child(2) { border-color: #33444a; background: #1b2b30; }
+.performance-block { margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--line-soft); }
+
+/* ---- Reduce motion (Settings > Appearance): the same as the system setting ---- */
+body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after {
+  animation-duration: .01ms !important;
+  animation-delay: 0s !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: .01ms !important;
+  transition-delay: 0s !important;
+  scroll-behavior: auto !important;
+}
+
+/* ---- 3D depth (Settings > Appearance > Performance, on by default): raised cards, buttons and tabs ---- */
+body.depth-ui :is(.panel, .metric-card, .settings-card, .users-panel, .integration-card) {
+  box-shadow: 0 1px 0 rgba(255, 255, 255, .9) inset, 0 1px 2px rgba(16, 24, 40, .05), 0 12px 28px -14px rgba(16, 24, 40, .22);
+}
+body.depth-ui .app-shell :is(.sidebar, .topbar) { box-shadow: 0 1px 0 rgba(255, 255, 255, .9) inset, 0 14px 34px -18px rgba(16, 24, 40, .28); }
+body.depth-ui .segmented.pill-tabs { box-shadow: 0 1px 0 rgba(255, 255, 255, .95) inset, 0 1px 2px rgba(16, 24, 40, .05), 0 10px 24px -12px rgba(16, 24, 40, .22); }
+body.depth-ui .seg-indicator {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 82%, #ffffff) 0%, var(--accent) 55%, color-mix(in srgb, var(--accent) 88%, #6f8f00) 100%);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, .65) inset, 0 -1px 0 rgba(60, 80, 0, .15) inset, 0 6px 14px -4px color-mix(in srgb, var(--accent-text) 55%, transparent);
+}
+body.depth-ui .segmented.pill-tabs button.selected span { box-shadow: 0 1px 1px rgba(60, 80, 0, .18) inset; }
+body.depth-ui .segmented.pill-tabs button:not(.selected) span { box-shadow: 0 1px 1px rgba(16, 24, 40, .06) inset; }
+body.depth-ui .button-primary {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 80%, #ffffff), var(--accent) 60%);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, .6) inset, 0 6px 14px -6px color-mix(in srgb, var(--accent-text) 60%, transparent);
+}
+body.depth-ui .button-secondary { box-shadow: 0 1px 0 rgba(255, 255, 255, .9) inset, 0 1px 2px rgba(16, 24, 40, .08); }
+body.depth-ui .app-shell .sidebar .nav-indicator { box-shadow: 0 1px 0 rgba(255, 255, 255, .18) inset, 0 8px 18px -8px rgba(16, 24, 40, .55); }
+body.depth-ui[data-theme="dark"] :is(.panel, .metric-card, .settings-card, .users-panel, .integration-card, .segmented.pill-tabs) {
+  box-shadow: 0 1px 0 rgba(255, 255, 255, .05) inset, 0 14px 30px -14px rgba(0, 0, 0, .6);
+}
+body.depth-ui[data-theme="dark"] .app-shell :is(.sidebar, .topbar) { box-shadow: 0 1px 0 rgba(255, 255, 255, .05) inset, 0 16px 36px -18px rgba(0, 0, 0, .7); }
+body.depth-ui[data-theme="dark"] .button-secondary { box-shadow: 0 1px 0 rgba(255, 255, 255, .06) inset, 0 2px 6px rgba(0, 0, 0, .3); }
+/* glass, lighter: the top bar and menus re-blur on every scroll frame, so they use a smaller blur radius and no
+   saturation boost (blur cost grows with the radius); the sidebar keeps the full effect */
+body.glass-ui .app-shell .topbar, body.glass-ui :is(.popover, .search-results) {
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}

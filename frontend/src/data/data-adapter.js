@@ -148,18 +148,40 @@
     return session;
   }
   const signIn = (email, password) => authRequest("password", { email, password });
+  // Ends this browser's session only (scope=local): other devices stay signed in. Awaited (briefly), so a quick
+  // sign-in afterwards cannot race the logout.
   async function signOut() {
-    if (session) fetch(`${BASE}/auth/v1/logout`, { method: "POST", headers: { apikey: CONFIG.anonKey, Authorization: `Bearer ${session.access_token}` } }).catch(() => {});
+    const old = session;
     saveSession(null);
+    if (!old) return;
+    const logout = fetch(`${BASE}/auth/v1/logout?scope=local`, { method: "POST", headers: { apikey: CONFIG.anonKey, Authorization: `Bearer ${old.access_token}` } }).catch(() => {});
+    await Promise.race([logout, new Promise((resolve) => setTimeout(resolve, 2500))]);
   }
+  // Another tab may have refreshed the session (refresh tokens work once) or signed out: the stored copy wins.
+  const canStore = (() => { try { localStorage.setItem("accisense:probe", "1"); localStorage.removeItem("accisense:probe"); return true; } catch { return false; } })();
+  const storedSession = () => { if (!canStore) return session; try { return JSON.parse(localStorage.getItem(SESSION_KEY) || "null"); } catch { return null; } };
+  let refreshing = null;   // one refresh at a time: parallel requests would spend the same refresh token
   async function accessToken() {
+    const stored = storedSession();
+    if (stored?.access_token !== session?.access_token) session = stored;
     if (!session) return null;
-    if (Date.now() > session.expires_at - 60000) {
-      try { await authRequest("refresh_token", { refresh_token: session.refresh_token }); } catch { saveSession(null); return null; }
-    }
-    return session.access_token;
+    if (Date.now() <= session.expires_at - 60000) return session.access_token;
+    refreshing ??= (async () => {
+      const used = session.refresh_token;
+      try { await authRequest("refresh_token", { refresh_token: used }); }
+      catch (error) {
+        const latest = storedSession();
+        if (latest && latest.refresh_token !== used) session = latest;                          // another tab refreshed first
+        else if (/invalid|expired|not found|already used|HTTP 4/i.test(error.message)) saveSession(null);   // really signed out
+        // a network failure keeps the session: the next request tries again
+      } finally { refreshing = null; }
+    })();
+    await refreshing;
+    return session && Date.now() <= session.expires_at ? session.access_token : null;
   }
-  const currentUser = () => (session ? { email: session.email, id: session.id } : null);
+  const currentUser = () => { session = storedSession(); return session ? { email: session.email, id: session.id } : null; };
+  // Sign-in or sign-out in another tab of this browser.
+  const onSessionChange = (callback) => addEventListener("storage", (event) => { if (event.key === SESSION_KEY) callback(); });
 
   // Signed in: the user's JWT (role authenticated). Otherwise the publishable key (role anon).
   // Legacy anon JWTs also go in Authorization; sb_publishable_ keys must not.
@@ -286,5 +308,5 @@
   }
 
   window.ACCISENSE_DATA = { enabled, load, loadOps, normalizeIncident, normalizeCamera, normalizeRun, normalizeEvent,
-    signIn, signOut, currentUser, write, rpc, alerts, nearestResponders, verifyAuthLink, setPassword, loadMe, loadStaff };
+    signIn, signOut, currentUser, onSessionChange, write, rpc, alerts, nearestResponders, verifyAuthLink, setPassword, loadMe, loadStaff };
 })();
