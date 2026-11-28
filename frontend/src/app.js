@@ -1343,11 +1343,12 @@
       stream_url: !row.stream_url ? "" : /^rtsps?:/i.test(row.stream_url) ? "Browsers cannot play RTSP. Put a gateway (MediaMTX or go2rtc) in front and use its HTTPS HLS address."
         : /^https:\/\/\S+$/i.test(row.stream_url) ? "" : "Use an https:// address: the dashboard is served over HTTPS, so browsers block plain http video."
     };
+    // the area's description and map position travel with it (also when an existing camera moves to another area)
+    const area = state.locations.find((l) => l.name === row.location);
+    if (area && (!editing || getCamera(editing)?.location !== row.location)) Object.assign(row, { location_description: area.description || null, x: area.x ?? null, y: area.y ?? null });
     if (!editing) {
       row.id = f.camera_id.value.trim();   // not "id": a field named id would shadow form.id
       errors.camera_id = !/^[A-Za-z0-9_-]{2,32}$/.test(row.id) ? "Use 2 to 32 letters, digits, - or _." : getCamera(row.id) ? "A camera with this ID already exists." : "";
-      const area = state.locations.find((l) => l.name === row.location);
-      Object.assign(row, { location_description: area?.description || null, x: area?.x ?? null, y: area?.y ?? null });
       const lat = f.lat.value.trim(), lng = f.lng.value.trim();
       if (lat && lng) Object.assign(row, { lat: Number(lat), lng: Number(lng) });
     }
