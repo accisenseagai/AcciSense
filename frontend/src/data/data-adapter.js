@@ -110,7 +110,8 @@
       y: num(pick(row, "y")) ?? area?.y ?? 50,
       lat: num(pick(row, "lat")),
       lng: num(pick(row, "lng")),
-      streamUrl: pick(row, "streamUrl") || ""   // what a browser can open: HLS .m3u8, MP4/WebM or MJPEG (see the camera_streams migration)
+      streamUrl: pick(row, "streamUrl") || "",   // what a browser can open: HLS .m3u8, MP4/WebM or MJPEG (see the camera_streams migration)
+      linkStats: pick(row, "linkStats") || null  // from the stream gateway: { state, error, kbps, loss_pct, checked_at }
     };
   }
 

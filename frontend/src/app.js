@@ -372,6 +372,58 @@
         <div class="panel activity-panel"><div class="panel-header"><div class="panel-title-wrap"><span class="panel-title-icon purple-icon">${icon("clock", 17)}</span><h2>Recent activity</h2></div><button class="icon-button" data-action="activity-details" aria-label="Activity details">${icon("more", 16)}</button></div><div class="timeline-list">${activityItems().map((event) => `<div class="timeline-item"><span class="timeline-icon ${event.kind}">${icon(event.kind === "incident" ? "alert" : event.kind === "camera" ? "camera" : event.kind === "relayed" ? "check" : "shield", 14)}</span><span><strong>${escapeHtml(event.text)}</strong><small>${escapeHtml(event.time)} <i>·</i> ${isLive() ? "Detector note" : "Fixture activity"}</small></span></div>`).join("")}</div><button class="panel-full-link" data-action="activity-details">Activity details ${icon("arrow", 14)}</button></div></section>`;
   }
 
+  // ===== Camera signal: how fast each stream answers from this browser (every 15 s on Footage), combined with
+  // the camera link reported by the stream gateway (packet loss on the camera's own connection) =====
+  const pings = {};   // camera id -> { ms, ok, at }
+  let pingTimer = null;
+  async function pingCamera(camera) {
+    const control = new AbortController();
+    const limit = setTimeout(() => control.abort(), 4000);
+    const started = performance.now();
+    let ok = false;
+    try {
+      // CORS first (a 404 from the gateway means no video); a server without CORS still answers "opaquely"
+      const response = await fetch(camera.streamUrl, { cache: "no-store", signal: control.signal })
+        .catch(() => fetch(camera.streamUrl, { cache: "no-store", signal: control.signal, mode: "no-cors" }));
+      ok = response.type === "opaque" || response.ok;
+    } catch { ok = false; }
+    const ms = Math.round(performance.now() - started);
+    control.abort();   // only the first answer matters; an MJPEG stream would never end
+    clearTimeout(limit);
+    pings[camera.id] = { ms, ok, at: Date.now() };
+  }
+  async function pingCameras() {
+    if (state.page !== "footage" || !isLive()) return;
+    await Promise.all(state.cameras.filter((c) => c.streamUrl).map(pingCamera));
+    refreshSignals();
+  }
+  function startPings() { if (pingTimer || !isLive()) return; pingCameras(); pingTimer = setInterval(pingCameras, 15000); }
+  function stopPings() { clearInterval(pingTimer); pingTimer = null; }
+
+  const SIGNAL_NAMES = ["No signal", "Weak", "Fair", "Good", "Strong"];
+  const SIGNAL_TONES = ["bad", "poor", "fair", "good", "great"];
+  function signalOf(camera) {
+    if (!isLive() || !camera.streamUrl) return { level: null, tone: "none", label: isLive() ? "No stream" : "Fixture" };
+    const ping = pings[camera.id], link = camera.linkStats;
+    if (link?.state === "error") return { level: 0, tone: "bad", label: "Camera unreachable", note: link.error || "" };
+    if (!ping) return { level: null, tone: "none", label: "Checking…" };
+    if (!ping.ok) return { level: 0, tone: "bad", label: "No answer", ms: ping.ms };
+    let level = ping.ms <= 150 ? 4 : ping.ms <= 400 ? 3 : ping.ms <= 1000 ? 2 : 1;
+    if (link?.loss_pct > 5) level = Math.min(level, 1); else if (link?.loss_pct > 1) level = Math.min(level, 2);
+    return { level, tone: SIGNAL_TONES[level], label: SIGNAL_NAMES[level], ms: ping.ms };
+  }
+  function signalBadge(camera, full = false) {
+    const s = signalOf(camera), link = camera.linkStats;
+    const details = [s.label, s.ms != null && `ping ${s.ms} ms`, link?.loss_pct != null && `${link.loss_pct}% packet loss`,
+      link?.kbps && `${(link.kbps / 1000).toFixed(1)} Mbps from the camera`, s.note].filter(Boolean).join(" · ");
+    const bars = [1, 2, 3, 4].map((n) => `<i class="${s.level != null && n <= s.level ? "on" : ""}"></i>`).join("");
+    const text = full ? (s.ms != null ? `${s.ms} ms · ${s.label}` : s.label) : (s.ms != null ? `${s.ms} ms` : s.level === 0 ? "—" : "");
+    return `<span class="signal tone-${s.tone} ${full ? "full" : ""}" data-signal="${escapeHtml(camera.id)}" title="${escapeHtml(details)}" aria-label="Signal: ${escapeHtml(details)}"><span class="signal-bars" aria-hidden="true">${bars}</span>${text ? `<span class="signal-text">${escapeHtml(text)}</span>` : ""}</span>`;
+  }
+  function refreshSignals() {
+    $$("[data-signal]").forEach((el) => { const camera = getCamera(el.dataset.signal); if (camera) el.outerHTML = signalBadge(camera, el.classList.contains("full")); });
+  }
+
   // Recordings: the crash clips the detector uploaded for this camera, newest first.
   const RANGE_MS = { "Last 24 hours": 864e5, "Last 7 days": 7 * 864e5, "Last 30 days": 30 * 864e5 };
   function cameraClips(cameraId) {
@@ -403,8 +455,8 @@
     const detailsLabel = isLive() && can("admin") ? "Camera settings" : "Camera details";
     return `${pageHeading("Footage", action)}
       <div class="toolbar footage-toolbar"><div class="segmented pill-tabs" data-seg="camera-status" aria-label="Filter camera status"><span class="seg-indicator" aria-hidden="true"></span><span class="seg-hover" aria-hidden="true"></span><button class="${state.cameraStatus === "all" ? "selected" : ""}" data-action="camera-filter-status" data-status="all">All cameras <span>${state.cameras.length}</span></button><button class="${state.cameraStatus === "online" ? "selected" : ""}" data-action="camera-filter-status" data-status="online">Online <span>${state.cameras.filter((item) => item.status === "live").length}</span></button><button class="${state.cameraStatus === "attention" ? "selected" : ""}" data-action="camera-filter-status" data-status="attention">Needs attention <span>${state.cameras.filter((item) => item.status !== "live").length}</span></button></div>${state.footageLive ? "" : `<label class="toolbar-select">${icon("clock", 15)}<select id="footage-range" aria-label="Recording time range"><option ${state.footageRange === "Last 24 hours" ? "selected" : ""}>Last 24 hours</option><option ${state.footageRange === "Last 7 days" ? "selected" : ""}>Last 7 days</option><option ${state.footageRange === "Last 30 days" ? "selected" : ""}>Last 30 days</option></select>${icon("chevron", 13)}</label>`}<label class="toolbar-search">${icon("search", 15)}<input id="camera-filter" type="search" value="${escapeHtml(state.footageSearch)}" placeholder="Search cameras…"/></label><button class="button button-quiet" data-action="export-footage">${icon("download", 15)} Export frame</button></div>
-      <div class="footage-layout"><section class="panel camera-list-panel"><div class="panel-header"><div><h2>Camera list</h2><p>${cameraList.length} configured</p></div><button class="icon-button" data-action="refresh-cameras" aria-label="Refresh camera list">${icon("refresh", 15)}</button></div><div class="camera-list">${cameraList.length ? cameraList.map((item) => `<div class="camera-list-row"><button class="camera-list-item ${state.selectedCamera === item.id ? "selected" : ""}" data-action="select-camera" data-camera="${item.id}"><span class="camera-row-icon">${icon("camera", 16)}</span><span class="camera-row-copy"><strong>${escapeHtml(item.id)} <i class="status-dot ${item.status === "live" ? "online" : item.status === "offline" ? "offline" : "maintenance"}"></i></strong><small>${escapeHtml(item.location)} · ${escapeHtml(item.name)}</small></span>${icon("chevronRight", 14)}</button>${can("admin") ? `<button class="camera-delete" data-action="ask-delete-camera" data-camera="${escapeHtml(item.id)}" aria-label="Delete ${escapeHtml(item.id)}" title="Delete camera">${icon("trash", 15)}</button>` : ""}</div>`).join("") : '<div class="empty-state small-empty"><span class="empty-icon">' + icon("search", 19) + '</span><strong>No cameras found</strong><small>Try a different search or filter.</small></div>'}</div><div class="camera-list-footer"><span class="status-dot online"></span> ${state.cameras.filter((item) => item.status === "live").length} live</div></section>
-        <section class="panel video-panel"><div class="video-panel-header"><div><div class="video-title-row"><span class="live-indicator ${camera.status !== "live" ? "is-offline" : ""}"><i></i>${escapeHtml(cameraState(camera))}</span><span class="camera-ref">${escapeHtml(camera.id)}</span><span class="stream-mode-badge">${state.footageLive ? "Live view" : `Recordings · ${escapeHtml(state.footageRange)}`}</span></div><h2>${escapeHtml(camera.name)} <span>· ${escapeHtml(camera.location)}</span></h2><p class="location-context">${escapeHtml(camera.locationDescription || "")}</p></div><button class="icon-button" data-action="camera-details" aria-label="${detailsLabel}" title="${detailsLabel}">${icon(detailsLabel === "Camera settings" ? "settings" : "more", 17)}</button></div>
+      <div class="footage-layout"><section class="panel camera-list-panel"><div class="panel-header"><div><h2>Camera list</h2><p>${cameraList.length} configured</p></div><button class="icon-button" data-action="refresh-cameras" aria-label="Refresh camera list">${icon("refresh", 15)}</button></div><div class="camera-list">${cameraList.length ? cameraList.map((item) => `<div class="camera-list-row"><button class="camera-list-item ${state.selectedCamera === item.id ? "selected" : ""}" data-action="select-camera" data-camera="${item.id}"><span class="camera-row-icon">${icon("camera", 16)}</span><span class="camera-row-copy"><strong>${escapeHtml(item.id)} <i class="status-dot ${item.status === "live" ? "online" : item.status === "offline" ? "offline" : "maintenance"}"></i>${signalBadge(item)}</strong><small>${escapeHtml(item.location)} · ${escapeHtml(item.name)}</small></span>${icon("chevronRight", 14)}</button>${can("admin") ? `<button class="camera-delete" data-action="ask-delete-camera" data-camera="${escapeHtml(item.id)}" aria-label="Delete ${escapeHtml(item.id)}" title="Delete camera">${icon("trash", 15)}</button>` : ""}</div>`).join("") : '<div class="empty-state small-empty"><span class="empty-icon">' + icon("search", 19) + '</span><strong>No cameras found</strong><small>Try a different search or filter.</small></div>'}</div><div class="camera-list-footer"><span class="status-dot online"></span> ${state.cameras.filter((item) => item.status === "live").length} live</div></section>
+        <section class="panel video-panel"><div class="video-panel-header"><div><div class="video-title-row"><span class="live-indicator ${camera.status !== "live" ? "is-offline" : ""}"><i></i>${escapeHtml(cameraState(camera))}</span><span class="camera-ref">${escapeHtml(camera.id)}</span>${signalBadge(camera, true)}<span class="stream-mode-badge">${state.footageLive ? "Live view" : `Recordings · ${escapeHtml(state.footageRange)}`}</span></div><h2>${escapeHtml(camera.name)} <span>· ${escapeHtml(camera.location)}</span></h2><p class="location-context">${escapeHtml(camera.locationDescription || "")}</p></div><button class="icon-button" data-action="camera-details" aria-label="${detailsLabel}" title="${detailsLabel}">${icon(detailsLabel === "Camera settings" ? "settings" : "more", 17)}</button></div>
         <div class="video-frame" data-camera-id="${camera.id}">${frame}</div>
         <div class="video-controls"><button class="video-control-button primary-control" data-action="toggle-play" aria-label="${state.footagePlaying ? "Pause" : "Play"}">${icon(state.footagePlaying ? "pause" : "play", 17)}</button><span class="video-time" data-video-position>--:--</span><input class="scrubber" id="footage-seek" type="range" min="0" max="100" value="${state.footageProgress}" aria-label="Seek video" disabled/><span class="video-time" data-video-duration>--:--</span><button class="video-control-button" data-action="toggle-volume" aria-label="Toggle audio">${icon(state.footageVolume ? "volume" : "volumeOff", 16)}</button><button class="video-control-button" data-action="fullscreen">${icon("fullscreen", 16)}<span class="sr-only">Toggle full screen</span></button></div>
         ${clipList}
@@ -909,7 +961,7 @@
 
   // ===== Sign-in gate: with Supabase connected, nothing loads until an active staff account signs in =====
   function gateMarkup() {
-    const card = (title, text, body) => `<main class="gate"><section class="gate-card"><img class="gate-logo" src="src/assets/accisense-logo-cropped.png" alt=""/><h1>${title}</h1><p>${text}</p>${state.gateError ? `<p class="gate-error" role="alert">${escapeHtml(state.gateError)}</p>` : ""}${body}</section></main>`;
+    const card = (title, text, body) => `<main class="gate"><div class="aurora" aria-hidden="true"></div><section class="gate-card"><img class="gate-logo" src="src/assets/accisense-logo-cropped.png" alt=""/><h1>${title}</h1><p>${text}</p>${state.gateError ? `<p class="gate-error" role="alert">${escapeHtml(state.gateError)}</p>` : ""}${body}</section></main>`;
     if (state.gate === "set-password") return card("Choose your password", `Signed in as ${escapeHtml(window.ACCISENSE_DATA.currentUser()?.email || "")}. Use at least 10 characters.`,
       `<form id="gate-password-form" class="ops-form"><label class="form-field">New password<input name="password" type="password" autocomplete="new-password" minlength="10" required/></label><label class="form-field">Repeat it<input name="confirm" type="password" autocomplete="new-password" minlength="10" required/></label><button class="button button-primary" type="submit">Save and continue</button></form>`);
     if (state.gate === "no-access") return card("No staff access", `${escapeHtml(window.ACCISENSE_DATA.currentUser()?.email || "This account")} is not an active AcciSense staff account. Ask an admin to add you or turn your access back on.`,
@@ -919,6 +971,7 @@
   }
 
   function renderGate() {
+    if (state.gate !== "login" || state.gateError) hideSplash();
     clearInterval(refreshTimer);
     stopStreams();
     stopWatchingLocation();
@@ -953,20 +1006,47 @@
   let authEpoch = 0;
   const pause = (ms) => new Promise((resolve) => setTimeout(resolve, reducedMotion() ? 0 : ms));
 
+  // The logo screen covers sign-in until incidents and cameras have loaded, and covers signing out.
+  function showSplash(text) {
+    let splash = $("#splash");
+    if (!splash) {
+      splash = document.createElement("div");
+      splash.id = "splash";
+      splash.className = "splash";
+      splash.setAttribute("role", "status");
+      splash.innerHTML = `<div class="aurora" aria-hidden="true"></div><div class="splash-mark"><svg class="splash-ring" viewBox="0 0 120 120" aria-hidden="true"><circle class="track" cx="60" cy="60" r="54"/><circle class="arc" cx="60" cy="60" r="54"/></svg><span class="splash-logo"><img src="src/assets/accisense-logo-cropped.png" alt=""/></span></div><strong class="splash-name">Acci<span>Sense</span></strong><p class="splash-text"></p>`;
+      document.body.append(splash);
+      requestAnimationFrame(() => requestAnimationFrame(() => splash.classList.add("in")));
+    }
+    splash.classList.remove("leaving");
+    $(".splash-text", splash).textContent = text;
+  }
+  async function hideSplash() {
+    const splash = $("#splash");
+    if (!splash) return;
+    splash.classList.add("leaving");   // the logo grows and fades, the page shows through
+    await pause(560);
+    splash.remove();
+  }
+
   async function enterApp() {
     const epoch = ++authEpoch;
     state.auth = window.ACCISENSE_DATA.currentUser();
     state.staff = state.auth ? await window.ACCISENSE_DATA.loadMe() : null;
     if (epoch !== authEpoch) return;
-    if (!state.auth || !state.staff) { state.gate = state.auth ? "no-access" : "login"; renderGate(); return; }
-    const card = $(".gate");
-    if (card) { card.classList.add("is-leaving"); await pause(320); }   // the sign-in card lifts away, then the app rises in
+    if (!state.auth || !state.staff) { await hideSplash(); state.gate = state.auth ? "no-access" : "login"; renderGate(); return; }
+    const started = Date.now();
+    showSplash(`Welcome, ${who().name.split(" ")[0]}. Loading incidents and cameras…`);
+    $(".gate")?.classList.add("is-leaving");
     Object.assign(state, { gate: null, gateError: "", staffList: null, modal: null, drawerIncidentId: null });
-    renderApp();
-    const shell = $(".app-shell");
-    if (card && shell && !reducedMotion()) { shell.classList.add("is-entering"); setTimeout(() => shell.classList.remove("is-entering"), 900); }
+    renderApp();                                       // drawn underneath the logo screen
     lastDataSignature = "";
-    await loadLiveData();
+    await Promise.race([loadLiveData(), pause(12000)]);   // a slow network still gets in after 12 s
+    if (epoch !== authEpoch) return;
+    await pause(Math.max(0, 1300 - (Date.now() - started)));   // the logo gets a moment even when loading is instant
+    const shell = $(".app-shell");
+    if (shell && !reducedMotion()) { shell.classList.add("is-entering"); setTimeout(() => shell.classList.remove("is-entering"), 1000); }
+    hideSplash();
     scheduleLiveRefresh();
     startPresence();
   }
@@ -975,16 +1055,19 @@
     authEpoch += 1;
     clearInterval(refreshTimer);
     clearInterval(presenceTimer);
-    if (!alreadySignedOut) await window.ACCISENSE_DATA.rpc("presence_leave", {}).catch(() => {});   // while the session still works
+    showSplash("Signing out…");
     $(".app-shell")?.classList.add("is-leaving");
-    await Promise.all([alreadySignedOut ? null : window.ACCISENSE_DATA.signOut(), pause(300)]);
+    if (!alreadySignedOut) await window.ACCISENSE_DATA.rpc("presence_leave", {}).catch(() => {});   // while the session still works
+    await Promise.all([alreadySignedOut ? null : window.ACCISENSE_DATA.signOut(), pause(1000)]);
     // open menus and dialogs belong to the old session: left set, the next click would redraw the app
     Object.assign(state, { auth: null, staff: null, staffList: null, staffInvite: null, alertSettings: null, alertLog: [], notifications: [], incidents: [],
       responders: [], modal: null, drawerIncidentId: null, myLocation: null, gate: "login", gateError: "" });
     lastDataSignature = "";
     knownIncidentIds = null;
     document.title = APP_TITLE;
+    stopPings();
     renderGate();
+    hideSplash();
   }
 
   async function boot() {
@@ -1034,6 +1117,7 @@
       streamCommand("connect", { videoElement: video, mode: state.footageLive ? "live" : "recordings", range: state.footageRange });
     }
     if (isLive()) attachStreams();
+    if (state.page === "footage") startPings(); else stopPings();
     placeSegments();
     document.body.dataset.theme = state.theme;
     document.body.classList.toggle("compact-mode", state.settings.compactMode);
@@ -1648,7 +1732,9 @@
       state.dataMode = "live";
       state.dataError = "";
       state.dataLoadedAt = new Date();
-      const signature = JSON.stringify(data);
+      const signature = JSON.stringify(data, (key, value) => (key === "linkStats" ? undefined : value));
+      data.cameras.forEach((fresh) => { const current = getCamera(fresh.id); if (current) current.linkStats = fresh.linkStats; });
+      if (signature === lastDataSignature) refreshSignals();
       if (signature === lastDataSignature) return true;    // nothing new: keep the page (and any typing) as it is
       lastDataSignature = signature;
       camerasChanged = JSON.stringify(data.cameras) !== JSON.stringify(state.cameras);

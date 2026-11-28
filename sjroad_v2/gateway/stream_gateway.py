@@ -116,6 +116,27 @@ def fingerprint(conf):
     return hashlib.sha256(json.dumps(conf, sort_keys=True).encode()).hexdigest()[:16]
 
 
+def link_stats(mtx, name, state):
+    """The camera's own connection, from MediaMTX's RTSP counters: state, last error, bitrate and packet loss
+    since the previous reading."""
+    try:
+        source = mtx.call("GET", f"/v3/paths/static-sources/get/{quote(name)}") or {}
+    except RuntimeError:
+        source = {}
+    counters = source.get("typeSpecific") or {}
+    now = {"t": time.time(), "bytes": counters.get("inboundBytes", 0), "packets": counters.get("inboundRTPPackets", 0),
+           "lost": counters.get("inboundRTPPacketsLost", 0)}
+    before = state.setdefault("link_counters", {}).get(name)
+    state["link_counters"][name] = now
+    stats = {"state": source.get("state") or "unknown", "error": source.get("lastError") or None, "checked_at": now_iso()}
+    # counters restart with MediaMTX: only compare readings that went forward
+    if before and now["t"] > before["t"] and now["bytes"] >= before["bytes"] and now["packets"] >= before["packets"]:
+        stats["kbps"] = round((now["bytes"] - before["bytes"]) * 8 / 1000 / (now["t"] - before["t"]))
+        got, lost = now["packets"] - before["packets"], max(0, now["lost"] - before["lost"])
+        stats["loss_pct"] = round(100 * lost / (got + lost), 1) if got + lost else 0.0
+    return stats
+
+
 def sync(db, mtx, state, log):
     settings = (db.get("alert_settings", "select=stream_gateway_url&id=eq.1") or [{}])[0]
     gateway = (settings.get("stream_gateway_url") or "").rstrip("/")
@@ -163,9 +184,19 @@ def sync(db, mtx, state, log):
                 change["status"] = status
         elif gateway and (camera.get("stream_url") or "").startswith(gateway + "/"):
             change["stream_url"] = None              # its RTSP address was removed: stop pointing at the gateway
+            change["link_stats"] = None
         if change:
             db.patch("cameras", f"id=eq.{quote(cam)}", change)
             log(f"{cam}: {change}")
+
+    # 3. camera link health for the dashboard's signal bars, written every 30 s (not logged: it changes every time)
+    written = state.setdefault("link_written", {})
+    for cam in sources:
+        if time.time() - written.get(cam, 0) >= 30:
+            db.patch("cameras", f"id=eq.{quote(cam)}", {"link_stats": link_stats(mtx, streams[cam], state)})
+            written[cam] = time.time()
+    for cam in [c for c in written if c not in sources]:
+        written.pop(cam)
 
     db.patch("alert_settings", "id=eq.1", {"stream_gateway_seen_at": now_iso()})
     save_state(state)
