@@ -2723,3 +2723,80 @@ body[data-theme="dark"] .signal.tone-bad { color: #ff7b7f; }
 .signal.full { padding: 3px 9px; border-radius: 999px; background: color-mix(in srgb, currentColor 11%, transparent); }
 .camera-row-copy strong { display: flex; align-items: center; gap: 6px; }
 .camera-row-copy .signal { margin-left: 4px; font-size: 11px; }
+
+/* ---- dashboard stat cards: a colour per meaning, an icon tile, a share bar and a line of context; they open
+   the page behind the number ---- */
+.metric-card {
+  position: relative;
+  display: grid;
+  gap: 10px;
+  width: 100%;
+  overflow: hidden;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  --tone: #5b8def;
+  transition: transform .22s var(--ease), box-shadow .22s var(--ease), border-color .22s var(--ease);
+}
+.metric-card.tone-blue { --tone: #4f8cf0; }
+.metric-card.tone-green { --tone: #2fb56a; }
+.metric-card.tone-amber { --tone: #e39a2b; }
+.metric-card.tone-red { --tone: #e5484d; }
+.metric-card::before {   /* accent stripe and a faint wash in the card's colour */
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-top: 3px solid var(--tone);
+  border-radius: inherit;
+  background: radial-gradient(120% 90% at 100% 0%, color-mix(in srgb, var(--tone) 12%, transparent), transparent 60%);
+  content: "";
+  pointer-events: none;
+}
+.metric-card > * { position: relative; z-index: 1; }
+.metric-card:hover { transform: translateY(-2px); border-color: color-mix(in srgb, var(--tone) 45%, var(--line)); box-shadow: 0 14px 30px -16px color-mix(in srgb, var(--tone) 60%, transparent); }
+.metric-card:focus-visible { outline: 2px solid var(--tone); outline-offset: 2px; }
+.metric-card .metric-card-top { display: flex; align-items: center; justify-content: space-between; color: var(--text-2); font-size: 13px; font-weight: 600; }
+.metric-card .metric-icon {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  color: var(--tone);
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--tone) 15%, transparent);
+}
+.metric-card .metric-value-row strong { color: var(--text); }
+.metric-card .metric-value-row small { color: var(--muted); font-size: 22px; font-weight: 500; letter-spacing: -.02em; }
+.metric-card.tone-red .metric-value-row strong, .metric-card.tone-amber .metric-value-row strong { color: color-mix(in srgb, var(--tone) 78%, var(--text)); }
+.metric-foot { display: grid; gap: 7px; }
+.metric-foot small { color: var(--muted); font-size: 12px; }
+.metric-bar { display: block; height: 5px; overflow: hidden; border-radius: 3px; background: color-mix(in srgb, var(--tone) 14%, transparent); }
+.metric-bar i { display: block; width: var(--share); height: 100%; border-radius: inherit; background: var(--tone); transform-origin: left; animation: barGrow .8s var(--ease) both; }
+body[data-theme="dark"] .metric-card::before { background: radial-gradient(120% 90% at 100% 0%, color-mix(in srgb, var(--tone) 16%, transparent), transparent 60%); }
+
+/* ---- an action in progress on an incident: the row dims and a progress bar runs until the reload confirms it ---- */
+.row-pending {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 150px;
+  padding: 7px 12px 9px;
+  overflow: hidden;
+  color: var(--text-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-2);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.row-progress { position: absolute; right: 0; bottom: 0; left: 0; height: 3px; overflow: hidden; background: color-mix(in srgb, var(--accent-text) 15%, transparent); }
+.row-progress::after { position: absolute; top: 0; bottom: 0; width: 40%; border-radius: 2px; background: var(--accent-text); content: ""; animation: rowProgress 1.1s ease-in-out infinite; }
+body[data-theme="dark"] .row-progress::after { background: var(--accent); }
+@keyframes rowProgress { from { left: -40%; } to { left: 100%; } }
+.spin-icon { animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.log-row.is-pending td:not(.table-action-cell) { opacity: .55; transition: opacity .2s var(--ease); }
+.log-row.is-pending { pointer-events: none; }
+.emergency-section .row-pending { margin: 6px 0 4px; }

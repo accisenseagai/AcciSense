@@ -40,6 +40,7 @@
     nearestCache: {},
     alertResponderId: null,
     alertBusy: false,
+    pendingActions: new Map(),   // incident id -> action running for it (checked, bridge, voice, auto)
     staff: null,          // the signed-in person's staff record: { full_name, email, role, active }
     staffList: null,
     staffInvite: null,    // { email, link } after an invite or reset, shown once to the admin
@@ -354,16 +355,25 @@
     const relayed = state.incidents.filter((incident) => incident.dispatchStatus === "Auto-relayed").length;
     const highSeverity = state.incidents.filter((incident) => incident.severity === "High").length;
     const online = state.cameras.filter((camera) => camera.status === "live").length;
+    const total = state.incidents.length;
+    const today = localDateKey(new Date());
+    const todayCount = state.incidents.filter((incident) => incident.date === today).length;
+    const waiting = state.incidents.filter(needsAction).length;
+    const pct = (n, of) => (of ? Math.round((n / of) * 100) : 0);
+    const camerasPct = pct(online, state.cameras.length);
+    // [label, value, icon, tone, note, share 0-100 for the bar, page it opens]
     const cards = [
-      ["Incident records", state.incidents.length, "alert"],
-      ["Cameras online", `${online} / ${state.cameras.length}`, "camera"],
-      isLive() ? ["Awaiting review", state.incidents.filter((incident) => incident.dispatchStatus === "Awaiting review").length, "clock"] : ["Auto-relayed", relayed, "arrow"],
-      ["High severity", highSeverity, "alert"]
+      ["Incident records", total, "list", "blue", todayCount ? `${todayCount} today` : "None today", null, "logs"],
+      ["Cameras online", `${online}<small> / ${state.cameras.length}</small>`, "camera", camerasPct >= 90 ? "green" : camerasPct >= 60 ? "amber" : "red",
+        online === state.cameras.length ? "All cameras up" : `${state.cameras.length - online} need attention`, camerasPct, "footage"],
+      isLive() ? ["Awaiting review", waiting, "clock", waiting ? "amber" : "green", waiting ? `${pct(waiting, total)}% of incidents · needs action` : "Nothing waiting", pct(waiting, total), "logs"]
+        : ["Auto-relayed", relayed, "arrow", "green", `${pct(relayed, total)}% of incidents`, pct(relayed, total), "logs"],
+      ["High severity", highSeverity, "alert", highSeverity ? "red" : "green", `${pct(highSeverity, total)}% of incidents`, pct(highSeverity, total), "logs"]
     ];
     const action = `<span class="fixture-label">${escapeHtml(datasetLabel())}</span><button class="button button-secondary" data-action="refresh-dashboard">${icon("refresh", 15)} Refresh view</button>`;
     const recent = [...state.incidents].sort((a, b) => `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`)).slice(0, 5);
     return `${pageHeading("Dashboard", action)}
-      <section class="metric-grid" aria-label="Incident summary">${cards.map(([label, value, glyph]) => `<article class="metric-card"><div class="metric-card-top"><span>${escapeHtml(label)}</span><span class="metric-icon">${icon(glyph, 17)}</span></div><div class="metric-value-row"><strong>${value}</strong></div></article>`).join("")}</section>
+      <section class="metric-grid" aria-label="Incident summary">${cards.map(([label, value, glyph, tone, note, share, page]) => `<button class="metric-card tone-${tone}" data-page="${page}" aria-label="${escapeHtml(label)}: ${escapeHtml(String(value).replace(/<[^>]+>/g, ""))}. ${escapeHtml(note)}"><div class="metric-card-top"><span>${escapeHtml(label)}</span><span class="metric-icon">${icon(glyph, 17)}</span></div><div class="metric-value-row"><strong>${value}</strong></div><div class="metric-foot">${share != null ? `<span class="metric-bar"><i style="--share:${share}%"></i></span>` : ""}<small>${escapeHtml(note)}</small></div></button>`).join("")}</section>
       <section class="dashboard-main-grid">
         <div class="panel live-panel"><div class="panel-header"><div class="panel-title-wrap"><span class="panel-title-icon lime-icon">${icon("camera", 17)}</span><h2>Camera feeds</h2></div><button class="button button-quiet" data-page="footage">All cameras ${icon("arrow", 14)}</button></div><div class="live-camera-grid">${state.cameras.filter((camera) => camera.status === "live").slice(0, 4).map((camera) => cameraCard(camera)).join("")}</div><div class="panel-foot"><span><i class="status-dot online"></i> ${online} of ${state.cameras.length} ${isLive() ? "cameras" : "fixtures"} marked live</span><button data-page="footage" class="text-button">Camera list ${icon("arrow", 13)}</button></div></div>
         <div class="panel incidents-panel"><div class="panel-header"><div class="panel-title-wrap"><span class="panel-title-icon amber-icon">${icon("alert", 17)}</span><h2>Recent incidents</h2></div><button class="icon-button" data-page="logs" aria-label="View all incidents">${icon("arrow", 16)}</button></div><div class="incident-list">${recent.map((incident) => incidentRow(incident, true)).join("")}</div><button class="panel-full-link" data-page="logs">View all records ${icon("arrow", 14)}</button></div>
@@ -783,7 +793,10 @@
     return list.filter((i) => leadOf.has(i.id)).map((i) => leadOf.get(i.id));
   }
 
+  const PENDING_LABEL = { checked: "Marking checked…", bridge: "Calling…", voice: "Calling…", auto: "Sending alert…" };
+  const pendingPill = (action) => `<span class="row-pending" role="status">${icon("refresh", 13, "spin-icon")}<span>${PENDING_LABEL[action] || "Working…"}</span><i class="row-progress" aria-hidden="true"></i></span>`;
   function rowActions(incident) {
+    if (state.pendingActions.has(incident.id)) return pendingPill(state.pendingActions.get(incident.id));
     if (!isLive() || !can("operator") || !needsAction(incident)) return `<button class="button button-table" data-action="open-incident" data-id="${incident.id}">Open</button>`;
     const busy = state.alertBusy ? "disabled" : "";
     if (incident.dispatchStatus === "Call failed" || isSevereIncident(incident))
@@ -798,7 +811,7 @@
     const where = [incident.cameraId, camera?.name, incident.location].filter(Boolean).join(" · ");
     const badge = count > 1 ? `<button class="group-badge" data-action="toggle-log-group" data-group="${escapeHtml(group.key)}" aria-expanded="${expanded}">${count} alerts ${icon(expanded ? "chevron" : "chevronRight", 12)}</button>` : "";
     const status = needsAction(incident) ? statusPill(incident.dispatchStatus) : `<span class="status-quiet">${escapeHtml(incident.dispatchStatus)}</span>`;
-    return `<tr class="log-row sev-${incident.severity.toLowerCase()} ${child ? "group-child" : ""}">
+    return `<tr class="log-row sev-${incident.severity.toLowerCase()} ${child ? "group-child" : ""} ${state.pendingActions.has(incident.id) ? "is-pending" : ""}">
       <td class="log-what"><button class="log-open" data-action="open-incident" data-id="${incident.id}"><strong>${escapeHtml(titleCase(incident.type))}</strong><small>${escapeHtml(where)}</small></button>${badge}</td>
       <td class="log-when" title="${escapeHtml(`${incident.date} ${incident.time} · ${incident.id}`)}">${escapeHtml(relativeTime(incident))}</td>
       <td>${status}</td>
@@ -1320,7 +1333,7 @@
       : !nearest.length ? `<p class="muted">No responders with a phone number near ${escapeHtml(incident.cameraId)}. Add them in Settings → Emergency alerts.</p>`
       : `<div class="responder-choices">${nearest.map((r) => `<label class="responder-choice"><input type="radio" name="alert-responder" value="${r.id}" ${r.id === selectedId ? "checked" : ""} ${r.hotline ? "" : "disabled"} data-action="pick-responder"/><span><strong>${escapeHtml(r.name)}</strong><small>${escapeHtml(r.type)} · ${escapeHtml(distanceLabel(r))} · ${escapeHtml(r.hotline || "no hotline")}${r.sms_number ? ` · SMS ${escapeHtml(r.sms_number)}` : ""}</small></span>${r.hotline ? `<a class="tel-link" href="tel:${escapeHtml(r.hotline)}" title="Call from this device" aria-label="Call ${escapeHtml(r.name)} from this device">${icon("external", 14)}</a>` : ""}</label>`).join("")}</div>`;
     const signedIn = can("operator");
-    const busy = state.alertBusy ? "disabled" : "";
+    const busy = state.alertBusy || state.pendingActions.has(incident.id) ? "disabled" : "";
     const noCallee = callable.length ? "" : "disabled";
     const autoSent = state.alertLog.some((n) => n.incident_id === incident.id && n.purpose === "auto" && n.status !== "skipped");
     const actions = !signedIn
@@ -1328,6 +1341,8 @@
       : severe
         ? `<p class="drawer-note">${icon("alert", 15)} ${autoSent ? "Severe: the nearest responder was called and texted automatically." : "Severe incidents are called automatically when they arrive. No automatic alert went out for this one."}</p>${autoSent ? "" : `<div class="alert-actions"><button class="button button-primary" data-action="alert-auto" data-id="${incident.id}" ${busy}>${icon("alert", 15)} Send automatic alert now</button></div>`}`
         : `<div class="alert-actions"><button class="button button-primary" data-action="alert-bridge" data-id="${incident.id}" ${busy || noCallee}>${icon("users", 15)} Call hotline (connect me)</button><button class="button button-secondary" data-action="alert-voice" data-id="${incident.id}" ${busy || noCallee}>${icon("volume", 15)} Send automated voice call</button><button class="button button-quiet" data-action="alert-checked" data-id="${incident.id}" ${busy}>${icon("check", 15)} Mark checked</button></div>`;
+    const pending = state.pendingActions.get(incident.id);
+    if (pending) return `<div class="drawer-section emergency-section"><h3>Emergency response</h3>${pendingPill(pending)}${notificationLog(incident.id)}</div>`;
     const testBanner = signedIn && state.alertSettings?.test_mode ? `<p class="test-banner">${icon("shield", 14)} Test mode: calls and texts go to the test numbers, not to responders.</p>` : "";
     return `<div class="drawer-section emergency-section"><h3>Emergency response</h3>${testBanner}${list}${actions}${notificationLog(incident.id)}</div>`;
   }
@@ -1340,19 +1355,29 @@
     const question = action === "bridge" ? `Ring your operator phone and connect it to ${who}?`
       : action === "voice" ? `Place an automated voice call to ${who} about ${incidentId}?`
       : action === "auto" ? `Send the automatic SMS${isSevereIncident(getIncident(incidentId) || {}) ? " and call" : ""} for ${incidentId} now?` : null;
+    if (state.pendingActions.has(incidentId)) return;     // already running: a second click does nothing
     if (question && !window.confirm(question)) return;
-    state.alertBusy = true; renderOverlay();
+    state.pendingActions.set(incidentId, action);
+    state.alertBusy = true;
+    renderOverlay();
+    if (state.page === "logs") renderLogTable();
+    let toast = null;
     try {
       const result = await window.ACCISENSE_DATA.alerts({ action, incident_id: incidentId, responder_id: responderId });
       const failed = result && result.ok === false;
-      showToast(failed ? "Not sent" : action === "checked" ? "Incident marked checked" : action === "auto" ? "Automatic alert sent" : "Call started",
-        failed ? result.error : testMode && action !== "checked" ? "Test mode: sent to the test numbers." : "");
+      toast = [failed ? "Not sent" : action === "checked" ? `${incidentId} marked checked` : action === "auto" ? "Automatic alert sent" : "Call started",
+        failed ? result.error : action === "checked" ? "Moved to Handled." : testMode ? "Test mode: sent to the test numbers." : ""];
     } catch (error) {
-      showToast("Could not complete the action", error.message);
+      toast = ["Could not complete the action", error.message];
     }
-    state.alertBusy = false;
+    // the lock holds until the reloaded records show the new status, so the row cannot be clicked twice
     lastDataSignature = "";
     await loadLiveData();
+    state.pendingActions.delete(incidentId);
+    state.alertBusy = state.pendingActions.size > 0;
+    renderOverlay();
+    if (state.page === "logs") renderLogTable();
+    showToast(...toast);
   }
 
   function emergencySettings() {
