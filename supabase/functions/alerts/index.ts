@@ -5,6 +5,14 @@
 //   signed-in operator (dashboard)      {action: "auto" | "voice" | "bridge" | "checked", incident_id, responder_id?}
 //                                       {action: "save-token", token}             Authorization: Bearer <user JWT>
 //   either caller                       {action: "routes", camera_ids?}          road distances (OSRM) camera -> responders
+//   admin                               {action: "invite-staff", email, full_name, role, origin} -> one-time invite link
+//                                       {action: "reset-link", user_id, origin}  -> one-time set-password link
+//                                       {action: "update-staff", user_id, role?, active?}
+//   trigger secret only                 {action: "bootstrap-admin", email, full_name, origin}  first admin, only while none exists
+//
+// Staff roles: viewer (read), operator (+ calls, checks, responders), admin (+ staff, Twilio and alert settings).
+// Invite and reset links point at the dashboard itself (#auth=<token hash>&type=...), which verifies them with
+// Supabase Auth and asks for a new password: nothing depends on the project's redirect URL settings.
 //
 // auto:    SMS with the clip link to the team + the nearest responder's mobile (every severity);
 //          Severe/Critical also get an automated voice call to the nearest responder's hotline.
@@ -83,9 +91,16 @@ function describe(i: Record<string, any>, camera: Record<string, any> | null) {
   return { sev, place, type: (i.kind ?? i.type ?? "accident").toString(), medical: (i.final_medical ?? i.medical ?? "").toString().toLowerCase() };
 }
 
-function smsBody(i: Record<string, any>, camera: Record<string, any> | null) {
+const CLIP_LINK_DAYS = 7;   // responders open the clip from the SMS without an account: a signed link, valid a week
+async function clipLink(ref: string | null) {
+  if (!ref) return null;
+  const path = String(ref).replace(/^clips\//, "");
+  const { data } = await db.storage.from("clips").createSignedUrl(path, CLIP_LINK_DAYS * 86400);
+  return data?.signedUrl ?? null;
+}
+
+function smsBody(i: Record<string, any>, camera: Record<string, any> | null, clip: string | null) {
   const d = describe(i, camera);
-  const clip = i.clip_ref ? `${SUPABASE_URL}/storage/v1/object/public/${String(i.clip_ref).split("/").map(encodeURIComponent).join("/")}` : null;
   const map = camera?.lat != null ? `https://maps.google.com/?q=${camera.lat},${camera.lng}` : null;
   return [`AcciSense ALERT ${i.id}: ${d.sev.toUpperCase()} ${d.type} at ${d.place}, ${i.time ?? ""} ${i.date ?? ""}.`.replace(/\s+/g, " ").trim(),
           d.medical && `Medical priority: ${d.medical}.`, clip && `Video: ${clip}`, map && `Map: ${map}`].filter(Boolean).join("\n");
@@ -110,7 +125,7 @@ async function autoAlert(ctx: Ctx) {
   const responders = (await nearest(incident.camera_id)).filter((r) => r.distance_km <= Number(settings.responder_radius_km ?? 15));
   const callee = responders.find((r) => r.hotline);
   const texter = responders.find((r) => r.sms_number);
-  const body = smsBody(incident, camera);
+  const body = smsBody(incident, camera, await clipLink(incident.clip_ref));
   const results: Record<string, unknown>[] = [];
   for (const n of settings.team_sms_numbers ?? []) results.push(await deliver(ctx, { channel: "sms", to: n, name: "operations team", params: { Body: body } }));
   if (texter) results.push(await deliver(ctx, { channel: "sms", to: texter.sms_number, name: texter.name, responderId: texter.id, params: { Body: body } }));
@@ -168,6 +183,51 @@ async function computeRoutes(settings: Record<string, any>, cameraIds?: string[]
   return report;
 }
 
+// ---- staff accounts ----
+const ROLES = ["viewer", "operator", "admin"];
+const roleRank = (r: string | null | undefined) => ROLES.indexOf(r ?? "");
+const NEEDS: Record<string, string> = {
+  auto: "operator", voice: "operator", bridge: "operator", checked: "operator", routes: "operator",
+  "save-token": "admin", "invite-staff": "admin", "reset-link": "admin", "update-staff": "admin",
+};
+const validOrigin = (o: unknown) => typeof o === "string" && /^(https:\/\/[a-z0-9.-]+|http:\/\/(localhost|127\.0\.0\.1)(:\d+)?)$/i.test(o);
+const validEmail = (e: unknown) => typeof e === "string" && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
+
+// One-time link that opens the dashboard, which verifies the token hash and asks for a password.
+async function accountLink(email: string, origin: string) {
+  let res = await db.auth.admin.generateLink({ type: "invite", email });
+  let type = "invite";
+  if (res.error && /already|registered|exists/i.test(res.error.message)) {   // existing account: a set-password link instead
+    res = await db.auth.admin.generateLink({ type: "recovery", email });
+    type = "recovery";
+    // wipe whatever password the account had (someone may have registered this email first), so only the link works
+    if (res.data?.user?.id) {
+      const random = Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, "0")).join("");
+      await db.auth.admin.updateUserById(res.data.user.id, { password: random });
+    }
+  }
+  if (res.error || !res.data?.properties?.hashed_token) throw new Error(res.error?.message ?? "could not create the link");
+  return { userId: res.data.user.id, link: `${origin.replace(/\/$/, "")}/#auth=${res.data.properties.hashed_token}&type=${type}` };
+}
+
+async function inviteStaff(payload: Record<string, any>, createdBy: string | null) {
+  const email = String(payload.email ?? "").trim().toLowerCase();
+  const role = String(payload.role ?? "viewer");
+  if (!validEmail(email)) return json({ error: "enter a valid email address" }, 400);
+  if (!ROLES.includes(role)) return json({ error: "role must be viewer, operator or admin" }, 400);
+  if (!validOrigin(payload.origin)) return json({ error: "invalid dashboard address" }, 400);
+  const { userId, link } = await accountLink(email, payload.origin);
+  const { error } = await db.from("staff").upsert({ user_id: userId, email, full_name: String(payload.full_name ?? "").trim() || email,
+                                                    role, active: true, created_by: createdBy }, { onConflict: "user_id" });
+  if (error) return json({ error: error.message }, 500);
+  return json({ ok: true, link, user_id: userId });
+}
+
+async function activeAdmins() {
+  const { count } = await db.from("staff").select("user_id", { count: "exact", head: true }).eq("role", "admin").eq("active", true);
+  return count ?? 0;
+}
+
 async function responderFor(incident: Record<string, any>, responderId?: number) {
   if (responderId) {
     const { data } = await db.from("responders").select("*").eq("id", responderId).single();
@@ -176,7 +236,10 @@ async function responderFor(incident: Record<string, any>, responderId?: number)
   return (await nearest(incident.camera_id)).find((r) => r.hotline) ?? null;
 }
 
-Deno.serve(async (req) => {
+// every failure comes back as JSON with CORS headers, so the dashboard can show it
+Deno.serve((req) => handle(req).catch((error) => json({ error: String((error as Error)?.message ?? error) }, 500)));
+
+async function handle(req: Request): Promise<Response> {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   if (req.method !== "POST") return json({ error: "POST only" }, 405);
   let payload: Record<string, any>;
@@ -193,8 +256,37 @@ Deno.serve(async (req) => {
     const { data } = jwt ? await db.auth.getUser(jwt) : { data: { user: null } };
     if (!data?.user) return json({ error: "sign in first" }, 401);
     userId = data.user.id;
+    const { data: me } = await db.from("staff").select("role, active").eq("user_id", userId).maybeSingle();
+    if (!me?.active) return json({ error: "this account has no staff access" }, 403);
+    if (roleRank(me.role) < roleRank(NEEDS[payload.action] ?? "admin")) return json({ error: `needs the ${NEEDS[payload.action] ?? "admin"} role` }, 403);
   }
-  if (fromTrigger && !["auto", "routes"].includes(payload.action)) return json({ error: "not allowed" }, 403);
+  if (fromTrigger && !["auto", "routes", "bootstrap-admin"].includes(payload.action)) return json({ error: "not allowed" }, 403);
+
+  if (payload.action === "bootstrap-admin") {   // first admin only; afterwards admins invite everyone from the dashboard
+    if (await activeAdmins()) return json({ error: "an admin already exists" }, 409);
+    return inviteStaff({ ...payload, role: "admin" }, null);
+  }
+  if (payload.action === "invite-staff") return inviteStaff(payload, userId);
+  if (payload.action === "reset-link") {
+    if (!validOrigin(payload.origin)) return json({ error: "invalid dashboard address" }, 400);
+    const { data: target } = await db.from("staff").select("email").eq("user_id", payload.user_id).maybeSingle();
+    if (!target) return json({ error: "no such staff member" }, 404);
+    const { link } = await accountLink(target.email, payload.origin);
+    return json({ ok: true, link });
+  }
+  if (payload.action === "update-staff") {
+    const changes: Record<string, unknown> = {};
+    if (payload.role !== undefined) { if (!ROLES.includes(payload.role)) return json({ error: "invalid role" }, 400); changes.role = payload.role; }
+    if (payload.active !== undefined) changes.active = Boolean(payload.active);
+    const { data: target } = await db.from("staff").select("role, active").eq("user_id", payload.user_id).maybeSingle();
+    if (!target) return json({ error: "no such staff member" }, 404);
+    const losesAdmin = target.role === "admin" && target.active && (changes.role !== undefined && changes.role !== "admin" || changes.active === false);
+    if (losesAdmin && payload.user_id === userId) return json({ error: "you cannot remove your own admin access" }, 400);
+    if (losesAdmin && await activeAdmins() <= 1) return json({ error: "keep at least one active admin" }, 400);
+    const { error } = await db.from("staff").update({ ...changes, updated_at: new Date().toISOString() }).eq("user_id", payload.user_id);
+    if (error) return json({ error: error.message }, 500);
+    return json({ ok: true });
+  }
 
   if (payload.action === "routes") {
     const { data: settings } = await db.from("alert_settings").select("*").eq("id", 1).single();
@@ -248,4 +340,4 @@ Deno.serve(async (req) => {
     default:
       return json({ error: `unknown action ${payload.action}` }, 400);
   }
-});
+}

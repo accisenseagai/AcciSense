@@ -32,6 +32,11 @@
     nearestCache: {},
     alertResponderId: null,
     alertBusy: false,
+    staff: null,          // the signed-in person's staff record: { full_name, email, role, active }
+    staffList: null,
+    staffInvite: null,    // { email, link } after an invite or reset, shown once to the admin
+    gate: null,           // null = app | "login" | "set-password" | "no-access"
+    gateError: "",
     selectedCamera: "CAM-001",
     cameraStatus: "all",
     mapSeverities: new Set(["High", "Moderate", "Low"]),
@@ -126,6 +131,15 @@
   }
   const isLive = () => state.dataMode === "live";
   const datasetLabel = () => state.dataMode === "live" ? "Live · Supabase" : state.dataMode === "error" ? (lastDataSignature ? "Supabase unreachable · last loaded data" : "Supabase unreachable · fixtures") : MOCKS.datasetMode;
+  const ROLE_RANK = { viewer: 0, operator: 1, admin: 2 };
+  // Fixture mode has no accounts: everything is a local demo, so the demo user may do everything.
+  const can = (role) => !window.ACCISENSE_DATA?.enabled || (ROLE_RANK[state.staff?.role] ?? -1) >= ROLE_RANK[role];
+  function who() {
+    if (!state.staff) return MOCKS.operator;
+    const name = state.staff.full_name || state.staff.email;
+    const initials = name.split(/[\s@._-]+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("") || "?";
+    return { name, initials, role: state.staff.role.replace(/^./, (c) => c.toUpperCase()) };
+  }
   const getIncident = (id) => state.incidents.find((incident) => incident.id === id);
   const getCamera = (id) => state.cameras.find((camera) => camera.id === id);
 
@@ -158,7 +172,7 @@
         <span class="topbar-date">${icon("calendar", 15)} <span>${new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric", year: "numeric" }).format(new Date())}</span><span class="fixture-indicator">${isLive() ? "Live" : "Fixture"}</span></span>
         <button class="theme-button" data-action="toggle-theme" aria-label="Switch to ${state.theme === "dark" ? "light" : "dark"} theme" title="Switch theme">${icon(state.theme === "dark" ? "sun" : "moon", 17)}</button>
         <div class="topbar-popover-wrap"><button class="notification-button" data-action="toggle-notifications" aria-label="Notifications, ${unread} unread">${icon("bell", 18)}${unread ? `<span class="notification-badge">${unread}</span>` : ""}</button>${state.modal === "notifications" ? notificationPopover() : ""}</div>
-        <div class="topbar-popover-wrap profile-wrap"><button class="profile-button" data-action="toggle-profile"><span class="avatar avatar-small">${escapeHtml(MOCKS.operator.initials)}</span><span class="profile-name">${escapeHtml(MOCKS.operator.name)}</span>${icon("chevron", 14)}</button>${state.modal === "profile" ? profilePopover() : ""}</div>
+        <div class="topbar-popover-wrap profile-wrap"><button class="profile-button" data-action="toggle-profile"><span class="avatar avatar-small">${escapeHtml(who().initials)}</span><span class="profile-name">${escapeHtml(who().name)}</span>${icon("chevron", 14)}</button>${state.modal === "profile" ? profilePopover() : ""}</div>
       </div>
     </header>`;
   }
@@ -168,7 +182,7 @@
   }
 
   function profilePopover() {
-    return `<div class="popover profile-popover"><div class="profile-card"><span class="avatar">${escapeHtml(MOCKS.operator.initials)}</span><span><strong>${escapeHtml(MOCKS.operator.name)}</strong><small>${escapeHtml(MOCKS.operator.role)}</small></span></div><button data-action="open-account">${icon("users", 16)} Account preferences</button><button data-action="keyboard-shortcuts">${icon("keyboard", 16)} Keyboard shortcuts <kbd>⌘ K</kbd></button><div class="popover-divider"></div><button data-action="about">${icon("spark", 16)} About AcciSense</button></div>`;
+    return `<div class="popover profile-popover"><div class="profile-card"><span class="avatar">${escapeHtml(who().initials)}</span><span><strong>${escapeHtml(who().name)}</strong><small>${escapeHtml(who().role)}</small></span></div><button data-action="open-account">${icon("users", 16)} Account preferences</button><button data-action="keyboard-shortcuts">${icon("keyboard", 16)} Keyboard shortcuts <kbd>⌘ K</kbd></button><div class="popover-divider"></div><button data-action="about">${icon("spark", 16)} About AcciSense</button>${state.staff ? `<div class="popover-divider"></div><button data-action="sign-out">${icon("arrow", 16)} Sign out</button>` : ""}</div>`;
   }
 
   function setPage(page) {
@@ -504,7 +518,7 @@
   }
 
   function rowActions(incident) {
-    if (!isLive() || !state.auth || !needsAction(incident)) return `<button class="button button-table" data-action="open-incident" data-id="${incident.id}">Open</button>`;
+    if (!isLive() || !can("operator") || !needsAction(incident)) return `<button class="button button-table" data-action="open-incident" data-id="${incident.id}">Open</button>`;
     const busy = state.alertBusy ? "disabled" : "";
     if (incident.dispatchStatus === "Call failed" || isSevereIncident(incident))
       return `<button class="button button-table primary-table" data-action="alert-auto" data-id="${incident.id}" ${busy}>${icon("alert", 13)} Retry alert</button><button class="button button-table" data-action="alert-checked" data-id="${incident.id}" ${busy}>${icon("check", 13)} Checked</button>`;
@@ -582,6 +596,7 @@
     if (state.settingsTab === "Emergency alerts") return emergencySettings();
     if (state.settingsTab === "General") return `<div class="settings-grid"><section class="panel settings-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("settings", 17)}</span><div><h2>General preferences</h2></div></div><div class="setting-line"><span><strong>Dashboard refresh interval</strong><small>Refresh the local fixture view.</small></span><label class="setting-select"><select data-setting-select="refreshInterval" aria-label="Dashboard refresh interval"><option>30 seconds</option><option ${state.settings.refreshInterval === "1 minute" ? "selected" : ""}>1 minute</option><option>5 minutes</option><option>Manual</option></select>${icon("chevron", 13)}</label></div><div class="setting-line"><span><strong>Default map layer</strong><small>Choose the layer shown when Maps opens.</small></span><label class="setting-select"><select data-setting-select="defaultMap" aria-label="Default map layer"><option ${state.settings.defaultMap === "Traffic" ? "selected" : ""}>Traffic</option><option ${state.settings.defaultMap === "Incident density" ? "selected" : ""}>Incident density</option></select>${icon("chevron", 13)}</label></div>${toggleControl("Incident alerts", "realTimeAlerts", "Show local notifications for fixture incidents.")}${toggleControl("Report summaries", "autoReports", "Prepare a summary from the current incident list.")}${toggleControl("Save video clips", "videoClips", "Keep the clip control available when a stream is connected.")}<div class="settings-card-footer"><span>Preferences are saved in this browser.</span><button class="button button-secondary" data-action="reset-settings">Reset defaults</button></div></section><section class="panel system-information-card"><div class="settings-card-heading"><span class="settings-card-icon info-icon">${icon("shield", 17)}</span><div><h2>Data source</h2></div></div>${dataSourceStatus()}<dl class="system-info-list"><div><dt>Incident records</dt><dd>${state.incidents.length} incidents</dd></div><div><dt>Camera records</dt><dd>${state.cameras.length} cameras</dd></div><div><dt>Detection runs</dt><dd>${state.runs.length} runs</dd></div><div><dt>Detector notes</dt><dd>${state.events.length} notes</dd></div><div><dt>Backend connection</dt><dd>${isLive() ? "Supabase" : "None"}</dd></div></dl><p class="local-note">${isLive() ? `Refreshes every ${escapeHtml(state.settings.refreshInterval)}.` : "Set url and anonKey in src/data/supabase-config.js to load live sjroad_v2 data."}</p></section>${detectionRunsPanel()}</div>`;
     if (state.settingsTab === "Notifications") return `<div class="settings-grid"><section class="panel settings-card"><div class="settings-card-heading"><span class="settings-card-icon amber-icon">${icon("bell", 17)}</span><div><h2>Notification preferences</h2><p>Choose which events should reach your team.</p></div></div>${toggleControl("Critical incident alerts", "realTimeAlerts", "Immediate in-app notifications for high severity incidents.")}${toggleControl("Email summaries", "emailAlerts", "Weekly summary of incidents and camera health.")}${toggleControl("Sound alerts", "soundAlerts", "Play a short tone when a high severity event is detected.")}${toggleControl("Quiet hours", "quietHours", "Pause non-critical notifications overnight.")}<div class="settings-card-footer"><span>Notification delivery is simulated in this demo.</span><button class="button button-secondary" data-action="preview-notification">Preview notification</button></div></section><section class="panel system-information-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("clock", 17)}</span><div><h2>Quiet hours</h2><p>Set when routine alerts are paused.</p></div></div><div class="quiet-hours-fields"><label>Start time<input type="time" data-quiet-hours="quietHoursStart" value="${escapeHtml(state.settings.quietHoursStart || "22:00")}" aria-label="Quiet hours start time"/></label><label>End time<input type="time" data-quiet-hours="quietHoursEnd" value="${escapeHtml(state.settings.quietHoursEnd || "07:00")}" aria-label="Quiet hours end time"/></label></div><div class="quiet-note">${icon("alert", 15)} Critical incident alerts remain active during quiet hours.</div><button class="button button-primary full-button" data-action="save-quiet-hours">Save quiet hours</button></section></div>`;
+    if (state.settingsTab === "Users" && window.ACCISENSE_DATA?.enabled) return staffPanel();
     if (state.settingsTab === "Users") return `<div class="panel users-panel"><div class="users-panel-header"><div><h2>Team members</h2><p>Manage who can access this monitoring workspace.</p></div><button class="button button-primary" data-action="invite-user">${icon("plus", 15)} Invite teammate</button></div><div class="users-table"><div class="user-table-head"><span>Name</span><span>Role</span><span>Access</span><span></span></div>${state.users.map((user, index) => `<div class="user-table-row"><span class="user-ident"><span class="avatar ${index % 2 ? "avatar-alt" : ""}">${escapeHtml(user.initials)}</span><span><strong>${escapeHtml(user.name)}</strong><small>${escapeHtml(user.email)}</small></span></span><span class="user-role">${escapeHtml(user.role)}</span><span class="user-access"><i class="status-dot online"></i> Active</span><button class="icon-button" data-action="user-menu" data-user="${escapeHtml(user.email)}" aria-label="Manage ${escapeHtml(user.name)}">${icon("more", 16)}</button></div>`).join("")}</div><div class="users-panel-footer"><span>${state.users.length} team members <i>·</i> Demo workspace</span><span>${icon("shield", 14)} User management is simulated locally</span></div></div>`;
     if (state.settingsTab === "Integrations") return `<div class="integration-intro"><span class="settings-card-icon info-icon">${icon("layers", 17)}</span><div><h2>Connected services</h2><p>Connect tools to enhance your traffic monitoring workflow. Connections are visual demo states only.</p></div></div><div class="integration-grid">${[
       ["City emergency services", "Share incident summaries with response teams.", "shield", "Emergency"], ["Map data provider", "Traffic and road context for the incident map.", "pin", "Mapping"], ["Email notifications", "Send incident alerts and scheduled summaries.", "bell", "Notifications"], ["Video storage", "Organize and retain relevant footage clips.", "camera", "Storage"]
@@ -606,6 +621,92 @@
         <dl class="run-stats"><div><dt>Alerts</dt><dd>${run.alerts ?? 0}</dd></div><div><dt>Candidates</dt><dd>${run.candidates ?? 0}</dd></div><div><dt>Rejected</dt><dd>${run.rejected ?? 0}</dd></div><div><dt>Vehicles / frame</dt><dd>${run.avgVehiclesPerFrame ?? "–"}</dd></div></dl></div>`;
     }).join("");
     return `<section class="panel settings-card runs-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("layers", 17)}</span><div><h2>Detection runs</h2><p>Each video or camera stream sjroad_v2 processed, newest first.</p></div></div>${rows}</section>`;
+  }
+
+  // ===== Staff accounts (admins only; the database and the alerts function check the role again) =====
+  async function loadStaffList() {
+    try { state.staffList = await window.ACCISENSE_DATA.loadStaff(); }
+    catch (error) { state.staffList = []; showToast("Could not load staff", error.message); }
+    if (state.page === "settings") renderPage();
+  }
+
+  function staffPanel() {
+    if (!can("admin")) return `<div class="panel users-panel"><h2>Staff</h2><p class="muted">Only admins add staff or change roles. Ask an admin if you need a different role.</p></div>`;
+    if (!state.staffList) { loadStaffList(); return `<div class="panel users-panel"><p class="muted">Loading staff…</p></div>`; }
+    const roleSelect = (row) => `<select data-staff-role="${escapeHtml(row.user_id)}" aria-label="Role of ${escapeHtml(row.full_name)}">${["viewer", "operator", "admin"].map((r) => `<option value="${r}" ${row.role === r ? "selected" : ""}>${r.replace(/^./, (c) => c.toUpperCase())}</option>`).join("")}</select>`;
+    const rows = state.staffList.map((row) => `<div class="staff-row ${row.active ? "" : "inactive"}">
+        <span class="staff-ident"><strong>${escapeHtml(row.full_name)}${row.user_id === state.staff?.user_id ? " (you)" : ""}</strong><small>${escapeHtml(row.email)}</small></span>
+        ${roleSelect(row)}
+        <button class="switch ${row.active ? "on" : ""}" role="switch" aria-checked="${row.active}" data-action="staff-active" data-user="${escapeHtml(row.user_id)}" aria-label="${escapeHtml(row.full_name)} has access"><span></span></button>
+        <button class="button button-table" data-action="staff-reset" data-user="${escapeHtml(row.user_id)}">${icon("refresh", 13)} Password link</button></div>`).join("");
+    const invite = state.staffInvite ? `<div class="invite-link"><span><strong>Link for ${escapeHtml(state.staffInvite.email)}</strong><small>Send it privately, for example in a direct message. It works once and expires (Supabase default: 1 hour). They open it and choose their own password.</small></span><input readonly value="${escapeHtml(state.staffInvite.link)}" aria-label="One-time link" onfocus="this.select()"/><button class="button button-primary" data-action="copy-invite">${icon("download", 14)} Copy</button></div>` : "";
+    return `<div class="settings-grid"><section class="panel settings-card runs-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("users", 17)}</span><div><h2>Staff accounts</h2><p>Viewer: sees incidents. Operator: also calls responders, marks incidents checked and edits responders. Admin: also manages staff, Twilio and camera locations.</p></div></div>
+      <form id="staff-invite-form" class="staff-row add-row"><input name="full_name" placeholder="Full name" required aria-label="Full name" maxlength="80"/><input name="email" type="email" placeholder="Email" required aria-label="Email" maxlength="120"/><select name="role" aria-label="Role"><option value="viewer">Viewer</option><option value="operator" selected>Operator</option><option value="admin">Admin</option></select><button class="button button-primary" type="submit">${icon("plus", 14)} Create account</button></form>
+      ${invite}
+      <div class="staff-list">${rows}</div>
+      <p class="local-note">Deactivating someone removes their access at once. Accounts are never deleted here, so incident history keeps who did what.</p></section></div>`;
+  }
+
+  async function staffAction(payload, okTitle) {
+    try {
+      const result = await window.ACCISENSE_DATA.alerts(payload);
+      if (result.link) state.staffInvite = { email: payload.email || state.staffList.find((r) => r.user_id === payload.user_id)?.email || "", link: result.link };
+      showToast(okTitle);
+    } catch (error) {
+      showToast("Not changed", error.message);
+    }
+    await loadStaffList();
+  }
+
+  // ===== Sign-in gate: with Supabase connected, nothing loads until an active staff account signs in =====
+  function gateMarkup() {
+    const card = (title, text, body) => `<main class="gate"><section class="gate-card"><img class="gate-logo" src="src/assets/accisense-logo-cropped.png" alt=""/><h1>${title}</h1><p>${text}</p>${state.gateError ? `<p class="gate-error" role="alert">${escapeHtml(state.gateError)}</p>` : ""}${body}</section></main>`;
+    if (state.gate === "set-password") return card("Choose your password", `Signed in as ${escapeHtml(window.ACCISENSE_DATA.currentUser()?.email || "")}. Use at least 10 characters.`,
+      `<form id="gate-password-form" class="ops-form"><label class="form-field">New password<input name="password" type="password" autocomplete="new-password" minlength="10" required/></label><label class="form-field">Repeat it<input name="confirm" type="password" autocomplete="new-password" minlength="10" required/></label><button class="button button-primary" type="submit">Save and continue</button></form>`);
+    if (state.gate === "no-access") return card("No staff access", `${escapeHtml(window.ACCISENSE_DATA.currentUser()?.email || "This account")} is not an active AcciSense staff account. Ask an admin to add you or turn your access back on.`,
+      `<button class="button button-secondary" data-action="sign-out">Sign out</button>`);
+    return card("AcciSense", "Traffic incident operations. Staff sign in with the account an admin created for them.",
+      `<form id="gate-login-form" class="ops-form"><label class="form-field">Email<input name="email" type="email" autocomplete="username" required/></label><label class="form-field">Password<input name="password" type="password" autocomplete="current-password" required/></label><button class="button button-primary" type="submit">Sign in</button></form><p class="gate-note">Forgot your password? Ask an admin for a new password link.</p>`);
+  }
+
+  function renderGate() {
+    clearInterval(refreshTimer);
+    $("#app").innerHTML = gateMarkup();
+    $("#overlay-root").innerHTML = `<div id="toast-region" class="toast-region"></div>`;
+    $("#app input")?.focus();
+  }
+
+  async function enterApp() {
+    state.auth = window.ACCISENSE_DATA.currentUser();
+    state.staff = state.auth ? await window.ACCISENSE_DATA.loadMe() : null;
+    if (!state.auth || !state.staff) { state.gate = state.auth ? "no-access" : "login"; renderGate(); return; }
+    state.gate = null;
+    state.gateError = "";
+    state.staffList = null;
+    renderApp();
+    lastDataSignature = "";
+    await loadLiveData();
+    scheduleLiveRefresh();
+  }
+
+  async function signOutToGate() {
+    await window.ACCISENSE_DATA.signOut();
+    Object.assign(state, { auth: null, staff: null, staffList: null, staffInvite: null, alertSettings: null, notifications: [], incidents: [], gate: "login", gateError: "" });
+    lastDataSignature = "";
+    renderGate();
+  }
+
+  async function boot() {
+    if (!window.ACCISENSE_DATA?.enabled) { renderApp(); return; }   // fixtures only: a local demo with no accounts
+    const link = /[#&]auth=([^&]+)&type=(invite|recovery)/.exec(location.hash);
+    if (link) {
+      history.replaceState(null, "", location.pathname + location.search);   // the token must not stay in the address bar
+      try { await window.ACCISENSE_DATA.verifyAuthLink(decodeURIComponent(link[1]), link[2]); state.gate = "set-password"; }
+      catch (error) { state.gate = "login"; state.gateError = error.message; }
+      renderGate();
+      return;
+    }
+    await enterApp();
   }
 
   function settingsPage() {
@@ -759,12 +860,12 @@
     const list = !nearest ? `<p class="muted">Finding the nearest responders…</p>`
       : !nearest.length ? `<p class="muted">No responders with a phone number near ${escapeHtml(incident.cameraId)}. Add them in Settings → Emergency alerts.</p>`
       : `<div class="responder-choices">${nearest.map((r) => `<label class="responder-choice"><input type="radio" name="alert-responder" value="${r.id}" ${r.id === selectedId ? "checked" : ""} ${r.hotline ? "" : "disabled"} data-action="pick-responder"/><span><strong>${escapeHtml(r.name)}</strong><small>${escapeHtml(r.type)} · ${escapeHtml(distanceLabel(r))} · ${escapeHtml(r.hotline || "no hotline")}${r.sms_number ? ` · SMS ${escapeHtml(r.sms_number)}` : ""}</small></span>${r.hotline ? `<a class="tel-link" href="tel:${escapeHtml(r.hotline)}" title="Call from this device" aria-label="Call ${escapeHtml(r.name)} from this device">${icon("external", 14)}</a>` : ""}</label>`).join("")}</div>`;
-    const signedIn = Boolean(state.auth);
+    const signedIn = can("operator");
     const busy = state.alertBusy ? "disabled" : "";
     const noCallee = callable.length ? "" : "disabled";
     const autoSent = state.notifications.some((n) => n.incident_id === incident.id && n.purpose === "auto" && n.status !== "skipped");
     const actions = !signedIn
-      ? `<p class="drawer-note">${icon("shield", 15)} Sign in under Settings → Emergency alerts to call responders or mark this incident checked.</p>`
+      ? `<p class="drawer-note">${icon("shield", 15)} Your account can view incidents. Calling responders and marking incidents checked need the operator role.</p>`
       : severe
         ? `<p class="drawer-note">${icon("alert", 15)} ${autoSent ? "Severe: the nearest responder was called and texted automatically." : "Severe incidents are called automatically when they arrive. No automatic alert went out for this one."}</p>${autoSent ? "" : `<div class="alert-actions"><button class="button button-primary" data-action="alert-auto" data-id="${incident.id}" ${busy}>${icon("alert", 15)} Send automatic alert now</button></div>`}`
         : `<div class="alert-actions"><button class="button button-primary" data-action="alert-bridge" data-id="${incident.id}" ${busy || noCallee}>${icon("users", 15)} Call hotline (connect me)</button><button class="button button-secondary" data-action="alert-voice" data-id="${incident.id}" ${busy || noCallee}>${icon("volume", 15)} Send automated voice call</button><button class="button button-quiet" data-action="alert-checked" data-id="${incident.id}" ${busy}>${icon("check", 15)} Mark checked</button></div>`;
@@ -828,7 +929,7 @@
     const responders = `<section class="panel settings-card runs-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("plus", 17)}</span><div><h2>Emergency responders</h2><p>${state.responders.filter((r) => r.active).length} in use of ${state.responders.length}. Only responders marked "use" with a phone number are called or texted. OpenStreetMap often lacks hotlines: check them and fill them in.</p></div><button class="button button-secondary" type="button" data-action="osm-import">${icon("download", 15)} Import from OpenStreetMap</button></div>
       <form id="responder-add-form" class="responder-row add-row"><input name="name" placeholder="Name" required aria-label="New responder name"/><select name="type" aria-label="New responder type">${typeOptions("hospital")}</select><input name="hotline" placeholder="hotline" aria-label="New responder hotline"/><input name="sms_number" placeholder="SMS mobile" aria-label="New responder SMS mobile"/><input name="lat" type="number" step="any" placeholder="lat" required aria-label="New responder latitude"/><input name="lng" type="number" step="any" placeholder="lng" required aria-label="New responder longitude"/><button class="button button-primary" type="submit">Add</button></form>
       <div class="responder-list">${rows}</div></section>`;
-    return `<div class="settings-grid">${twilio}${cams}${responders}</div>`;
+    return `<div class="settings-grid">${can("admin") ? twilio + cams : ""}${can("operator") ? responders : `<div class="panel settings-card"><h2>Emergency alerts</h2><p class="muted">Alert settings and responders are managed by operators and admins.</p></div>`}</div>`;
   }
 
   async function opsWrite(work, okTitle) {
@@ -1027,6 +1128,10 @@
       state.auth = window.ACCISENSE_DATA.currentUser();
       if (!getCamera(state.selectedCamera)) state.selectedCamera = state.cameras[0]?.id || "";
     } catch (error) {
+      if (/HTTP 40[13]|JWT|permission denied/i.test(error.message) && window.ACCISENSE_DATA.enabled) {
+        state.staff = await window.ACCISENSE_DATA.loadMe().catch(() => null);
+        if (!state.staff) { state.gate = window.ACCISENSE_DATA.currentUser() ? "no-access" : "login"; renderGate(); return true; }
+      }
       console.error("[accisense] Supabase load failed:", error);
       state.dataMode = "error";
       state.dataError = error.message;
@@ -1163,8 +1268,11 @@
     const action = target.dataset.action;
     if (action === "close-modal" && target.classList?.contains("modal-backdrop") && event.target !== target) return;
     switch (action) {
-      case "sign-out": window.ACCISENSE_DATA.signOut().then(() => { state.auth = null; state.alertSettings = null; state.notifications = []; lastDataSignature = ""; loadLiveData(); showToast("Signed out"); }); break;
+      case "sign-out": signOutToGate(); break;
       case "osm-import": importOsmResponders(); break;
+      case "staff-active": { const row = state.staffList?.find((r) => r.user_id === target.dataset.user); if (row && (row.active ? window.confirm(`Remove ${row.full_name}'s access now?`) : true)) staffAction({ action: "update-staff", user_id: row.user_id, active: !row.active }, row.active ? "Access removed" : "Access restored"); break; }
+      case "staff-reset": { const row = state.staffList?.find((r) => r.user_id === target.dataset.user); if (row) staffAction({ action: "reset-link", user_id: row.user_id, origin: location.origin }, "Password link created"); break; }
+      case "copy-invite": navigator.clipboard?.writeText(state.staffInvite?.link || "").then(() => showToast("Link copied"), () => showToast("Copy it from the box")); break;
       case "recompute-routes": showToast("Computing road distances…", "About 1 second per camera."); recomputeRoutes().then(() => { lastDataSignature = ""; loadLiveData(); }); break;
       case "responder-delete": { const r = state.responders.find((x) => x.id === Number(target.dataset.responderId)); if (r && window.confirm(`Delete ${r.name} from the responder list?`)) opsWrite(() => window.ACCISENSE_DATA.write("DELETE", "responders", `?id=eq.${r.id}`), "Responder deleted"); break; }
       case "alert-bridge": runAlertAction("bridge", target.dataset.id); break;
@@ -1274,6 +1382,10 @@
     else if (target.matches("[data-setting-select]")) { switchSetting(target.dataset.settingSelect, target.value); }
     else if (target.id === "chart-range") { state.chartRange = target.value; renderPage(); showToast("Chart range updated", `Showing ${target.value.toLowerCase()} of demo activity.`); }
     else if (target.matches("[data-quiet-hours]")) { state.settings[target.dataset.quietHours] = target.value; }
+    else if (target.matches("[data-staff-role]")) {
+      const row = state.staffList?.find((r) => r.user_id === target.dataset.staffRole);
+      if (row) staffAction({ action: "update-staff", user_id: row.user_id, role: target.value }, "Role changed");
+    }
     else if (target.matches('input[data-action="map-severity"]')) {
       if (target.checked) state.mapSeverities.add(target.dataset.severity); else state.mapSeverities.delete(target.dataset.severity);
       renderPage();
@@ -1281,6 +1393,33 @@
   }
 
   function handleSubmit(event) {
+    if (event.target.id === "gate-login-form" || event.target.id === "gate-password-form") {
+      event.preventDefault();
+      const f = event.target.elements;
+      const button = event.target.querySelector("button[type=submit]");
+      button.disabled = true;
+      (async () => {
+        try {
+          if (event.target.id === "gate-login-form") await window.ACCISENSE_DATA.signIn(f.email.value.trim(), f.password.value);
+          else {
+            if (f.password.value !== f.confirm.value) throw new Error("The two passwords are different");
+            await window.ACCISENSE_DATA.setPassword(f.password.value);
+          }
+          state.gateError = "";
+          await enterApp();
+        } catch (error) {
+          state.gateError = /invalid login/i.test(error.message) ? "Wrong email or password" : error.message;
+          renderGate();
+        }
+      })();
+      return;
+    }
+    if (event.target.id === "staff-invite-form") {
+      event.preventDefault();
+      const f = event.target.elements;
+      staffAction({ action: "invite-staff", full_name: f.full_name.value.trim(), email: f.email.value.trim(), role: f.role.value, origin: location.origin }, "Account created");
+      return;
+    }
     if (event.target.matches("#signin-form, #alert-settings-form, #camera-locations-form, #responder-add-form, form[data-responder-id]")) {
       event.preventDefault();
       handleOpsSubmit(event.target);
@@ -1384,7 +1523,5 @@
     }
   });
 
-  renderApp();
-  loadLiveData();
-  scheduleLiveRefresh();
+  boot();
 })();

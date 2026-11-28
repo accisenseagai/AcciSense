@@ -40,13 +40,8 @@
     return { date: `${m[1]}-${m[2]}-${m[3]}`, time: `${String(hour % 12 || 12).padStart(2, "0")}:${m[5]} ${hour < 12 ? "AM" : "PM"}` };
   }
 
-  // "snapshots/x.jpg", "x.jpg" or a full https URL -> public Storage URL in that bucket
-  function storageUrl(ref, bucket) {
-    if (!ref) return "";
-    if (/^https?:\/\//.test(ref)) return ref;
-    const path = String(ref).replace(new RegExp(`^${bucket}/`), "");
-    return `${CONFIG.url.replace(/\/$/, "")}/storage/v1/object/public/${bucket}/${path.split("/").map(encodeURIComponent).join("/")}`;
-  }
+  // "snapshots/x.jpg" or "x.jpg" -> path inside the bucket; a full https URL is used as it is
+  const bucketPath = (ref, bucket) => String(ref || "").replace(new RegExp(`^${bucket}/`), "");
 
   function normalizeIncident(row) {
     const snapshot = pick(row, "footageRef") || pick(row, "snapshot") || "";
@@ -57,8 +52,10 @@
     return {
       id: String(pick(row, "id")),
       footageRef: snapshot,
-      snapshotUrl: storageUrl(snapshot, CONFIG.snapshotBucket),
-      clipUrl: storageUrl(pick(row, "clipRef"), CONFIG.clipBucket || "clips"),
+      snapshotRef: snapshot,
+      clipRef: pick(row, "clipRef") || "",
+      snapshotUrl: /^https?:\/\//.test(snapshot) ? snapshot : "",   // set by signMedia() for bucket paths
+      clipUrl: "",
       time: pick(row, "time") || stamp.time || "",
       date: String(pick(row, "date") || stamp.date || "").slice(0, 10),
       location,
@@ -216,6 +213,60 @@
   }
   const nearestResponders = (cameraId, limit = 3) => rpc("nearest_responders", { p_camera_id: cameraId, p_limit: limit });
 
+  // The snapshots and clips buckets are private: staff get signed links, valid for an hour, re-signed before they expire.
+  const SIGN_SECONDS = 3600;
+  const signed = new Map();   // "bucket/path" -> { url, until }
+  async function signMedia(incidents) {
+    const jobs = [[CONFIG.snapshotBucket, "snapshotRef", "snapshotUrl"], [CONFIG.clipBucket || "clips", "clipRef", "clipUrl"]];
+    for (const [bucket, refKey, urlKey] of jobs) {
+      const need = [...new Set(incidents.map((i) => i[refKey]).filter((r) => r && !/^https?:\/\//.test(r))
+        .map((r) => bucketPath(r, bucket)).filter((path) => !(signed.get(`${bucket}/${path}`)?.until > Date.now() + 300000)))];
+      for (let n = 0; n < need.length; n += 100) {
+        try {
+          const response = await fetch(`${BASE}/storage/v1/object/sign/${bucket}`, {
+            method: "POST", headers: await headers({ "Content-Type": "application/json" }),
+            body: JSON.stringify({ expiresIn: SIGN_SECONDS, paths: need.slice(n, n + 100) })
+          });
+          if (!response.ok) throw new Error(`${bucket}: HTTP ${response.status}`);
+          for (const item of await response.json()) {
+            if (item.signedURL) signed.set(`${bucket}/${item.path}`, { url: `${BASE}/storage/v1${item.signedURL}`, until: Date.now() + SIGN_SECONDS * 1000 });
+          }
+        } catch (error) { console.warn("[accisense] signing media failed:", error.message); }
+      }
+      for (const i of incidents) if (i[refKey] && !i[urlKey]) i[urlKey] = signed.get(`${bucket}/${bucketPath(i[refKey], bucket)}`)?.url || "";
+    }
+    return incidents;
+  }
+
+  // ---- staff accounts ----
+  // Invite and set-password links open the dashboard at #auth=<token hash>&type=invite|recovery: verify it here.
+  async function verifyAuthLink(tokenHash, type) {
+    const response = await fetch(`${BASE}/auth/v1/verify`, {
+      method: "POST", headers: { apikey: CONFIG.anonKey, "Content-Type": "application/json" }, body: JSON.stringify({ type, token_hash: tokenHash })
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.access_token) throw new Error(data.error_description || data.msg || "This link has expired or was already used. Ask an admin for a new one.");
+    saveSession({ access_token: data.access_token, refresh_token: data.refresh_token, expires_at: Date.now() + data.expires_in * 1000, email: data.user?.email, id: data.user?.id });
+    return session;
+  }
+  async function setPassword(password) {
+    const token = await accessToken();
+    if (!token) throw new Error("The session expired. Open the link again.");
+    const response = await fetch(`${BASE}/auth/v1/user`, {
+      method: "PUT", headers: { apikey: CONFIG.anonKey, Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ password })
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.msg || data.error_description || data.message || `HTTP ${response.status}`);
+  }
+  // The signed-in person's staff record, or null (no account, or not staff, or deactivated).
+  async function loadMe() {
+    const me = currentUser();
+    if (!me || !(await accessToken())) return null;
+    const rows = await select("staff", `&user_id=eq.${encodeURIComponent(me.id)}`).catch(() => []);
+    return rows[0]?.active ? rows[0] : null;
+  }
+  const loadStaff = () => select("staff", "&order=created_at.asc");
+
   async function load() {
     if (!enabled) return null;
     const t = CONFIG.tables;
@@ -226,7 +277,7 @@
       optional(select(t.events, "&limit=1000"))
     ]);
     return {
-      incidents: incidents.map(normalizeIncident),
+      incidents: await signMedia(incidents.map(normalizeIncident)),
       cameras: cameras.map(normalizeCamera),
       runs: runs.map(normalizeRun),
       events: events.map(normalizeEvent)
@@ -234,5 +285,5 @@
   }
 
   window.ACCISENSE_DATA = { enabled, load, loadOps, normalizeIncident, normalizeCamera, normalizeRun, normalizeEvent,
-    signIn, signOut, currentUser, write, rpc, alerts, nearestResponders };
+    signIn, signOut, currentUser, write, rpc, alerts, nearestResponders, verifyAuthLink, setPassword, loadMe, loadStaff };
 })();
