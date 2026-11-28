@@ -127,6 +127,8 @@
     chevronRight: '<path d="m9 18 6-6-6-6"/>',
     calendar: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/>',
     location: '<path d="M12 21s7-4.4 7-11a7 7 0 1 0-14 0c0 6.6 7 11 7 11Z"/><circle cx="12" cy="10" r="2"/>',
+    monitor: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
+    logout: '<path d="M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4"/><path d="m15 8 4 4-4 4M19 12H9"/>',
     keyboard: '<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M8 13h.01M12 13h.01M16 13h.01M8 16h8"/>'
   };
   function icon(name, size = 18, extra = "") {
@@ -159,6 +161,16 @@
     return `<div class="stream-surface ${compact ? "compact-stream" : ""}" data-camera-id="${escapeHtml(camera.id)}"${url ? ` data-stream="${escapeHtml(url)}"` : ""}><video ${compact ? "" : 'id="camera-video"'} class="stream-video" data-camera-id="${escapeHtml(camera.id)}" muted playsinline crossorigin="anonymous"></video><div class="stream-empty">${icon("camera", compact ? 18 : 24)}<strong>${reason}</strong>${hint ? `<small>${hint}</small>` : ""}</div><span class="stream-status ${camera.status}"><i></i>${escapeHtml(cameraState(camera))}</span></div>`;
   }
 
+  const THEMES = [["light", "sun", "Light"], ["system", "monitor", "System"], ["dark", "moon", "Dark"]];
+  const themeSwitch = () => `<div class="theme-switch" role="radiogroup" aria-label="Theme">${THEMES.map(([value, glyph, label]) => `<button role="radio" class="${state.themePref === value ? "selected" : ""}" aria-checked="${state.themePref === value}" data-action="set-theme" data-theme="${value}" title="${label}" aria-label="${label} theme">${icon(glyph, 16)}</button>`).join("")}</div>`;
+  function syncThemeSwitch() {
+    $$(".theme-switch button").forEach((button) => {
+      const on = button.dataset.theme === state.themePref;
+      button.classList.toggle("selected", on);
+      button.setAttribute("aria-checked", String(on));
+    });
+  }
+
   function sidebar() {
     const items = [
       ["dashboard", "grid", "Dashboard"], ["footage", "camera", "Footage"], ["maps", "pin", "Maps"], ["logs", "list", "Incident logs"], ["settings", "settings", "Settings"]
@@ -168,7 +180,8 @@
       <div class="workspace-label">Workspace <button class="icon-button tiny" data-action="workspace-menu" aria-label="Workspace options">${icon("chevron", 13)}</button></div>
       <nav class="primary-nav" aria-label="Main navigation"><span class="nav-indicator" aria-hidden="true"></span>${items.map(([page, glyph, label]) => `<button class="nav-link ${state.page === page ? "active" : ""}" data-page="${page}" ${state.page === page ? 'aria-current="page"' : ""}>${icon(glyph, 18)}<span>${label}</span>${page === "logs" ? `<span class="nav-count">${state.incidents.length}</span>` : ""}</button>`).join("")}</nav>
       <div class="sidebar-bottom">
-        <div class="sidebar-footer"><span>${isLive() ? "AcciSense · Live" : "AcciSense · Fixtures"}</span><button class="icon-button tiny" data-action="about" aria-label="About AcciSense">${icon("more", 16)}</button></div>
+        ${themeSwitch()}
+        ${window.ACCISENSE_DATA?.enabled ? `<button class="sidebar-logout" data-action="sign-out">${icon("logout", 17)}<span>Log out</span></button>` : ""}
       </div>
     </aside>`;
   }
@@ -179,10 +192,9 @@
     queueMicrotask(() => { bellCount = unread; });
     return `<header class="topbar">
       <button class="mobile-menu icon-button" data-action="mobile-menu" aria-label="Toggle navigation">${icon("menu", 19)}</button>
-      <div class="global-search-wrap">${icon("search", 17)}<input id="global-search" type="search" value="${escapeHtml(state.searchText)}" placeholder="Search incidents, cameras, settings…" autocomplete="off" aria-label="Search incidents, cameras, responders and settings"/><kbd>⌘ K</kbd><div id="search-results" class="search-results" hidden></div></div>
+      <div class="global-search-wrap">${icon("search", 17)}<input id="global-search" type="search" value="${escapeHtml(state.searchText)}" placeholder="Search incidents, cameras, settings…" autocomplete="off" aria-label="Search incidents, cameras, responders and settings"/><div id="search-results" class="search-results" hidden></div></div>
       <div class="topbar-actions">
         <span class="topbar-date">${icon("calendar", 15)} <span>${new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric", year: "numeric" }).format(new Date())}</span><span class="fixture-indicator">${isLive() ? "Live" : "Fixture"}</span></span>
-        ${themeButton()}
         <div class="topbar-popover-wrap"><button class="notification-button ${unread ? "has-unread" : ""} ${unread > bellCount ? "ring" : ""} ${state.modal === "notifications" ? "open" : ""}" data-action="toggle-notifications" aria-label="Notifications, ${unread} unread" aria-expanded="${state.modal === "notifications"}">${icon("bell", 18)}${unread ? `<span class="notification-badge">${unread > 99 ? "99+" : unread}</span>` : ""}</button>${state.modal === "notifications" ? notificationPopover() : ""}</div>
         <div class="topbar-popover-wrap profile-wrap"><button class="profile-button ${state.modal === "profile" ? "open" : ""}" data-action="toggle-profile" aria-expanded="${state.modal === "profile"}"><span class="avatar avatar-small">${escapeHtml(who().initials)}</span><span class="profile-name">${escapeHtml(who().name)}</span>${icon("chevron", 14)}</button>${state.modal === "profile" ? profilePopover() : ""}</div>
       </div>
@@ -191,7 +203,6 @@
 
   const DARK_QUERY = window.matchMedia("(prefers-color-scheme: dark)");
   const resolvedTheme = () => (state.themePref === "system" ? (DARK_QUERY.matches ? "dark" : "light") : state.themePref);
-  const themeButton = () => `<button class="theme-button" data-action="toggle-theme" aria-label="Switch to ${state.theme === "dark" ? "light" : "dark"} theme" title="Switch theme">${icon(state.theme === "dark" ? "sun" : "moon", 17)}</button>`;
 
   function renderTopbar() {
     const bar = $(".topbar");
@@ -203,14 +214,22 @@
   }
 
   function profilePopover() {
-    return `<div class="popover profile-popover"><div class="profile-card"><span class="avatar">${escapeHtml(who().initials)}</span><span><strong>${escapeHtml(who().name)}</strong><small>${escapeHtml(who().role)}</small></span></div><button data-action="open-account">${icon("users", 16)} Account preferences</button><button data-action="keyboard-shortcuts">${icon("keyboard", 16)} Keyboard shortcuts <kbd>⌘ K</kbd></button><div class="popover-divider"></div><button data-action="about">${icon("spark", 16)} About AcciSense</button>${state.staff ? `<div class="popover-divider"></div><button data-action="sign-out">${icon("arrow", 16)} Sign out</button>` : ""}</div>`;
+    return `<div class="popover profile-popover"><div class="profile-card"><span class="avatar">${escapeHtml(who().initials)}</span><span><strong>${escapeHtml(who().name)}</strong><small>${escapeHtml(who().role)}</small></span></div><button data-action="open-account">${icon("users", 16)} Account preferences</button><div class="popover-divider"></div><button data-action="about">${icon("spark", 16)} About AcciSense</button>${state.staff ? `<div class="popover-divider"></div><button data-action="sign-out">${icon("arrow", 16)} Sign out</button>` : ""}</div>`;
   }
 
   // ===== Scrolling: eased wheel scrolling (Lenis), cards that fade up as they come into view, a lifted top bar =====
   const MOTION_QUERY = window.matchMedia("(prefers-reduced-motion: reduce)");
   const reducedMotion = () => MOTION_QUERY.matches || Boolean(state.settings.reduceMotion);
   // areas with their own scrolling keep native wheel behaviour
-  const OWN_SCROLL = ".incident-drawer, .modal-card, .popover, .responder-list, .map-popup, .leaflet-container, .search-results, .logs-table-wrap, .map-filter-popover, .camera-list, select";
+  // (a box that is only scrollable sideways, like the incident table, must not swallow the wheel)
+  function ownScroll(node) {
+    for (let el = node; el && el.nodeType === 1 && el !== document.body; el = el.parentElement) {
+      if (el.matches(".leaflet-container, select")) return true;
+      const overflow = getComputedStyle(el).overflowY;
+      if ((overflow === "auto" || overflow === "scroll") && el.scrollHeight > el.clientHeight + 1) return true;
+    }
+    return false;
+  }
   let lenis = null;
   function startSmoothScroll() {
     addEventListener("scroll", () => document.body.classList.toggle("scrolled", scrollY > 8), { passive: true });
@@ -218,7 +237,7 @@
   }
   function setSmoothScroll(on) {
     if (on && !lenis && window.Lenis) {
-      lenis = new window.Lenis({ duration: 1.1, easing: (t) => 1 - Math.pow(1 - t, 4), smoothWheel: true, prevent: (node) => Boolean(node.closest?.(OWN_SCROLL)) });
+      lenis = new window.Lenis({ duration: 1.1, easing: (t) => 1 - Math.pow(1 - t, 4), smoothWheel: true, prevent: ownScroll });
       const frame = (time) => { if (!lenis) return; lenis.raf(time); requestAnimationFrame(frame); };
       requestAnimationFrame(frame);
     } else if (!on && lenis) { lenis.destroy(); lenis = null; }
@@ -776,8 +795,8 @@
 
   function settingsContent() {
     if (state.settingsTab === "Emergency alerts") return emergencySettings();
-    if (state.settingsTab === "General") return `<div class="settings-grid"><section class="panel settings-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("settings", 17)}</span><div><h2>General preferences</h2></div></div><div class="setting-line"><span><strong>Dashboard refresh interval</strong><small>${isLive() ? "How often new records load from Supabase." : "Refresh the local fixture view."}</small></span><label class="setting-select"><select data-setting-select="refreshInterval" aria-label="Dashboard refresh interval"><option>30 seconds</option><option ${state.settings.refreshInterval === "1 minute" ? "selected" : ""}>1 minute</option><option>5 minutes</option><option>Manual</option></select>${icon("chevron", 13)}</label></div><div class="setting-line"><span><strong>Default map layer</strong><small>Choose the layer shown when Maps opens.</small></span><label class="setting-select"><select data-setting-select="defaultMap" aria-label="Default map layer"><option ${state.settings.defaultMap === "Traffic" ? "selected" : ""}>Traffic</option><option ${state.settings.defaultMap === "Incident density" ? "selected" : ""}>Incident density</option></select>${icon("chevron", 13)}</label></div>${toggleControl("Incident alerts", "realTimeAlerts", isLive() ? "Pop-up when a new incident arrives while the dashboard is open." : "Show local notifications for fixture incidents.")}<div class="settings-card-footer"><span>Preferences are saved in this browser.</span><button class="button button-secondary" data-action="reset-settings">Reset defaults</button></div></section><section class="panel system-information-card"><div class="settings-card-heading"><span class="settings-card-icon info-icon">${icon("shield", 17)}</span><div><h2>Data source</h2></div></div>${dataSourceStatus()}<dl class="system-info-list"><div><dt>Incident records</dt><dd>${state.incidents.length} incidents</dd></div><div><dt>Camera records</dt><dd>${state.cameras.length} cameras</dd></div><div><dt>Detection runs</dt><dd>${state.runs.length} runs</dd></div><div><dt>Detector notes</dt><dd>${state.events.length} notes</dd></div><div><dt>Backend connection</dt><dd>${isLive() ? "Supabase" : "None"}</dd></div></dl><p class="local-note">${isLive() ? `Refreshes every ${escapeHtml(state.settings.refreshInterval)}.` : "Set url and anonKey in src/data/supabase-config.js to load live sjroad_v2 data."}</p></section>${detectionRunsPanel()}</div>`;
-    if (state.settingsTab === "Notifications") return `<div class="settings-grid"><section class="panel settings-card"><div class="settings-card-heading"><span class="settings-card-icon amber-icon">${icon("bell", 17)}</span><div><h2>Notification preferences</h2><p>Choose which events should reach your team.</p></div></div>${toggleControl("Critical incident alerts", "realTimeAlerts", "Pop-up in this browser when a new incident arrives.")}${toggleControl("Sound alerts", "soundAlerts", "Play a short tone when a high severity incident arrives.")}${toggleControl("Quiet hours", "quietHours", "Pause pop-ups for low and moderate incidents overnight.")}<div class="settings-card-footer"><span>${isLive() ? "These alerts show while the dashboard is open. SMS and calls are set in Emergency alerts." : "Notification delivery is simulated in this demo."}</span><button class="button button-secondary" data-action="preview-notification">Preview notification</button></div></section><section class="panel system-information-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("clock", 17)}</span><div><h2>Quiet hours</h2><p>Set when routine alerts are paused.</p></div></div><div class="quiet-hours-fields"><label>Start time<input type="time" data-quiet-hours="quietHoursStart" value="${escapeHtml(state.settings.quietHoursStart || "22:00")}" aria-label="Quiet hours start time"/></label><label>End time<input type="time" data-quiet-hours="quietHoursEnd" value="${escapeHtml(state.settings.quietHoursEnd || "07:00")}" aria-label="Quiet hours end time"/></label></div><div class="quiet-note">${icon("alert", 15)} Critical incident alerts remain active during quiet hours.</div><button class="button button-primary full-button" data-action="save-quiet-hours">Save quiet hours</button></section></div>`;
+    if (state.settingsTab === "General") return `<div class="settings-grid"><section class="panel settings-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("settings", 17)}</span><div><h2>General preferences</h2></div></div><div class="setting-line"><span><strong>Dashboard refresh interval</strong><small>${isLive() ? "How often new records load from Supabase." : "Refresh the local fixture view."}</small></span><label class="setting-select"><select data-setting-select="refreshInterval" aria-label="Dashboard refresh interval"><option>30 seconds</option><option ${state.settings.refreshInterval === "1 minute" ? "selected" : ""}>1 minute</option><option>5 minutes</option><option>Manual</option></select>${icon("chevron", 13)}</label></div><div class="setting-line"><span><strong>Default map layer</strong><small>Choose the layer shown when Maps opens.</small></span><label class="setting-select"><select data-setting-select="defaultMap" aria-label="Default map layer"><option ${state.settings.defaultMap === "Traffic" ? "selected" : ""}>Traffic</option><option ${state.settings.defaultMap === "Incident density" ? "selected" : ""}>Incident density</option></select>${icon("chevron", 13)}</label></div>${toggleControl("Incident alerts", "realTimeAlerts", isLive() ? "Pop-up when a new incident arrives while the dashboard is open." : "Show local notifications for fixture incidents.")}<div class="settings-card-footer"><span>Preferences are saved in this browser.</span><button class="button button-secondary" data-action="reset-settings">${icon("refresh", 15)} Reset defaults</button></div></section><section class="panel system-information-card"><div class="settings-card-heading"><span class="settings-card-icon info-icon">${icon("shield", 17)}</span><div><h2>Data source</h2></div></div>${dataSourceStatus()}<dl class="system-info-list"><div><dt>Incident records</dt><dd>${state.incidents.length} incidents</dd></div><div><dt>Camera records</dt><dd>${state.cameras.length} cameras</dd></div><div><dt>Detection runs</dt><dd>${state.runs.length} runs</dd></div><div><dt>Detector notes</dt><dd>${state.events.length} notes</dd></div><div><dt>Backend connection</dt><dd>${isLive() ? "Supabase" : "None"}</dd></div></dl><p class="local-note">${isLive() ? `Refreshes every ${escapeHtml(state.settings.refreshInterval)}.` : "Set url and anonKey in src/data/supabase-config.js to load live sjroad_v2 data."}</p></section>${detectionRunsPanel()}</div>`;
+    if (state.settingsTab === "Notifications") return `<div class="settings-grid"><section class="panel settings-card"><div class="settings-card-heading"><span class="settings-card-icon amber-icon">${icon("bell", 17)}</span><div><h2>Notification preferences</h2><p>Choose which events should reach your team.</p></div></div>${toggleControl("Critical incident alerts", "realTimeAlerts", "Pop-up in this browser when a new incident arrives.")}${toggleControl("Sound alerts", "soundAlerts", "Play a short tone when a high severity incident arrives.")}${toggleControl("Quiet hours", "quietHours", "Pause pop-ups for low and moderate incidents overnight.")}<div class="settings-card-footer"><span>${isLive() ? "These alerts show while the dashboard is open. SMS and calls are set in Emergency alerts." : "Notification delivery is simulated in this demo."}</span><button class="button button-secondary" data-action="preview-notification">${icon("bell", 15)} Preview notification</button></div></section><section class="panel system-information-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("clock", 17)}</span><div><h2>Quiet hours</h2><p>Set when routine alerts are paused.</p></div></div><div class="quiet-hours-fields"><label>Start time<input type="time" data-quiet-hours="quietHoursStart" value="${escapeHtml(state.settings.quietHoursStart || "22:00")}" aria-label="Quiet hours start time"/></label><label>End time<input type="time" data-quiet-hours="quietHoursEnd" value="${escapeHtml(state.settings.quietHoursEnd || "07:00")}" aria-label="Quiet hours end time"/></label></div><div class="quiet-note">${icon("alert", 15)} Critical incident alerts remain active during quiet hours.</div><button class="button button-primary full-button" data-action="save-quiet-hours">${icon("check", 15)} Save quiet hours</button></section></div>`;
     if (state.settingsTab === "Users" && window.ACCISENSE_DATA?.enabled) return staffPanel();
     if (state.settingsTab === "Users") return `<div class="panel users-panel"><div class="users-panel-header"><div><h2>Team members</h2><p>Manage who can access this monitoring workspace.</p></div><button class="button button-primary" data-action="invite-user">${icon("plus", 15)} Invite teammate</button></div><div class="users-table"><div class="user-table-head"><span>Name</span><span>Role</span><span>Access</span><span></span></div>${state.users.map((user, index) => `<div class="user-table-row"><span class="user-ident"><span class="avatar ${index % 2 ? "avatar-alt" : ""}">${escapeHtml(user.initials)}</span><span><strong>${escapeHtml(user.name)}</strong><small>${escapeHtml(user.email)}</small></span></span><span class="user-role">${escapeHtml(user.role)}</span><span class="user-access"><i class="status-dot online"></i> Active</span><button class="icon-button" data-action="user-menu" data-user="${escapeHtml(user.email)}" aria-label="Manage ${escapeHtml(user.name)}">${icon("more", 16)}</button></div>`).join("")}</div><div class="users-panel-footer"><span>${state.users.length} team members <i>·</i> Demo workspace</span><span>${icon("shield", 14)} User management is simulated locally</span></div></div>`;
     if (state.settingsTab === "Integrations" && isLive()) return liveIntegrations();
@@ -937,9 +956,13 @@
     await enterApp();
   }
 
+  let shownSettingsTab = null;
   function settingsPage() {
     const tabs = ["General", "Emergency alerts", "Notifications", "Users", "Integrations", "Appearance"];
-    return `${pageHeading("Settings")}<div class="settings-tabs" role="tablist" aria-label="Settings sections">${tabs.map((tab) => `<button role="tab" aria-selected="${state.settingsTab === tab}" class="${state.settingsTab === tab ? "selected" : ""}" data-action="settings-tab" data-tab="${tab}">${tab}</button>`).join("")}</div><div class="settings-content">${settingsContent()}</div>`;
+    const glyphs = { General: "settings", "Emergency alerts": "alert", Notifications: "bell", Users: "users", Integrations: "layers", Appearance: "sun" };
+    const changed = shownSettingsTab !== state.settingsTab;
+    shownSettingsTab = state.settingsTab;
+    return `${pageHeading("Settings")}<div class="settings-tabs segmented pill-tabs" data-seg="settings-tab" role="tablist" aria-label="Settings sections"><span class="seg-indicator" aria-hidden="true"></span><span class="seg-hover" aria-hidden="true"></span>${tabs.map((tab) => `<button role="tab" aria-selected="${state.settingsTab === tab}" class="${state.settingsTab === tab ? "selected" : ""}" data-action="settings-tab" data-tab="${tab}">${icon(glyphs[tab], 15)}${tab}</button>`).join("")}</div><div class="settings-content ${changed ? "tab-in" : ""}">${settingsContent()}</div>`;
   }
 
   function renderPage() {
@@ -1018,8 +1041,7 @@
     });
     const count = $(".nav-count", bar);
     if (count) count.textContent = state.incidents.length;
-    const footer = $(".sidebar-footer > span", bar);
-    if (footer) footer.textContent = isLive() ? "AcciSense · Live" : "AcciSense · Fixtures";
+    syncThemeSwitch();
     bar.classList.remove("mobile-open");   // a full re-render used to close the mobile menu
     placeNavIndicator(!reducedMotion());
   }
@@ -1215,11 +1237,11 @@
         <label class="form-field">Twilio phone number (sender)<input name="twilio_from_number" value="${escapeHtml(s.twilio_from_number || "")}" placeholder="+1…"/></label>
         <label class="form-field">Responder search radius (km by road)<input name="responder_radius_km" type="number" min="1" max="100" step="1" value="${escapeHtml(s.responder_radius_km ?? 15)}"/></label>
         <label class="form-field">Road routing server (OSRM)<input name="routing_url" value="${escapeHtml(s.routing_url || DEFAULT_ROUTER)}" placeholder="${DEFAULT_ROUTER}"/></label>
-        <div class="ops-actions"><button class="button button-primary" type="submit">Save alert settings</button><span class="muted">Signed in as ${escapeHtml(state.auth.email || "")}</span><button class="button button-quiet" type="button" data-action="sign-out">Sign out</button></div>
+        <div class="ops-actions"><button class="button button-primary" type="submit">${icon("check", 15)} Save alert settings</button><span class="muted">Signed in as ${escapeHtml(state.auth.email || "")}</span><button class="button button-quiet" type="button" data-action="sign-out">Sign out</button></div>
       </form><p class="local-note">The Auth Token is stored server-side and never sent back to the browser. Philippine numbers cannot receive MMS, so the video goes as a link.</p></section>`;
     const cams = `<section class="panel settings-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("camera", 17)}</span><div><h2>Camera locations</h2><p>Used to find the nearest responder. In Google Maps, right-click a spot to copy its latitude and longitude.</p></div></div>
       <form id="camera-locations-form" class="ops-form">${state.cameras.map((c) => `<div class="camera-coords"><span><strong>${escapeHtml(c.id)}</strong><small>${escapeHtml(c.name)}</small></span><input name="lat-${escapeHtml(c.id)}" type="number" step="any" min="-90" max="90" value="${c.lat ?? ""}" placeholder="lat" aria-label="${escapeHtml(c.id)} latitude"/><input name="lng-${escapeHtml(c.id)}" type="number" step="any" min="-180" max="180" value="${c.lng ?? ""}" placeholder="lng" aria-label="${escapeHtml(c.id)} longitude"/></div>`).join("")}
-      <div class="ops-actions"><button class="button button-primary" type="submit">Save camera locations</button><button class="button button-secondary" type="button" data-action="recompute-routes">${icon("refresh", 15)} Recompute road distances</button></div></form><p class="local-note">Nearest responders are ranked by road distance from the routing server (OSRM). It is recomputed after you save camera locations or responders.</p></section>`;
+      <div class="ops-actions"><button class="button button-primary" type="submit">${icon("check", 15)} Save camera locations</button><button class="button button-secondary" type="button" data-action="recompute-routes">${icon("refresh", 15)} Recompute road distances</button></div></form><p class="local-note">Nearest responders are ranked by road distance from the routing server (OSRM). It is recomputed after you save camera locations or responders.</p></section>`;
     const typeOptions = (value) => RESPONDER_TYPES.map((t) => `<option ${t === value ? "selected" : ""}>${t}</option>`).join("");
     const rows = [...state.responders].sort((a, b) => Number(b.active) - Number(a.active) || a.type.localeCompare(b.type) || a.name.localeCompare(b.name)).map((r) => `<form class="responder-row ${r.active ? "" : "inactive"}" data-responder-id="${r.id}">
         <span class="responder-name"><strong>${escapeHtml(r.name)}</strong><small>${escapeHtml(r.type)} · ${escapeHtml(r.source)}${r.address ? ` · ${escapeHtml(r.address)}` : ""}</small></span>
@@ -1386,7 +1408,6 @@
       </section>
     </div>`;
     if (state.modal === "invite-user") return `<div class="modal-backdrop" data-action="close-modal"><section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div class="modal-header"><div><span class="modal-kicker">TEAM ACCESS</span><h2 id="modal-title">Invite a teammate</h2></div><button class="icon-button" data-action="close-modal" aria-label="Close dialog">${icon("close", 18)}</button></div><form id="invite-form" novalidate><label class="form-field">Full name<input name="name" type="text" placeholder="e.g. Sam Rivera" required minlength="2" autocomplete="name"/><small class="field-error" data-error="name"></small></label><label class="form-field">Work email<input name="email" type="email" placeholder="name@organization.com" required autocomplete="email"/><small class="field-error" data-error="email"></small></label><label class="form-field">Workspace role<select name="role"><option>Operator</option><option>Analyst</option><option>Administrator</option></select>${icon("chevron", 13)}</label><div class="modal-actions"><button type="button" class="button button-secondary" data-action="close-modal">Cancel</button><button type="submit" class="button button-primary">Add teammate ${icon("arrow", 14)}</button></div><p class="modal-demo-note">This creates a local demo entry. No invitation is sent.</p></form></section></div>`;
-    if (state.modal === "keyboard-shortcuts") return `<div class="modal-backdrop" data-action="close-modal"><section class="modal-card shortcut-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div class="modal-header"><div><span class="modal-kicker">QUICK ACTIONS</span><h2 id="modal-title">Keyboard shortcuts</h2></div><button class="icon-button" data-action="close-modal">${icon("close", 18)}</button></div><div class="shortcut-list"><div><span>Search the workspace</span><kbd>⌘ K</kbd></div><div><span>Go to dashboard</span><kbd>G</kbd> <kbd>D</kbd></div><div><span>Open incident logs</span><kbd>G</kbd> <kbd>I</kbd></div><div><span>Toggle dark mode</span><kbd>⌘ ⇧ L</kbd></div></div></section></div>`;
     if (state.modal === "about") return `<div class="modal-backdrop" data-action="close-modal"><section class="modal-card about-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div class="modal-header"><div><span class="modal-kicker">Traffic intelligence</span><h2 id="modal-title">AcciSense</h2></div><button class="icon-button" data-action="close-modal">${icon("close", 18)}</button></div><div class="about-mark"><img class="brand-logo about-logo" src="src/assets/accisense-logo-cropped.png" alt=""/><span>AcciSense</span></div><p>AI-powered traffic monitoring, automatic responder routing, and incident records.</p><div class="about-version"><span>Current data</span><strong>${escapeHtml(datasetLabel())}</strong></div><button class="button button-primary full-button" data-action="close-modal">Continue</button></section></div>`;
     if (state.modal === "report-ready") return reportMarkup();
     return "";
@@ -1510,18 +1531,17 @@
   }
   // The new theme spreads out in a circle from the button that was pressed (View Transitions where supported).
   // Only the theme button and the Appearance cards depend on the theme, so the page (and a loaded map) stays as it is.
-  function toggleTheme(theme, origin = $(".theme-button")) {
+  function toggleTheme(theme, origin = $(".theme-switch .selected")) {
     const pref = theme || (state.theme === "dark" ? "light" : "dark");
     const next = pref === "system" ? (DARK_QUERY.matches ? "dark" : "light") : pref;
     const changed = pref !== state.themePref;
     state.themePref = pref;
     safeStore.set("themeMode", pref);
-    if (next === state.theme) { if (changed && state.page === "settings" && !state.gate) renderPage(); return; }
+    if (next === state.theme) { syncThemeSwitch(); if (changed && state.page === "settings" && !state.gate) renderPage(); return; }
     const apply = () => {
       state.theme = next;
       document.body.dataset.theme = next;
-      const button = $(".theme-button");
-      if (button) button.outerHTML = themeButton();
+      syncThemeSwitch();
       if (state.page === "settings" && !state.gate) renderPage();
     };
     const done = () => { if (!state.gate && origin) showToast(pref === "system" ? `Following the system: ${next}` : `${next === "dark" ? "Dark" : "Light"} theme enabled`); };
@@ -1843,7 +1863,6 @@
       case "open-notification": { const notice = state.notifications.find((item) => item.id === target.dataset.id); if (notice) { notice.unread = false; markSeen([notice.id]); } state.modal = null; const match = notice && (notice.incidentId || notice.text.match(/INC-\d{8}-\d{3}/)?.[0]); if (match && getIncident(match)) { state.logView = "all"; setPage("logs"); openIncident(match); } else { renderApp(); showToast(notice?.title || "Notification", notice?.text || ""); } break; }
       case "open-logs": setPage("logs"); break;
       case "open-account": state.settingsTab = "Users"; setPage("settings"); break;
-      case "keyboard-shortcuts": openModal("keyboard-shortcuts"); break;
       case "about": openModal("about"); break;
       case "workspace-menu": showToast("AcciSense workspace", "You are viewing the city monitoring workspace."); break;
       case "refresh-dashboard": refreshDashboard(); break;
@@ -1889,7 +1908,13 @@
       case "download-report": downloadCsv(); break;
       case "print-report": window.print(); break;
       case "settings-tab": state.settingsTab = target.dataset.tab; renderPage(); break;
-      case "toggle-setting": switchSetting(target.dataset.setting, !state.settings[target.dataset.setting]); break;
+      case "toggle-setting": {
+        const key = target.dataset.setting;
+        target.classList.toggle("on");   // the knob slides first; the redraw follows
+        target.setAttribute("aria-checked", String(!state.settings[key]));
+        setTimeout(() => switchSetting(key, !state.settings[key]), reducedMotion() ? 0 : 220);
+        break;
+      }
       case "reset-settings": setTimeout(scheduleLiveRefresh); state.settings = { ...DEFAULT_SETTINGS, glassUI: state.settings.glassUI }; safeStore.set("settings", state.settings); renderPage(); showToast("Preferences reset", "Default preferences restored."); break;
       case "invite-user": state.modal = "invite-user"; renderApp(); break;
       case "close-modal": state.modal = null; renderApp(); break;
@@ -2080,9 +2105,7 @@
   document.addEventListener("change", handleChange);
   document.addEventListener("submit", handleSubmit);
   document.addEventListener("click", handleOutsideClick, true);
-  let gShortcutAt = 0;
   document.addEventListener("keydown", (event) => {
-    const typing = event.target.matches?.("input, textarea, select, [contenteditable='true']");
     // search results: Enter opens the first one, arrow keys move between them
     const results = $$("#search-results:not([hidden]) button");
     if (results.length && (event.target.id === "global-search" || event.target.closest?.("#search-results")) && ["ArrowDown", "ArrowUp", "Enter"].includes(event.key)) {
@@ -2090,11 +2113,6 @@
       if (event.key === "Enter" && at < 0) { event.preventDefault(); results[0].click(); return; }
       if (event.key !== "Enter") { event.preventDefault(); (event.key === "ArrowDown" ? results[Math.min(at + 1, results.length - 1)] : at <= 0 ? $("#global-search") : results[at - 1]).focus(); return; }
     }
-    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") { event.preventDefault(); $("#global-search")?.focus(); }
-    else if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "l") { event.preventDefault(); toggleTheme(); }
-    else if (!typing && !event.metaKey && !event.ctrlKey && event.key.toLowerCase() === "g") { gShortcutAt = Date.now(); }
-    else if (!typing && Date.now() - gShortcutAt < 900 && event.key.toLowerCase() === "d") { gShortcutAt = 0; setPage("dashboard"); }
-    else if (!typing && Date.now() - gShortcutAt < 900 && event.key.toLowerCase() === "i") { gShortcutAt = 0; setPage("logs"); }
     if (event.key === "Escape" && !state.gate) {
       if (state.drawerIncidentId) { state.drawerIncidentId = null; renderOverlay(); }
       if (state.modal === "profile" || state.modal === "notifications") { state.modal = null; renderTopbar(); }

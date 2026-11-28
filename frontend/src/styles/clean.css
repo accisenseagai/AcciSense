@@ -2200,3 +2200,217 @@ body.glass-ui .app-shell .topbar, body.glass-ui :is(.popover, .search-results) {
   -webkit-backdrop-filter: blur(12px);
   backdrop-filter: blur(12px);
 }
+
+/* ---- the strip above the floating top bar: page colour over the gap and around the bar's rounded top
+   corners, so nothing scrolling underneath shows there (the glass canvas when glass is on) ---- */
+body.glass-ui {
+  --glass-canvas:
+    radial-gradient(1100px 700px at -10% -20%, color-mix(in srgb, var(--accent) 30%, transparent), transparent 60%),
+    radial-gradient(900px 700px at 110% 120%, color-mix(in srgb, #7cc6d6 26%, transparent), transparent 60%),
+    var(--bg);
+  background: var(--glass-canvas);
+  background-attachment: fixed;
+}
+.topbar::before {
+  inset: -16px -24px auto;
+  height: calc(16px + var(--radius));
+  background: var(--page-bg);
+  background-attachment: fixed;
+  pointer-events: none;
+  /* top strip + side margins + the two corners outside the bar's radius; the bar itself stays uncovered */
+  -webkit-mask-image: linear-gradient(#000 0 16px, transparent 16px), linear-gradient(90deg, #000 0 24px, transparent 24px calc(100% - 24px), #000 calc(100% - 24px)), radial-gradient(circle at calc(24px + var(--radius)) calc(16px + var(--radius)), transparent calc(var(--radius) - .5px), #000 var(--radius)), radial-gradient(circle at 0 calc(16px + var(--radius)), transparent calc(var(--radius) - .5px), #000 var(--radius));
+  mask-image: linear-gradient(#000 0 16px, transparent 16px), linear-gradient(90deg, #000 0 24px, transparent 24px calc(100% - 24px), #000 calc(100% - 24px)), radial-gradient(circle at calc(24px + var(--radius)) calc(16px + var(--radius)), transparent calc(var(--radius) - .5px), #000 var(--radius)), radial-gradient(circle at 0 calc(16px + var(--radius)), transparent calc(var(--radius) - .5px), #000 var(--radius));
+  -webkit-mask-size: 100% 100%, 100% 100%, calc(24px + var(--radius)) 100%, calc(24px + var(--radius)) 100%;
+  mask-size: 100% 100%, 100% 100%, calc(24px + var(--radius)) 100%, calc(24px + var(--radius)) 100%;
+  -webkit-mask-position: 0 0, 0 0, left top, right top;
+  mask-position: 0 0, 0 0, left top, right top;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+}
+body.glass-ui .topbar::before { background: var(--glass-canvas); background-attachment: fixed; }
+
+/* the incident table only scrolls sideways: the wheel goes on to the page */
+.logs-table-wrap { overscroll-behavior: auto; }
+
+/* ---- sidebar foot: light / system / dark, then Log out ---- */
+.sidebar-bottom { display: grid; gap: 10px; }
+.theme-switch {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  padding: 4px;
+  border-radius: 14px;
+  background: var(--surface-2);
+  box-shadow: 0 1px 2px rgba(16, 24, 40, .06) inset;
+}
+.theme-switch button {
+  display: grid;
+  place-items: center;
+  height: 34px;
+  color: var(--muted);
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  cursor: pointer;
+  transition: color .2s var(--ease), background-color .2s var(--ease), box-shadow .2s var(--ease), transform .2s var(--ease);
+}
+.theme-switch button:hover { color: var(--text); }
+.theme-switch button:active { transform: scale(.94); }
+.theme-switch button.selected {
+  color: var(--text);
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgba(16, 24, 40, .1), 0 4px 10px -4px rgba(16, 24, 40, .2);
+}
+body[data-theme="dark"] .theme-switch { background: color-mix(in srgb, var(--text) 6%, transparent); box-shadow: none; }
+body[data-theme="dark"] .theme-switch button.selected { background: color-mix(in srgb, var(--text) 14%, transparent); box-shadow: 0 1px 0 rgba(255, 255, 255, .06) inset; }
+.theme-switch button.selected .icon { animation: navNudge .45s var(--ease); }
+.sidebar-logout {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  height: 42px;
+  padding: 0 12px;
+  color: var(--text-2);
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  transition: color .18s var(--ease), background-color .18s var(--ease);
+}
+.sidebar-logout .icon { transition: transform .25s var(--ease); }
+.sidebar-logout:hover { color: #d93d42; background: color-mix(in srgb, #e5484d 10%, transparent); }
+.sidebar-logout:hover .icon { transform: translateX(3px); }
+@media (min-width: 761px) and (max-width: 1000px) {
+  .theme-switch { grid-template-columns: 1fr; width: 46px; margin: 0 auto; }
+  .sidebar-logout { justify-content: center; width: 47px; margin: 0 auto; padding: 0; }
+  .sidebar-logout span { display: none; }
+}
+
+/* ---- Settings in the sidebar: the gear turns when the page opens and nudges on hover ---- */
+@keyframes gearTurn {
+  from { transform: rotate(-150deg) scale(.85); }
+  to { transform: none; }
+}
+body[data-theme] .app-shell .sidebar .nav-link[data-page="settings"].active .icon { animation: gearTurn .7s var(--ease); }
+body[data-theme] .app-shell .sidebar .nav-link[data-page="settings"]:not(.active):hover .icon { transform: rotate(45deg); }
+
+/* ===== Settings, refined: the same pill tabs as Logs and Footage, aligned rows, real switches and buttons ===== */
+.settings-tabs.pill-tabs {
+  max-width: 100%;
+  margin-bottom: 20px;
+  padding-bottom: 5px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--line);
+  scrollbar-width: none;
+}
+.settings-tabs.pill-tabs button { padding: 0 15px; white-space: nowrap; }
+.settings-tabs.pill-tabs button::after { display: none; }
+.settings-tabs.pill-tabs button .icon { flex: none; opacity: .75; transition: opacity .2s var(--ease), transform .3s var(--ease); }
+.settings-tabs.pill-tabs button:hover .icon, .settings-tabs.pill-tabs button.selected .icon { opacity: 1; }
+.settings-tabs.pill-tabs button[data-tab="General"].selected .icon { animation: gearTurn .7s var(--ease); }
+.settings-tabs.pill-tabs button[data-tab="General"]:not(.selected):hover .icon { transform: rotate(45deg); }
+.settings-tabs.pill-tabs button.selected { color: var(--accent-ink); }
+
+/* a new tab's cards rise in one after another */
+.settings-content.tab-in > *, .settings-content.tab-in > :is(.settings-grid, .integration-grid) > * { animation: medUp .36s var(--ease) both; }
+.settings-content.tab-in > :is(.settings-grid, .integration-grid) > :nth-child(2) { animation-delay: 60ms; }
+.settings-content.tab-in > :is(.settings-grid, .integration-grid) > :nth-child(3) { animation-delay: 120ms; }
+.settings-content.tab-in > :is(.settings-grid, .integration-grid) > :nth-child(n + 4) { animation-delay: 170ms; }
+
+/* card headings: one soft tile style in both themes */
+.settings-content .settings-card-icon {
+  width: 36px;
+  height: 36px;
+  color: var(--accent-text);
+  border: 0;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+}
+body[data-theme="dark"] .settings-content .settings-card-icon { background: color-mix(in srgb, var(--accent) 13%, transparent); }
+.settings-content .settings-card-icon.info-icon { color: var(--blue); background: color-mix(in srgb, var(--blue) 16%, transparent); }
+.settings-content :is(.settings-card-heading, .users-panel-header) h2 { font-size: 17px; }
+.settings-content .settings-card-heading p { color: var(--muted); font-size: 12.5px; }
+
+/* rows: label left, control right, the whole row lights up under the pointer */
+.settings-content .setting-line {
+  min-height: 0;
+  margin: 0 -12px;
+  padding: 13px 12px;
+  border-bottom: 0;
+  border-radius: 14px;
+  box-shadow: inset 0 -1px 0 var(--line-soft);
+  transition: background-color .18s var(--ease), box-shadow .18s var(--ease);
+}
+.settings-content .setting-line:hover { background: var(--surface-2); box-shadow: none; }
+body[data-theme="dark"] .settings-content .setting-line:hover { background: color-mix(in srgb, var(--text) 5%, transparent); }
+.settings-content .setting-line strong { font-size: 13.5px; }
+.settings-content .setting-line small { font-size: 12px; line-height: 1.4; }
+.settings-content .compact-setting { max-width: none; }
+.settings-content .performance-block .settings-card-heading { margin-bottom: 4px; }
+
+/* switches: a soft track and a white knob that springs across */
+.switch {
+  width: 46px;
+  height: 26px;
+  padding: 3px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--surface-3);
+  box-shadow: inset 0 1px 2px rgba(16, 24, 40, .16);
+  transition: background-color .25s var(--ease), box-shadow .25s var(--ease);
+}
+.switch > span {
+  width: 20px;
+  height: 20px;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(16, 24, 40, .28), 0 0 0 .5px rgba(16, 24, 40, .06);
+  transition: transform .34s cubic-bezier(.3, 1.35, .5, 1), box-shadow .2s var(--ease);
+}
+.switch.on { background: var(--accent); box-shadow: inset 0 1px 2px rgba(60, 80, 0, .22); }
+.switch.on > span { background: #ffffff; transform: translateX(20px); }
+.switch:hover > span { box-shadow: 0 1px 3px rgba(16, 24, 40, .28), 0 0 0 5px color-mix(in srgb, var(--accent-text) 12%, transparent); }
+body[data-theme="dark"] .switch:not(.on) { background: color-mix(in srgb, var(--text) 16%, transparent); box-shadow: inset 0 1px 2px rgba(0, 0, 0, .35); }
+body[data-theme="dark"] .switch > span { background: #eef3f1; }
+body.depth-ui .switch.on { background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 80%, #ffffff), var(--accent) 70%); }
+
+/* dropdowns and fields: one rounded style */
+.settings-content .setting-select select,
+.settings-content :is(.quiet-hours-fields input, .ops-form input, .ops-form textarea, .ops-form select, .staff-row input, .staff-row select, .responder-row input, .responder-row select) {
+  min-height: 40px;
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background-color: var(--surface-2);
+  font-size: 13px;
+  transition: border-color .18s var(--ease), box-shadow .18s var(--ease), background-color .18s var(--ease);
+}
+.settings-content .setting-select select { min-width: 150px; padding: 0 34px 0 14px; }
+.settings-content .setting-select { border-radius: 12px; }
+.settings-content :is(.setting-select select, input, textarea, select):hover { border-color: color-mix(in srgb, var(--text) 22%, var(--line)); }
+.settings-content :is(.setting-select select, input, textarea, select):focus {
+  outline: 0;
+  border-color: var(--accent-text);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-text) 18%, transparent);
+}
+body[data-theme="dark"] .settings-content .setting-select select,
+body[data-theme="dark"] .settings-content :is(.quiet-hours-fields input, .ops-form input, .ops-form textarea, .ops-form select, .staff-row input, .staff-row select, .responder-row input, .responder-row select) {
+  background-color: color-mix(in srgb, var(--text) 5%, transparent);
+}
+
+/* buttons: icon + label, raised; footers sit on a hairline */
+.settings-content .button { gap: 8px; font-weight: 600; }
+.settings-content .button .icon { flex: none; }
+.settings-content .button-secondary { border: 1px solid var(--line); background: var(--surface); }
+.settings-content .button-secondary:hover { border-color: color-mix(in srgb, var(--text) 22%, var(--line)); }
+body[data-theme="dark"] .settings-content .button-secondary { background: color-mix(in srgb, var(--text) 6%, transparent); }
+.settings-content .settings-card-footer { margin-top: 8px; padding-top: 14px; border-top: 1px solid var(--line-soft); }
+
+/* theme cards: rounder, a ring when chosen */
+.settings-content .theme-option { border-radius: 18px; transition: transform .22s var(--ease), box-shadow .22s var(--ease), border-color .22s var(--ease); }
+.settings-content .theme-option.selected { border-color: var(--accent-text); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-text) 18%, transparent); }
+.settings-content .theme-preview { border-radius: 12px; }
