@@ -10,6 +10,12 @@
     get(key, fallback) { try { const value = localStorage.getItem(`accisense:${key}`); return value ? JSON.parse(value) : fallback; } catch { return fallback; } },
     set(key, value) { try { localStorage.setItem(`accisense:${key}`, JSON.stringify(value)); } catch {} }
   };
+  const DEFAULT_SETTINGS = {
+    refreshInterval: "1 minute", defaultMap: "Traffic", realTimeAlerts: true,
+    autoReports: true, videoClips: true, quietHours: false, emailAlerts: true,
+    soundAlerts: false, twoFactor: true, compactMode: false, glassUI: false,
+    quietHoursStart: "22:00", quietHoursEnd: "07:00"
+  };
 
   const state = {
     page: "dashboard",
@@ -28,7 +34,7 @@
     auth: window.ACCISENSE_DATA?.currentUser?.() || null,
     alertSettings: null,
     responders: [],
-    notifications: [],
+    alertLog: [],         // Twilio SMS and call attempts (notifications table); the bell uses state.notifications
     nearestCache: {},
     alertResponderId: null,
     alertBusy: false,
@@ -62,7 +68,7 @@
     footagePlaying: false,
     footageLive: true,
     footageVolume: true,
-    footageHD: true,
+    cameraEditId: null,   // camera settings dialog: the camera being edited, null for a new one
     mapType: "Traffic",
     chartRange: "Last 7 days",
     footageProgress: 0,
@@ -70,12 +76,9 @@
     modal: null,
     toastTimer: null,
     refreshInProgress: false,
-    settings: safeStore.get("settings", {
-      refreshInterval: "1 minute", defaultMap: "Traffic", realTimeAlerts: true,
-      autoReports: true, videoClips: true, quietHours: false, emailAlerts: true,
-      soundAlerts: false, twoFactor: true, compactMode: false,
-      quietHoursStart: "22:00", quietHoursEnd: "07:00"
-    }),
+    // stored settings from older versions lack newer keys, so defaults fill the gaps
+    settings: { ...DEFAULT_SETTINGS, ...safeStore.get("settings", {}) },
+    recordingClipId: null,   // Footage > Recordings: the incident whose clip is playing
     connectedIntegrations: safeStore.get("integrations", []),
     users: safeStore.get("users", MOCKS.users.map((user) => ({ ...user })))
   };
@@ -143,9 +146,14 @@
   const getIncident = (id) => state.incidents.find((incident) => incident.id === id);
   const getCamera = (id) => state.cameras.find((camera) => camera.id === id);
 
+  const cameraState = (camera) => (isLive() ? titleCase(camera.status) : `Fixture · ${camera.status}`);
   function streamSurface(camera, compact = false) {
-    const unavailableText = camera.status === "offline" ? "Camera offline" : camera.status === "maintenance" ? "Maintenance in progress" : "Stream source not configured";
-    return `<div class="stream-surface ${compact ? "compact-stream" : ""}" data-camera-id="${escapeHtml(camera.id)}"><video ${compact ? "" : 'id="camera-video"'} class="stream-video" data-camera-id="${escapeHtml(camera.id)}" muted playsinline></video><div class="stream-empty">${icon("camera", compact ? 18 : 24)}<strong>${unavailableText}</strong>${compact ? "" : `<small>Video sources can be attached through the frontend stream adapter.</small>`}</div><span class="stream-status ${camera.status}"><i></i>Fixture · ${camera.status}</span></div>`;
+    const url = isLive() ? camera.streamUrl : "";
+    const reason = url ? "Connecting…" : camera.status === "offline" ? "Camera offline" : camera.status === "maintenance" ? "Maintenance in progress"
+      : isLive() ? "No stream address yet" : "Stream source not configured";
+    const hint = compact || url ? "" : isLive() ? (can("admin") ? "Add the camera's HLS or MJPEG address in its camera settings." : "An admin adds the stream address in camera settings.")
+      : "Video sources can be attached through the frontend stream adapter.";
+    return `<div class="stream-surface ${compact ? "compact-stream" : ""}" data-camera-id="${escapeHtml(camera.id)}"${url ? ` data-stream="${escapeHtml(url)}"` : ""}><video ${compact ? "" : 'id="camera-video"'} class="stream-video" data-camera-id="${escapeHtml(camera.id)}" muted playsinline crossorigin="anonymous"></video><div class="stream-empty">${icon("camera", compact ? 18 : 24)}<strong>${reason}</strong>${hint ? `<small>${hint}</small>` : ""}</div><span class="stream-status ${camera.status}"><i></i>${escapeHtml(cameraState(camera))}</span></div>`;
   }
 
   function sidebar() {
@@ -155,9 +163,8 @@
     return `<aside class="sidebar" id="sidebar">
       <button class="brand" data-page="dashboard" aria-label="AcciSense dashboard"><img class="brand-logo" src="src/assets/accisense-logo-cropped.png" alt=""/><span class="brand-name">Acci<span>Sense</span></span><span class="brand-caption">Traffic intelligence</span></button>
       <div class="workspace-label">Workspace <button class="icon-button tiny" data-action="workspace-menu" aria-label="Workspace options">${icon("chevron", 13)}</button></div>
-      <nav class="primary-nav" aria-label="Main navigation">${items.map(([page, glyph, label]) => `<button class="nav-link ${state.page === page ? "active" : ""}" data-page="${page}" ${state.page === page ? 'aria-current="page"' : ""}>${icon(glyph, 18)}<span>${label}</span>${page === "logs" ? `<span class="nav-count">${state.incidents.length}</span>` : ""}</button>`).join("")}</nav>
+      <nav class="primary-nav" aria-label="Main navigation"><span class="nav-indicator" aria-hidden="true"></span>${items.map(([page, glyph, label]) => `<button class="nav-link ${state.page === page ? "active" : ""}" data-page="${page}" ${state.page === page ? 'aria-current="page"' : ""}>${icon(glyph, 18)}<span>${label}</span>${page === "logs" ? `<span class="nav-count">${state.incidents.length}</span>` : ""}</button>`).join("")}</nav>
       <div class="sidebar-bottom">
-        <button class="help-link" data-action="help">${icon("spark", 16)} <span>Help &amp; support</span>${icon("arrow", 14, "help-arrow")}</button>
         <div class="sidebar-footer"><span>${isLive() ? "AcciSense · Live" : "AcciSense · Fixtures"}</span><button class="icon-button tiny" data-action="about" aria-label="About AcciSense">${icon("more", 16)}</button></div>
       </div>
     </aside>`;
@@ -167,15 +174,17 @@
     const unread = state.notifications.filter((notice) => notice.unread).length;
     return `<header class="topbar">
       <button class="mobile-menu icon-button" data-action="mobile-menu" aria-label="Toggle navigation">${icon("menu", 19)}</button>
-      <div class="global-search-wrap">${icon("search", 17)}<input id="global-search" type="search" value="${escapeHtml(state.searchText)}" placeholder="Search incidents, locations, or camera IDs…" autocomplete="off" aria-label="Search incidents, locations, or camera IDs"/><kbd>⌘ K</kbd><div id="search-results" class="search-results" hidden></div></div>
+      <div class="global-search-wrap">${icon("search", 17)}<input id="global-search" type="search" value="${escapeHtml(state.searchText)}" placeholder="Search incidents, cameras, settings…" autocomplete="off" aria-label="Search incidents, cameras, responders and settings"/><kbd>⌘ K</kbd><div id="search-results" class="search-results" hidden></div></div>
       <div class="topbar-actions">
         <span class="topbar-date">${icon("calendar", 15)} <span>${new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric", year: "numeric" }).format(new Date())}</span><span class="fixture-indicator">${isLive() ? "Live" : "Fixture"}</span></span>
-        <button class="theme-button" data-action="toggle-theme" aria-label="Switch to ${state.theme === "dark" ? "light" : "dark"} theme" title="Switch theme">${icon(state.theme === "dark" ? "sun" : "moon", 17)}</button>
+        ${themeButton()}
         <div class="topbar-popover-wrap"><button class="notification-button" data-action="toggle-notifications" aria-label="Notifications, ${unread} unread">${icon("bell", 18)}${unread ? `<span class="notification-badge">${unread}</span>` : ""}</button>${state.modal === "notifications" ? notificationPopover() : ""}</div>
         <div class="topbar-popover-wrap profile-wrap"><button class="profile-button" data-action="toggle-profile"><span class="avatar avatar-small">${escapeHtml(who().initials)}</span><span class="profile-name">${escapeHtml(who().name)}</span>${icon("chevron", 14)}</button>${state.modal === "profile" ? profilePopover() : ""}</div>
       </div>
     </header>`;
   }
+
+  const themeButton = () => `<button class="theme-button" data-action="toggle-theme" aria-label="Switch to ${state.theme === "dark" ? "light" : "dark"} theme" title="Switch theme">${icon(state.theme === "dark" ? "sun" : "moon", 17)}</button>`;
 
   function notificationPopover() {
     return `<div class="popover notification-popover"><div class="popover-head"><div><strong>Notifications</strong><span>${state.notifications.filter((item) => item.unread).length} unread</span></div><button class="text-button" data-action="mark-all-read">Mark all read</button></div><div class="notification-list">${state.notifications.map((item) => `<button class="notification-item ${item.unread ? "unread" : ""}" data-action="open-notification" data-id="${item.id}"><span class="notification-icon ${item.icon}">${icon(item.icon === "alert" ? "alert" : item.icon === "camera" ? "camera" : "check", 15)}</span><span class="notification-copy"><strong>${escapeHtml(item.title)}</strong><span>${escapeHtml(item.text)}</span><small>${escapeHtml(item.time)}</small></span>${item.unread ? '<span class="unread-dot"></span>' : ""}</button>`).join("")}</div><button class="popover-footer-button" data-action="open-logs">View incident logs ${icon("arrow", 14)}</button></div>`;
@@ -233,7 +242,7 @@
   function cameraCard(camera) {
     return `<button class="camera-preview-card" data-action="open-camera" data-camera="${camera.id}" aria-label="Open ${escapeHtml(camera.name)} camera">
       ${streamSurface(camera, true)}
-      <div class="camera-card-meta"><span><strong>${escapeHtml(camera.id)}</strong><small>${escapeHtml(camera.name)}</small></span><span class="camera-card-status"><i class="status-dot ${camera.status === "live" ? "online" : camera.status === "offline" ? "offline" : "maintenance"}"></i>Fixture · ${escapeHtml(camera.status)}</span></div>
+      <div class="camera-card-meta"><span><strong>${escapeHtml(camera.id)}</strong><small>${escapeHtml(camera.name)}</small></span><span class="camera-card-status"><i class="status-dot ${camera.status === "live" ? "online" : camera.status === "offline" ? "offline" : "maintenance"}"></i>${escapeHtml(cameraState(camera))}</span></div>
     </button>`;
   }
 
@@ -299,30 +308,102 @@
     return `${pageHeading("Dashboard", action)}
       <section class="metric-grid" aria-label="Incident summary">${cards.map(([label, value, glyph]) => `<article class="metric-card"><div class="metric-card-top"><span>${escapeHtml(label)}</span><span class="metric-icon">${icon(glyph, 17)}</span></div><div class="metric-value-row"><strong>${value}</strong></div></article>`).join("")}</section>
       <section class="dashboard-main-grid">
-        <div class="panel live-panel"><div class="panel-header"><div class="panel-title-wrap"><span class="panel-title-icon lime-icon">${icon("camera", 17)}</span><h2>Camera feeds</h2></div><button class="button button-quiet" data-page="footage">All cameras ${icon("arrow", 14)}</button></div><div class="live-camera-grid">${state.cameras.filter((camera) => camera.status === "live").slice(0, 4).map((camera) => cameraCard(camera)).join("")}</div><div class="panel-foot"><span><i class="status-dot online"></i> ${online} of ${state.cameras.length} fixtures marked live</span><button data-page="footage" class="text-button">Camera list ${icon("arrow", 13)}</button></div></div>
+        <div class="panel live-panel"><div class="panel-header"><div class="panel-title-wrap"><span class="panel-title-icon lime-icon">${icon("camera", 17)}</span><h2>Camera feeds</h2></div><button class="button button-quiet" data-page="footage">All cameras ${icon("arrow", 14)}</button></div><div class="live-camera-grid">${state.cameras.filter((camera) => camera.status === "live").slice(0, 4).map((camera) => cameraCard(camera)).join("")}</div><div class="panel-foot"><span><i class="status-dot online"></i> ${online} of ${state.cameras.length} ${isLive() ? "cameras" : "fixtures"} marked live</span><button data-page="footage" class="text-button">Camera list ${icon("arrow", 13)}</button></div></div>
         <div class="panel incidents-panel"><div class="panel-header"><div class="panel-title-wrap"><span class="panel-title-icon amber-icon">${icon("alert", 17)}</span><h2>Recent incidents</h2></div><button class="icon-button" data-page="logs" aria-label="View all incidents">${icon("arrow", 16)}</button></div><div class="incident-list">${recent.map((incident) => incidentRow(incident, true)).join("")}</div><button class="panel-full-link" data-page="logs">View all records ${icon("arrow", 14)}</button></div>
       </section>
       <section class="dashboard-lower-grid"><div class="panel chart-panel"><div class="panel-header"><div class="panel-title-wrap"><span class="panel-title-icon blue-icon">${icon("layers", 17)}</span><div><h2>Detection and relay activity</h2><p>${escapeHtml(chart.caption)}</p></div></div><select class="select-compact" id="chart-range" aria-label="Incident activity range"><option ${state.chartRange === "Last 7 days" ? "selected" : ""}>Last 7 days</option><option ${state.chartRange === "Last 30 days" ? "selected" : ""}>Last 30 days</option><option ${state.chartRange === "This year" ? "selected" : ""}>This year</option></select></div><div class="chart-legend"><span><i></i> Detected</span><span><i></i> Auto-relayed</span></div><div class="activity-chart" role="img" aria-label="Incident detection and relay counts for ${escapeHtml(state.chartRange.toLowerCase())}">${chart.counts.map((item) => `<div class="chart-column" title="${escapeHtml(item.label)}: ${item.detected} detected, ${item.relayed} auto-relayed"><div class="chart-bars"><span class="chart-bar detected" style="height:${Math.max(item.detected ? 4 : 0, item.detected / chart.max * 100)}%"></span><span class="chart-bar relayed" style="height:${Math.max(item.relayed ? 4 : 0, item.relayed / chart.max * 100)}%"></span></div><small>${escapeHtml(item.label)}</small></div>`).join("")}</div></div>
         <div class="panel activity-panel"><div class="panel-header"><div class="panel-title-wrap"><span class="panel-title-icon purple-icon">${icon("clock", 17)}</span><h2>Recent activity</h2></div><button class="icon-button" data-action="activity-details" aria-label="Activity details">${icon("more", 16)}</button></div><div class="timeline-list">${activityItems().map((event) => `<div class="timeline-item"><span class="timeline-icon ${event.kind}">${icon(event.kind === "incident" ? "alert" : event.kind === "camera" ? "camera" : event.kind === "relayed" ? "check" : "shield", 14)}</span><span><strong>${escapeHtml(event.text)}</strong><small>${escapeHtml(event.time)} <i>·</i> ${isLive() ? "Detector note" : "Fixture activity"}</small></span></div>`).join("")}</div><button class="panel-full-link" data-action="activity-details">Activity details ${icon("arrow", 14)}</button></div></section>`;
   }
 
+  // Recordings: the crash clips the detector uploaded for this camera, newest first.
+  const RANGE_MS = { "Last 24 hours": 864e5, "Last 7 days": 7 * 864e5, "Last 30 days": 30 * 864e5 };
+  function cameraClips(cameraId) {
+    const since = Date.now() - (RANGE_MS[state.footageRange] || RANGE_MS["Last 24 hours"]);
+    return state.incidents.filter((i) => i.cameraId === cameraId && i.clipUrl && incidentTime(i) >= since).sort((a, b) => incidentTime(b) - incidentTime(a));
+  }
+
   function footagePage() {
     const camera = getCamera(state.selectedCamera) || state.cameras[0];
-    const linked = state.incidents.find((incident) => incident.cameraId === camera.id && incident.dispatchStatus === "Auto-relayed");
+    if (!camera) return `${pageHeading("Footage", can("admin") && isLive() ? `<button class="button button-primary" data-action="add-camera">${icon("plus", 15)} Set up camera</button>` : "")}<div class="panel empty-state"><span class="empty-icon">${icon("camera", 19)}</span><strong>No cameras yet</strong><small>${can("admin") ? "Set up the first camera to see its feed here." : "An admin adds cameras."}</small></div>`;
+    const clips = state.footageLive ? [] : cameraClips(camera.id);
+    const clip = clips.find((i) => i.id === state.recordingClipId) || clips[0] || null;
+    const linked = state.footageLive ? [...state.incidents].filter((i) => i.cameraId === camera.id).sort((a, b) => incidentTime(b) - incidentTime(a))[0] : clip;
     const cameraList = state.cameras.filter((item) => {
       const statusMatch = state.cameraStatus === "all" || (state.cameraStatus === "online" ? item.status === "live" : item.status !== "live");
       const searchMatch = `${item.id} ${item.name} ${item.location} ${item.locationDescription || ""}`.toLowerCase().includes(state.footageSearch.toLowerCase());
       return statusMatch && searchMatch;
     });
-    const action = `<button class="button button-secondary" data-action="add-camera">${icon("plus", 15)} Set up camera</button><div class="segmented footage-mode"><button id="live-mode-button" class="${state.footageLive ? "selected" : ""}" data-action="footage-mode" data-mode="live">Live status</button><button id="recorded-mode-button" class="${state.footageLive ? "" : "selected"}" data-action="footage-mode" data-mode="recordings">Recordings</button></div>${camera.status !== "live" ? `<button class="button button-primary" data-action="retry-camera">${icon("refresh", 15)} Retry camera</button>` : ""}`;
+    const range = state.footageRange.toLowerCase();
+    const action = `${can("admin") ? `<button class="button button-secondary" data-action="add-camera">${icon("plus", 15)} Set up camera</button>` : ""}<div class="segmented footage-mode"><button id="live-mode-button" class="${state.footageLive ? "selected" : ""}" data-action="footage-mode" data-mode="live">Live</button><button id="recorded-mode-button" class="${state.footageLive ? "" : "selected"}" data-action="footage-mode" data-mode="recordings">Recordings</button></div>${state.footageLive && (camera.status !== "live" || camera.streamUrl) ? `<button class="button button-primary" data-action="retry-camera">${icon("refresh", 15)} Reconnect</button>` : ""}`;
+    const frame = state.footageLive ? streamSurface(camera)
+      : clip ? `<div class="stream-surface"><video id="camera-video" class="stream-video" playsinline preload="metadata" crossorigin="anonymous" src="${escapeHtml(clip.clipUrl)}"${clip.snapshotUrl ? ` poster="${escapeHtml(clip.snapshotUrl)}"` : ""}></video></div>`
+      : `<div class="stream-surface"><video id="camera-video" class="stream-video" playsinline></video><div class="stream-empty">${icon("clock", 24)}<strong>No recorded clips</strong><small>No crash clips from ${escapeHtml(camera.id)} in the ${escapeHtml(range)}.${isLive() ? "" : " Fixture records carry no clips."}</small></div></div>`;
+    const clipList = state.footageLive ? "" : `<div class="clip-list"><div class="clip-list-head"><strong>Crash clips</strong><small>${clips.length} in the ${escapeHtml(range)}</small></div>${clips.length ? `<div class="clip-items">${clips.map((item) => `<button class="clip-item ${clip?.id === item.id ? "selected" : ""}" data-action="play-clip" data-id="${escapeHtml(item.id)}"><span class="clip-time">${escapeHtml(relativeTime(item))}</span>${severityPill(item.severity)}<small>${escapeHtml(item.id)}</small></button>`).join("")}</div>` : ""}</div>`;
+    let footerText = `Camera ${camera.status}`;
+    if (!state.footageLive) footerText = "Each clip runs from 10 s before to 15 s after the crash";
+    else if (isLive() && camera.streamUrl) { try { footerText = `Stream from ${new URL(camera.streamUrl).host}`; } catch { footerText = "Stream address set"; } }
+    else if (camera.status === "live") footerText = isLive() ? "No stream address yet" : "No stream source attached";
+    const detailsLabel = isLive() && can("admin") ? "Camera settings" : "Camera details";
     return `${pageHeading("Footage", action)}
-      <div class="toolbar footage-toolbar"><div class="segmented" aria-label="Filter camera status"><button class="${state.cameraStatus === "all" ? "selected" : ""}" data-action="camera-filter-status" data-status="all">All cameras <span>${state.cameras.length}</span></button><button class="${state.cameraStatus === "online" ? "selected" : ""}" data-action="camera-filter-status" data-status="online">Online <span>${state.cameras.filter((item) => item.status === "live").length}</span></button><button class="${state.cameraStatus === "attention" ? "selected" : ""}" data-action="camera-filter-status" data-status="attention">Needs attention <span>${state.cameras.filter((item) => item.status !== "live").length}</span></button></div><label class="toolbar-select">${icon("clock", 15)}<select id="footage-range" aria-label="Recording time range"><option ${state.footageRange === "Last 24 hours" ? "selected" : ""}>Last 24 hours</option><option ${state.footageRange === "Last 7 days" ? "selected" : ""}>Last 7 days</option><option ${state.footageRange === "Last 30 days" ? "selected" : ""}>Last 30 days</option></select>${icon("chevron", 13)}</label><label class="toolbar-search">${icon("search", 15)}<input id="camera-filter" type="search" value="${escapeHtml(state.footageSearch)}" placeholder="Search cameras…"/></label><button class="button button-quiet" data-action="export-footage">${icon("download", 15)} Export frame</button></div>
-      <div class="footage-layout"><section class="panel camera-list-panel"><div class="panel-header"><div><h2>Camera list</h2><p>${cameraList.length} configured</p></div><button class="icon-button" data-action="refresh-cameras" aria-label="Refresh camera list">${icon("refresh", 15)}</button></div><div class="camera-list">${cameraList.length ? cameraList.map((item) => `<button class="camera-list-item ${state.selectedCamera === item.id ? "selected" : ""}" data-action="select-camera" data-camera="${item.id}"><span class="camera-row-icon">${icon("camera", 16)}</span><span class="camera-row-copy"><strong>${escapeHtml(item.id)} <i class="status-dot ${item.status === "live" ? "online" : item.status === "offline" ? "offline" : "maintenance"}"></i></strong><small>${escapeHtml(item.location)} · ${escapeHtml(item.name)}</small></span>${icon("chevronRight", 14)}</button>`).join("") : '<div class="empty-state small-empty"><span class="empty-icon">' + icon("search", 19) + '</span><strong>No cameras found</strong><small>Try a different search or filter.</small></div>'}</div><div class="camera-list-footer"><span class="status-dot online"></span> ${state.cameras.filter((item) => item.status === "live").length} live status</div></section>
-        <section class="panel video-panel"><div class="video-panel-header"><div><div class="video-title-row"><span class="live-indicator ${camera.status !== "live" ? "is-offline" : ""}"><i></i>Fixture · ${camera.status}</span><span class="camera-ref">${escapeHtml(camera.id)}</span><span class="stream-mode-badge">${state.footageLive ? "LIVE MODE" : `RECORDINGS · ${escapeHtml(state.footageRange.toUpperCase())}`}</span></div><h2>${escapeHtml(camera.name)} <span>· ${escapeHtml(camera.location)}</span></h2><p class="location-context">${escapeHtml(camera.locationDescription || "")}</p></div><button class="icon-button" data-action="camera-details" aria-label="Camera details">${icon("more", 17)}</button></div>
-        <div class="video-frame" data-camera-id="${camera.id}">${streamSurface(camera)}</div>
-        <div class="video-controls"><button class="video-control-button primary-control" data-action="toggle-play" aria-label="${state.footagePlaying ? "Pause" : "Play"}">${icon(state.footagePlaying ? "pause" : "play", 17)}</button><span class="video-time" data-video-position>--:--</span><input class="scrubber" id="footage-seek" type="range" min="0" max="100" value="${state.footageProgress}" aria-label="Seek video" disabled/><span class="video-time" data-video-duration>--:--</span><button class="video-control-button" data-action="toggle-volume" aria-label="Toggle audio">${icon(state.footageVolume ? "volume" : "volumeOff", 16)}</button><button class="video-control-button hd-button" data-action="toggle-hd" aria-label="Request video quality">${state.footageHD ? "HD" : "SD"}</button><button class="video-control-button" data-action="fullscreen">${icon("fullscreen", 16)}<span class="sr-only">Toggle full screen</span></button></div>
-        ${linked ? `<button class="linked-incident" data-action="open-incident" data-id="${linked.id}">${icon("alert", 15)}<span><strong>${escapeHtml(linked.id)}</strong><small>${escapeHtml(linked.type)} · ${escapeHtml(linked.location)}</small></span>${severityPill(linked.severity)}${icon("chevronRight", 15)}</button>` : ""}
-        <div class="video-panel-footer"><span><i class="status-dot ${camera.status === "live" ? "online" : camera.status === "offline" ? "offline" : "maintenance"}"></i>${camera.status === "live" ? "No stream source attached" : `Camera ${camera.status}`}</span><button class="text-button" data-action="open-camera-map">${icon("pin", 14)} View on map</button></div></section></div>`;
+      <div class="toolbar footage-toolbar"><div class="segmented" aria-label="Filter camera status"><button class="${state.cameraStatus === "all" ? "selected" : ""}" data-action="camera-filter-status" data-status="all">All cameras <span>${state.cameras.length}</span></button><button class="${state.cameraStatus === "online" ? "selected" : ""}" data-action="camera-filter-status" data-status="online">Online <span>${state.cameras.filter((item) => item.status === "live").length}</span></button><button class="${state.cameraStatus === "attention" ? "selected" : ""}" data-action="camera-filter-status" data-status="attention">Needs attention <span>${state.cameras.filter((item) => item.status !== "live").length}</span></button></div>${state.footageLive ? "" : `<label class="toolbar-select">${icon("clock", 15)}<select id="footage-range" aria-label="Recording time range"><option ${state.footageRange === "Last 24 hours" ? "selected" : ""}>Last 24 hours</option><option ${state.footageRange === "Last 7 days" ? "selected" : ""}>Last 7 days</option><option ${state.footageRange === "Last 30 days" ? "selected" : ""}>Last 30 days</option></select>${icon("chevron", 13)}</label>`}<label class="toolbar-search">${icon("search", 15)}<input id="camera-filter" type="search" value="${escapeHtml(state.footageSearch)}" placeholder="Search cameras…"/></label><button class="button button-quiet" data-action="export-footage">${icon("download", 15)} Export frame</button></div>
+      <div class="footage-layout"><section class="panel camera-list-panel"><div class="panel-header"><div><h2>Camera list</h2><p>${cameraList.length} configured</p></div><button class="icon-button" data-action="refresh-cameras" aria-label="Refresh camera list">${icon("refresh", 15)}</button></div><div class="camera-list">${cameraList.length ? cameraList.map((item) => `<button class="camera-list-item ${state.selectedCamera === item.id ? "selected" : ""}" data-action="select-camera" data-camera="${item.id}"><span class="camera-row-icon">${icon("camera", 16)}</span><span class="camera-row-copy"><strong>${escapeHtml(item.id)} <i class="status-dot ${item.status === "live" ? "online" : item.status === "offline" ? "offline" : "maintenance"}"></i></strong><small>${escapeHtml(item.location)} · ${escapeHtml(item.name)}</small></span>${icon("chevronRight", 14)}</button>`).join("") : '<div class="empty-state small-empty"><span class="empty-icon">' + icon("search", 19) + '</span><strong>No cameras found</strong><small>Try a different search or filter.</small></div>'}</div><div class="camera-list-footer"><span class="status-dot online"></span> ${state.cameras.filter((item) => item.status === "live").length} live</div></section>
+        <section class="panel video-panel"><div class="video-panel-header"><div><div class="video-title-row"><span class="live-indicator ${camera.status !== "live" ? "is-offline" : ""}"><i></i>${escapeHtml(cameraState(camera))}</span><span class="camera-ref">${escapeHtml(camera.id)}</span><span class="stream-mode-badge">${state.footageLive ? "Live view" : `Recordings · ${escapeHtml(state.footageRange)}`}</span></div><h2>${escapeHtml(camera.name)} <span>· ${escapeHtml(camera.location)}</span></h2><p class="location-context">${escapeHtml(camera.locationDescription || "")}</p></div><button class="icon-button" data-action="camera-details" aria-label="${detailsLabel}" title="${detailsLabel}">${icon(detailsLabel === "Camera settings" ? "settings" : "more", 17)}</button></div>
+        <div class="video-frame" data-camera-id="${camera.id}">${frame}</div>
+        <div class="video-controls"><button class="video-control-button primary-control" data-action="toggle-play" aria-label="${state.footagePlaying ? "Pause" : "Play"}">${icon(state.footagePlaying ? "pause" : "play", 17)}</button><span class="video-time" data-video-position>--:--</span><input class="scrubber" id="footage-seek" type="range" min="0" max="100" value="${state.footageProgress}" aria-label="Seek video" disabled/><span class="video-time" data-video-duration>--:--</span><button class="video-control-button" data-action="toggle-volume" aria-label="Toggle audio">${icon(state.footageVolume ? "volume" : "volumeOff", 16)}</button><button class="video-control-button" data-action="fullscreen">${icon("fullscreen", 16)}<span class="sr-only">Toggle full screen</span></button></div>
+        ${clipList}
+        ${linked ? `<button class="linked-incident" data-action="open-incident" data-id="${linked.id}">${icon("alert", 15)}<span><strong>${escapeHtml(linked.id)}</strong><small>${state.footageLive ? "Latest incident · " : ""}${escapeHtml(linked.type)} · ${escapeHtml(relativeTime(linked))}</small></span>${severityPill(linked.severity)}${icon("chevronRight", 15)}</button>` : ""}
+        <div class="video-panel-footer"><span><i class="status-dot ${camera.status === "live" ? "online" : camera.status === "offline" ? "offline" : "maintenance"}"></i>${escapeHtml(footerText)}</span><button class="text-button" data-action="open-camera-map">${icon("pin", 14)} View on map</button></div></section></div>`;
+  }
+
+  // ===== Video playback. Browsers cannot open RTSP: cameras publish through a gateway (MediaMTX, go2rtc) as
+  // HLS (.m3u8) over HTTPS. hls.js plays HLS outside Safari and loads only when a page shows an HLS stream. =====
+  const HLS_JS = { src: "https://unpkg.com/hls.js@1.7.4/dist/hls.min.js", integrity: "sha384-p9vgU/7IYJWd3I4STrtqxqR/2cAQlhIX7D/HrTnIMEjjcUox165b7se7sxmm3zDg" };
+  let hlsReady = null;
+  let hlsPlayers = [];
+  function loadHls() {
+    hlsReady ??= new Promise((resolve, reject) => {
+      const script = Object.assign(document.createElement("script"), { src: HLS_JS.src, integrity: HLS_JS.integrity, crossOrigin: "anonymous", onload: () => resolve(window.Hls), onerror: () => { hlsReady = null; reject(new Error("hls.js did not load")); } });
+      document.head.append(script);
+    });
+    return hlsReady;
+  }
+  const streamKind = (url) => (/\.m3u8(\?|#|$)/i.test(url) ? "hls" : /\.(mp4|webm|ogv|mov)(\?|#|$)/i.test(url) ? "file" : "image");
+  function stopStreams() { hlsPlayers.forEach((player) => player.destroy()); hlsPlayers = []; }
+  function attachStreams() {
+    stopStreams();
+    $$(".stream-surface[data-stream]").forEach((surface) => playStream(surface, surface.dataset.stream));
+  }
+  function playStream(surface, url) {
+    let media = $(".stream-video", surface);
+    const empty = $(".stream-empty", surface);
+    const say = (title, detail = "") => { if (!empty) return; empty.hidden = false; $("strong", empty).textContent = title; const small = $("small", empty) || empty.appendChild(document.createElement("small")); small.textContent = detail; };
+    const playing = () => { if (empty) empty.hidden = true; surface.classList.add("is-playing"); syncFootageControls(); };
+    const failed = (detail) => { surface.classList.remove("is-playing"); say("Stream unreachable", surface.classList.contains("compact-stream") ? "" : detail); };
+    say("Connecting…");
+    const kind = streamKind(url);
+    if (kind === "image") {   // MJPEG or a refreshing still image: an <img> keeps drawing new frames by itself
+      const image = Object.assign(document.createElement("img"), { className: "stream-video", alt: "", crossOrigin: "anonymous", src: url });
+      if (media.id) image.id = media.id;
+      image.dataset.cameraId = media.dataset.cameraId || "";
+      image.addEventListener("load", playing, { once: true });
+      image.addEventListener("error", () => failed("The camera address did not answer. Check the gateway and that it allows this site (CORS)."));
+      media.replaceWith(image);
+      return;
+    }
+    media.addEventListener("playing", playing);
+    media.addEventListener("error", () => failed("The browser could not play this address."));
+    const start = () => media.play().catch(() => {});
+    if (kind === "file" || media.canPlayType("application/vnd.apple.mpegurl")) { media.src = url; start(); return; }
+    loadHls().then((Hls) => {
+      if (!media.isConnected) return;
+      if (!Hls?.isSupported()) { failed("This browser cannot play HLS video."); return; }
+      const player = new Hls({ lowLatencyMode: true, backBufferLength: 30 });
+      hlsPlayers.push(player);
+      player.on(Hls.Events.ERROR, (_, data) => { if (data.fatal) failed(data.type === "networkError" ? "The stream did not answer. Check the gateway, HTTPS and CORS." : "The stream could not be decoded."); });
+      player.loadSource(url);
+      player.attachMedia(media);
+      start();
+    }).catch(() => failed("The video player could not load. Check the network."));
   }
 
   // ===== Incident map: Leaflet + OpenStreetMap tiles, incidents grouped at their camera's real coordinates =====
@@ -620,14 +701,34 @@
 
   function settingsContent() {
     if (state.settingsTab === "Emergency alerts") return emergencySettings();
-    if (state.settingsTab === "General") return `<div class="settings-grid"><section class="panel settings-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("settings", 17)}</span><div><h2>General preferences</h2></div></div><div class="setting-line"><span><strong>Dashboard refresh interval</strong><small>Refresh the local fixture view.</small></span><label class="setting-select"><select data-setting-select="refreshInterval" aria-label="Dashboard refresh interval"><option>30 seconds</option><option ${state.settings.refreshInterval === "1 minute" ? "selected" : ""}>1 minute</option><option>5 minutes</option><option>Manual</option></select>${icon("chevron", 13)}</label></div><div class="setting-line"><span><strong>Default map layer</strong><small>Choose the layer shown when Maps opens.</small></span><label class="setting-select"><select data-setting-select="defaultMap" aria-label="Default map layer"><option ${state.settings.defaultMap === "Traffic" ? "selected" : ""}>Traffic</option><option ${state.settings.defaultMap === "Incident density" ? "selected" : ""}>Incident density</option></select>${icon("chevron", 13)}</label></div>${toggleControl("Incident alerts", "realTimeAlerts", "Show local notifications for fixture incidents.")}${toggleControl("Report summaries", "autoReports", "Prepare a summary from the current incident list.")}${toggleControl("Save video clips", "videoClips", "Keep the clip control available when a stream is connected.")}<div class="settings-card-footer"><span>Preferences are saved in this browser.</span><button class="button button-secondary" data-action="reset-settings">Reset defaults</button></div></section><section class="panel system-information-card"><div class="settings-card-heading"><span class="settings-card-icon info-icon">${icon("shield", 17)}</span><div><h2>Data source</h2></div></div>${dataSourceStatus()}<dl class="system-info-list"><div><dt>Incident records</dt><dd>${state.incidents.length} incidents</dd></div><div><dt>Camera records</dt><dd>${state.cameras.length} cameras</dd></div><div><dt>Detection runs</dt><dd>${state.runs.length} runs</dd></div><div><dt>Detector notes</dt><dd>${state.events.length} notes</dd></div><div><dt>Backend connection</dt><dd>${isLive() ? "Supabase" : "None"}</dd></div></dl><p class="local-note">${isLive() ? `Refreshes every ${escapeHtml(state.settings.refreshInterval)}.` : "Set url and anonKey in src/data/supabase-config.js to load live sjroad_v2 data."}</p></section>${detectionRunsPanel()}</div>`;
-    if (state.settingsTab === "Notifications") return `<div class="settings-grid"><section class="panel settings-card"><div class="settings-card-heading"><span class="settings-card-icon amber-icon">${icon("bell", 17)}</span><div><h2>Notification preferences</h2><p>Choose which events should reach your team.</p></div></div>${toggleControl("Critical incident alerts", "realTimeAlerts", "Immediate in-app notifications for high severity incidents.")}${toggleControl("Email summaries", "emailAlerts", "Weekly summary of incidents and camera health.")}${toggleControl("Sound alerts", "soundAlerts", "Play a short tone when a high severity event is detected.")}${toggleControl("Quiet hours", "quietHours", "Pause non-critical notifications overnight.")}<div class="settings-card-footer"><span>Notification delivery is simulated in this demo.</span><button class="button button-secondary" data-action="preview-notification">Preview notification</button></div></section><section class="panel system-information-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("clock", 17)}</span><div><h2>Quiet hours</h2><p>Set when routine alerts are paused.</p></div></div><div class="quiet-hours-fields"><label>Start time<input type="time" data-quiet-hours="quietHoursStart" value="${escapeHtml(state.settings.quietHoursStart || "22:00")}" aria-label="Quiet hours start time"/></label><label>End time<input type="time" data-quiet-hours="quietHoursEnd" value="${escapeHtml(state.settings.quietHoursEnd || "07:00")}" aria-label="Quiet hours end time"/></label></div><div class="quiet-note">${icon("alert", 15)} Critical incident alerts remain active during quiet hours.</div><button class="button button-primary full-button" data-action="save-quiet-hours">Save quiet hours</button></section></div>`;
+    if (state.settingsTab === "General") return `<div class="settings-grid"><section class="panel settings-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("settings", 17)}</span><div><h2>General preferences</h2></div></div><div class="setting-line"><span><strong>Dashboard refresh interval</strong><small>${isLive() ? "How often new records load from Supabase." : "Refresh the local fixture view."}</small></span><label class="setting-select"><select data-setting-select="refreshInterval" aria-label="Dashboard refresh interval"><option>30 seconds</option><option ${state.settings.refreshInterval === "1 minute" ? "selected" : ""}>1 minute</option><option>5 minutes</option><option>Manual</option></select>${icon("chevron", 13)}</label></div><div class="setting-line"><span><strong>Default map layer</strong><small>Choose the layer shown when Maps opens.</small></span><label class="setting-select"><select data-setting-select="defaultMap" aria-label="Default map layer"><option ${state.settings.defaultMap === "Traffic" ? "selected" : ""}>Traffic</option><option ${state.settings.defaultMap === "Incident density" ? "selected" : ""}>Incident density</option></select>${icon("chevron", 13)}</label></div>${toggleControl("Incident alerts", "realTimeAlerts", isLive() ? "Pop-up when a new incident arrives while the dashboard is open." : "Show local notifications for fixture incidents.")}<div class="settings-card-footer"><span>Preferences are saved in this browser.</span><button class="button button-secondary" data-action="reset-settings">Reset defaults</button></div></section><section class="panel system-information-card"><div class="settings-card-heading"><span class="settings-card-icon info-icon">${icon("shield", 17)}</span><div><h2>Data source</h2></div></div>${dataSourceStatus()}<dl class="system-info-list"><div><dt>Incident records</dt><dd>${state.incidents.length} incidents</dd></div><div><dt>Camera records</dt><dd>${state.cameras.length} cameras</dd></div><div><dt>Detection runs</dt><dd>${state.runs.length} runs</dd></div><div><dt>Detector notes</dt><dd>${state.events.length} notes</dd></div><div><dt>Backend connection</dt><dd>${isLive() ? "Supabase" : "None"}</dd></div></dl><p class="local-note">${isLive() ? `Refreshes every ${escapeHtml(state.settings.refreshInterval)}.` : "Set url and anonKey in src/data/supabase-config.js to load live sjroad_v2 data."}</p></section>${detectionRunsPanel()}</div>`;
+    if (state.settingsTab === "Notifications") return `<div class="settings-grid"><section class="panel settings-card"><div class="settings-card-heading"><span class="settings-card-icon amber-icon">${icon("bell", 17)}</span><div><h2>Notification preferences</h2><p>Choose which events should reach your team.</p></div></div>${toggleControl("Critical incident alerts", "realTimeAlerts", "Pop-up in this browser when a new incident arrives.")}${toggleControl("Sound alerts", "soundAlerts", "Play a short tone when a high severity incident arrives.")}${toggleControl("Quiet hours", "quietHours", "Pause pop-ups for low and moderate incidents overnight.")}<div class="settings-card-footer"><span>${isLive() ? "These alerts show while the dashboard is open. SMS and calls are set in Emergency alerts." : "Notification delivery is simulated in this demo."}</span><button class="button button-secondary" data-action="preview-notification">Preview notification</button></div></section><section class="panel system-information-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("clock", 17)}</span><div><h2>Quiet hours</h2><p>Set when routine alerts are paused.</p></div></div><div class="quiet-hours-fields"><label>Start time<input type="time" data-quiet-hours="quietHoursStart" value="${escapeHtml(state.settings.quietHoursStart || "22:00")}" aria-label="Quiet hours start time"/></label><label>End time<input type="time" data-quiet-hours="quietHoursEnd" value="${escapeHtml(state.settings.quietHoursEnd || "07:00")}" aria-label="Quiet hours end time"/></label></div><div class="quiet-note">${icon("alert", 15)} Critical incident alerts remain active during quiet hours.</div><button class="button button-primary full-button" data-action="save-quiet-hours">Save quiet hours</button></section></div>`;
     if (state.settingsTab === "Users" && window.ACCISENSE_DATA?.enabled) return staffPanel();
     if (state.settingsTab === "Users") return `<div class="panel users-panel"><div class="users-panel-header"><div><h2>Team members</h2><p>Manage who can access this monitoring workspace.</p></div><button class="button button-primary" data-action="invite-user">${icon("plus", 15)} Invite teammate</button></div><div class="users-table"><div class="user-table-head"><span>Name</span><span>Role</span><span>Access</span><span></span></div>${state.users.map((user, index) => `<div class="user-table-row"><span class="user-ident"><span class="avatar ${index % 2 ? "avatar-alt" : ""}">${escapeHtml(user.initials)}</span><span><strong>${escapeHtml(user.name)}</strong><small>${escapeHtml(user.email)}</small></span></span><span class="user-role">${escapeHtml(user.role)}</span><span class="user-access"><i class="status-dot online"></i> Active</span><button class="icon-button" data-action="user-menu" data-user="${escapeHtml(user.email)}" aria-label="Manage ${escapeHtml(user.name)}">${icon("more", 16)}</button></div>`).join("")}</div><div class="users-panel-footer"><span>${state.users.length} team members <i>·</i> Demo workspace</span><span>${icon("shield", 14)} User management is simulated locally</span></div></div>`;
+    if (state.settingsTab === "Integrations" && isLive()) return liveIntegrations();
     if (state.settingsTab === "Integrations") return `<div class="integration-intro"><span class="settings-card-icon info-icon">${icon("layers", 17)}</span><div><h2>Connected services</h2><p>Connect tools to enhance your traffic monitoring workflow. Connections are visual demo states only.</p></div></div><div class="integration-grid">${[
       ["City emergency services", "Share incident summaries with response teams.", "shield", "Emergency"], ["Map data provider", "Traffic and road context for the incident map.", "pin", "Mapping"], ["Email notifications", "Send incident alerts and scheduled summaries.", "bell", "Notifications"], ["Video storage", "Organize and retain relevant footage clips.", "camera", "Storage"]
     ].map(([name, description, glyph, type], index) => { const connected = state.connectedIntegrations.includes(name); return `<article class="panel integration-card"><div class="integration-card-top"><span class="integration-icon integration-${index}">${icon(glyph, 20)}</span><span class="integration-type">${type}</span></div><h3>${name}</h3><p>${description}</p><div class="integration-card-footer"><span class="integration-state ${connected ? "connected" : ""}"><i></i>${connected ? "Connected (demo)" : "Not connected"}</span><button class="button ${connected ? "button-secondary" : "button-primary"}" data-action="toggle-integration" data-integration="${name}">${connected ? "Disconnect" : "Connect"}</button></div></article>`; }).join("")}</div>`;
-    return `<div class="panel appearance-panel"><div class="settings-card-heading"><span class="settings-card-icon">${icon("sun", 17)}</span><div><h2>Appearance</h2><p>Personalize the AcciSense workspace to your preference.</p></div></div><div class="appearance-options"><button class="theme-option ${state.theme === "light" ? "selected" : ""}" data-action="set-theme" data-theme="light"><span class="theme-preview light-preview"><i></i><i></i><i></i></span><strong>Light</strong><small>Clear and bright</small>${state.theme === "light" ? `<span class="option-check">${icon("check", 13)}</span>` : ""}</button><button class="theme-option ${state.theme === "dark" ? "selected" : ""}" data-action="set-theme" data-theme="dark"><span class="theme-preview dark-preview"><i></i><i></i><i></i></span><strong>Dark</strong><small>Focused and low glare</small>${state.theme === "dark" ? `<span class="option-check">${icon("check", 13)}</span>` : ""}</button></div><div class="setting-line compact-setting"><span><strong>Compact tables</strong><small>Reduce row spacing in incident records.</small></span><button class="switch ${state.settings.compactMode ? "on" : ""}" role="switch" aria-checked="${state.settings.compactMode}" data-action="toggle-setting" data-setting="compactMode" aria-label="Compact tables"><span></span></button></div><div class="appearance-footnote">Your appearance preference is saved in this browser.</div></div>`;
+    return `<div class="panel appearance-panel"><div class="settings-card-heading"><span class="settings-card-icon">${icon("sun", 17)}</span><div><h2>Appearance</h2><p>Personalize the AcciSense workspace to your preference.</p></div></div><div class="appearance-options"><button class="theme-option ${state.theme === "light" ? "selected" : ""}" data-action="set-theme" data-theme="light"><span class="theme-preview light-preview"><i></i><i></i><i></i></span><strong>Light</strong><small>Clear and bright</small>${state.theme === "light" ? `<span class="option-check">${icon("check", 13)}</span>` : ""}</button><button class="theme-option ${state.theme === "dark" ? "selected" : ""}" data-action="set-theme" data-theme="dark"><span class="theme-preview dark-preview"><i></i><i></i><i></i></span><strong>Dark</strong><small>Focused and low glare</small>${state.theme === "dark" ? `<span class="option-check">${icon("check", 13)}</span>` : ""}</button></div><div class="setting-line compact-setting"><span><strong>Compact tables</strong><small>Reduce row spacing in incident records.</small></span><button class="switch ${state.settings.compactMode ? "on" : ""}" role="switch" aria-checked="${state.settings.compactMode}" data-action="toggle-setting" data-setting="compactMode" aria-label="Compact tables"><span></span></button></div>${toggleControl("Glass interface", "glassUI", `<span class="beta-tag">Beta</span> Frosted, see-through sidebar, top bar and menus. Still being tested.`)}<div class="appearance-footnote">Your appearance preference is saved in this browser.</div></div>`;
+  }
+
+  // Live: the real state of each service the dashboard depends on (read-only; each is changed where it lives).
+  function liveIntegrations() {
+    const s = state.alertSettings;
+    const streams = state.cameras.filter((c) => c.streamUrl).length;
+    let router = "router.project-osrm.org";
+    try { router = new URL(routerUrl()).host; } catch {}
+    const twilio = !s ? ["maintenance", "Admins see this status"] : !s.twilio_token_set ? ["offline", "Auth token not saved"] : !s.enabled ? ["offline", "Sending is off"]
+      : s.test_mode ? ["maintenance", "On · test mode, test numbers only"] : ["online", "On · texting and calling responders"];
+    const services = [
+      ["Supabase", "Incidents, cameras, staff accounts, clips and snapshots.", "shield", "Database", ["online", `Connected · loaded ${state.dataLoadedAt?.toLocaleTimeString() || ""}`], ""],
+      ["Twilio", "SMS and calls to the team and the nearest responders.", "bell", "Alerts", twilio, can("admin") ? `<button class="button button-secondary" data-action="settings-tab" data-tab="Emergency alerts">Alert settings</button>` : ""],
+      ["Camera streams", "Live video on the Footage page (HLS or MJPEG over HTTPS).", "camera", "Video", [streams ? "online" : "offline", `${streams} of ${state.cameras.length} cameras have a stream address`], `<button class="button button-secondary" data-page="footage">Footage</button>`],
+      ["Road routing", "Road distance from each camera to the nearest responders (OSRM).", "pin", "Routing", ["online", router], ""],
+      ["Map tiles", "The base map on the incident map.", "location", "Mapping", ["online", "OpenStreetMap"], ""],
+      ["Staff email", "Invites and password links, sent from Gmail by the alerts function.", "users", "Email", ["maintenance", "Checked each time an invite is sent"], can("admin") ? `<button class="button button-secondary" data-action="settings-tab" data-tab="Users">Staff</button>` : ""]
+    ];
+    return `<div class="integration-intro"><span class="settings-card-icon info-icon">${icon("layers", 17)}</span><div><h2>Connected services</h2><p>What AcciSense uses right now. Each one is changed where it lives: alert settings, camera settings or Supabase.</p></div></div><div class="integration-grid">${services.map(([name, text, glyph, type, [dot, status], button], index) => `<article class="panel integration-card"><div class="integration-card-top"><span class="integration-icon integration-${index % 4}">${icon(glyph, 20)}</span><span class="integration-type">${type}</span></div><h3>${name}</h3><p>${text}</p><div class="integration-card-footer"><span class="integration-state"><i class="status-dot ${dot}"></i>${escapeHtml(status)}</span>${button}</div></article>`).join("")}</div>`;
   }
 
   function dataSourceStatus() {
@@ -718,7 +819,7 @@
 
   async function signOutToGate() {
     await window.ACCISENSE_DATA.signOut();
-    Object.assign(state, { auth: null, staff: null, staffList: null, staffInvite: null, alertSettings: null, notifications: [], incidents: [], gate: "login", gateError: "" });
+    Object.assign(state, { auth: null, staff: null, staffList: null, staffInvite: null, alertSettings: null, alertLog: [], notifications: [], incidents: [], gate: "login", gateError: "" });
     lastDataSignature = "";
     renderGate();
   }
@@ -745,6 +846,7 @@
     const content = $("#page-content");
     if (!content) return;
     content.classList.remove("page-in");
+    stopStreams();
     content.innerHTML = state.page === "dashboard" ? dashboardPage() : state.page === "footage" ? footagePage() : state.page === "maps" ? mapsPage() : state.page === "logs" ? logsPage() : settingsPage();
     if (state.page === "logs") renderLogTable();
     if (state.page === "maps") initMap();
@@ -758,15 +860,50 @@
       syncFootageControls();
       streamCommand("connect", { videoElement: video, mode: state.footageLive ? "live" : "recordings", range: state.footageRange });
     }
+    if (isLive()) attachStreams();
     document.body.dataset.theme = state.theme;
     document.body.classList.toggle("compact-mode", state.settings.compactMode);
+    document.body.classList.toggle("glass-ui", Boolean(state.settings.glassUI));
   }
 
+  // The sidebar is built once and then only updated, so its indicator can slide between pages.
   function renderApp() {
-    $("#app").innerHTML = `<div class="app-shell">${sidebar()}<div class="main-area">${topbar()}<main class="page-content" id="page-content" tabindex="-1"></main></div></div>`;
+    const main = $("#app .main-area");
+    const inner = `${topbar()}<main class="page-content" id="page-content" tabindex="-1"></main>`;
+    if (main && $("#sidebar")) { main.innerHTML = inner; syncSidebar(); }
+    else { $("#app").innerHTML = `<div class="app-shell">${sidebar()}<div class="main-area">${inner}</div></div>`; placeNavIndicator(false); }
     renderPage();
     renderOverlay();
   }
+
+  function syncSidebar() {
+    const bar = $("#sidebar");
+    $$(".nav-link", bar).forEach((link) => {
+      const on = link.dataset.page === state.page;
+      link.classList.toggle("active", on);
+      if (on) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
+    });
+    const count = $(".nav-count", bar);
+    if (count) count.textContent = state.incidents.length;
+    const footer = $(".sidebar-footer > span", bar);
+    if (footer) footer.textContent = isLive() ? "AcciSense · Live" : "AcciSense · Fixtures";
+    bar.classList.remove("mobile-open");   // a full re-render used to close the mobile menu
+    placeNavIndicator(!REDUCED_MOTION);
+  }
+
+  // One ink pill under the active link; it moves with a transform instead of each link swapping its own background.
+  function placeNavIndicator(animate) {
+    const pill = $("#sidebar .nav-indicator");
+    const active = $("#sidebar .nav-link.active");
+    if (!pill) return;
+    pill.classList.toggle("instant", !animate);
+    pill.style.opacity = active ? "1" : "0";
+    if (!active) return;
+    pill.style.transform = `translate(${active.offsetLeft}px, ${active.offsetTop}px)`;
+    pill.style.width = `${active.offsetWidth}px`;
+    pill.style.height = `${active.offsetHeight}px`;
+  }
+  addEventListener("resize", () => placeNavIndicator(false));
 
   function showToast(title, message = "") {
     const host = $("#toast-region");
@@ -879,7 +1016,7 @@
   }
 
   function notificationLog(incidentId) {
-    const items = state.notifications.filter((n) => n.incident_id === incidentId);
+    const items = state.alertLog.filter((n) => n.incident_id === incidentId);
     if (!items.length) return "";
     return `<div class="detection-reasons"><span>Messages and calls</span><ul>${items.map((n) => `<li class="notice-${escapeHtml(n.status)}"><b>${escapeHtml(n.channel === "bridge" ? "connect call" : n.channel)}</b> ${escapeHtml(n.status)}${n.test_mode ? " · test" : ""} · ${escapeHtml(n.recipient_name || "")}${n.to_number ? ` (${escapeHtml(n.to_number)})` : ""}${n.error ? `<br><small>${escapeHtml(n.error)}</small>` : ""}<br><small>${escapeHtml(new Date(n.created_at).toLocaleString())}${n.purpose === "auto" ? " · automatic" : " · by operator"}</small></li>`).join("")}</ul></div>`;
   }
@@ -896,7 +1033,7 @@
     const signedIn = can("operator");
     const busy = state.alertBusy ? "disabled" : "";
     const noCallee = callable.length ? "" : "disabled";
-    const autoSent = state.notifications.some((n) => n.incident_id === incident.id && n.purpose === "auto" && n.status !== "skipped");
+    const autoSent = state.alertLog.some((n) => n.incident_id === incident.id && n.purpose === "auto" && n.status !== "skipped");
     const actions = !signedIn
       ? `<p class="drawer-note">${icon("shield", 15)} Your account can view incidents. Calling responders and marking incidents checked need the operator role.</p>`
       : severe
@@ -966,10 +1103,12 @@
   }
 
   async function opsWrite(work, okTitle) {
-    try { await work(); showToast(okTitle); }
-    catch (error) { showToast("Could not save", error.message); }
+    let failure = null;
+    try { await work(); } catch (error) { failure = error; }
     lastDataSignature = "";
     await loadLiveData();
+    showToast(failure ? "Could not save" : okTitle, failure?.message || "");
+    return !failure;
   }
 
   // Returns the E.164 list, or throws naming the first number it cannot read.
@@ -1103,6 +1242,7 @@
   }
 
   function modalMarkup() {
+    if (state.modal === "camera-edit") return cameraEditModal();
     if (state.modal === "new-camera") return `<div class="modal-backdrop" data-action="close-modal">
       <section class="modal-card camera-setup-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
         <div class="modal-header"><div><span class="modal-kicker">Local camera fixture</span><h2 id="modal-title">Set up a camera</h2></div><button class="icon-button" data-action="close-modal" aria-label="Close dialog">${icon("close", 18)}</button></div>
@@ -1118,8 +1258,112 @@
     if (state.modal === "invite-user") return `<div class="modal-backdrop" data-action="close-modal"><section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div class="modal-header"><div><span class="modal-kicker">TEAM ACCESS</span><h2 id="modal-title">Invite a teammate</h2></div><button class="icon-button" data-action="close-modal" aria-label="Close dialog">${icon("close", 18)}</button></div><form id="invite-form" novalidate><label class="form-field">Full name<input name="name" type="text" placeholder="e.g. Sam Rivera" required minlength="2" autocomplete="name"/><small class="field-error" data-error="name"></small></label><label class="form-field">Work email<input name="email" type="email" placeholder="name@organization.com" required autocomplete="email"/><small class="field-error" data-error="email"></small></label><label class="form-field">Workspace role<select name="role"><option>Operator</option><option>Analyst</option><option>Administrator</option></select>${icon("chevron", 13)}</label><div class="modal-actions"><button type="button" class="button button-secondary" data-action="close-modal">Cancel</button><button type="submit" class="button button-primary">Add teammate ${icon("arrow", 14)}</button></div><p class="modal-demo-note">This creates a local demo entry. No invitation is sent.</p></form></section></div>`;
     if (state.modal === "keyboard-shortcuts") return `<div class="modal-backdrop" data-action="close-modal"><section class="modal-card shortcut-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div class="modal-header"><div><span class="modal-kicker">QUICK ACTIONS</span><h2 id="modal-title">Keyboard shortcuts</h2></div><button class="icon-button" data-action="close-modal">${icon("close", 18)}</button></div><div class="shortcut-list"><div><span>Search the workspace</span><kbd>⌘ K</kbd></div><div><span>Go to dashboard</span><kbd>G</kbd> <kbd>D</kbd></div><div><span>Open incident logs</span><kbd>G</kbd> <kbd>I</kbd></div><div><span>Toggle dark mode</span><kbd>⌘ ⇧ L</kbd></div></div></section></div>`;
     if (state.modal === "about") return `<div class="modal-backdrop" data-action="close-modal"><section class="modal-card about-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div class="modal-header"><div><span class="modal-kicker">Traffic intelligence</span><h2 id="modal-title">AcciSense</h2></div><button class="icon-button" data-action="close-modal">${icon("close", 18)}</button></div><div class="about-mark"><img class="brand-logo about-logo" src="src/assets/accisense-logo-cropped.png" alt=""/><span>AcciSense</span></div><p>AI-powered traffic monitoring, automatic responder routing, and incident records.</p><div class="about-version"><span>Current data</span><strong>${escapeHtml(datasetLabel())}</strong></div><button class="button button-primary full-button" data-action="close-modal">Continue</button></section></div>`;
-    if (state.modal === "report-ready") { const records = filteredIncidents(); const high = records.filter((item) => item.severity === "High").length; const relayed = records.filter((item) => item.dispatchStatus === "Auto-relayed").length; return `<div class="modal-backdrop" data-action="close-modal"><section class="modal-card report-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div class="modal-header"><div><span class="modal-kicker">${escapeHtml(datasetLabel())}</span><h2 id="modal-title">Incident report</h2></div><button class="icon-button" data-action="close-modal" aria-label="Close dialog">${icon("close", 18)}</button></div><p class="report-intro">Summary of the incident records in the current filtered view.</p><div class="report-stats"><div><strong>${records.length}</strong><span>Records included</span></div><div><strong>${high}</strong><span>High severity</span></div><div><strong>${relayed}</strong><span>Auto-relayed</span></div></div><div class="report-meta"><span>Range</span><strong>${escapeHtml(state.logDate || state.logRange)}</strong><span>Prepared</span><strong>${new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(new Date())}</strong></div><div class="modal-actions"><button class="button button-secondary" data-action="close-modal">Done</button><button class="button button-primary" data-action="download-report">${icon("download", 15)} Download CSV</button></div></section></div>`; }
+    if (state.modal === "report-ready") return reportMarkup();
     return "";
+  }
+
+  // ===== Incident report: the records in the current Incident logs view (tab, search, chips and filters) =====
+  function reportMarkup() {
+    const records = filteredIncidents();
+    const total = records.length;
+    const share = (n) => (total ? Math.round((n / total) * 100) : 0);
+    const tally = (key) => [...records.reduce((map, i) => map.set(key(i), (map.get(key(i)) || 0) + 1), new Map())].sort((a, b) => b[1] - a[1]);
+    const severities = ["High", "Moderate", "Low"].map((sev) => [sev, records.filter((i) => i.severity === sev).length]);
+    const open = records.filter(needsAction).length;
+    const crashes = groupIncidents(records).length;
+    const places = tally((i) => i.location || "Unknown location").slice(0, 5);
+    const statuses = tally((i) => i.dispatchStatus || "Unknown");
+    // one bar per calendar day, up to the last 30 days that have records
+    const dates = records.map((i) => i.date).filter(Boolean).sort();
+    const days = [];
+    if (dates.length) {
+      const end = new Date(`${dates[dates.length - 1]}T00:00`);
+      const first = new Date(`${dates[0]}T00:00`);
+      const start = new Date(Math.max(first, end - 29 * 86400000));
+      for (const d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) { const key = localDateKey(d); days.push([key, records.filter((i) => i.date === key).length]); }
+    }
+    const peak = Math.max(1, ...days.map(([, n]) => n));
+    const dayLabel = (key) => new Date(`${key}T00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+    const view = { action: "Needs action", handled: "Handled", all: "All incidents" }[state.logView];
+    const filters = [state.logChipHigh && "high only", state.logChipToday && "today", state.logSeverity !== "All severities" && state.logSeverity.toLowerCase(), state.logStatus !== "All statuses" && state.logStatus.toLowerCase(), state.logSearch && `“${state.logSearch}”`].filter(Boolean);
+    const prepared = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date());
+    const kpi = (label, value, note, tone = "") => `<div class="report-kpi ${tone}"><span>${label}</span><strong>${value}</strong><small>${note}</small></div>`;
+    const body = total ? `
+      <div class="report-kpis">
+        ${kpi("Incidents", total, `${crashes} ${crashes === 1 ? "crash" : "crashes"} after merging repeat alerts`)}
+        ${kpi("High severity", severities[0][1], `${share(severities[0][1])}% of incidents`, "tone-high")}
+        ${kpi("Needs action", open, "Awaiting review or call failed", open ? "tone-open" : "")}
+        ${kpi("Handled", total - open, `${share(total - open)}% of incidents`)}
+      </div>
+      <section class="report-block"><h3>Severity mix</h3>
+        <div class="severity-bar" role="img" aria-label="${severities.map(([sev, n]) => `${sev} ${n}`).join(", ")}">${severities.filter(([, n]) => n).map(([sev, n]) => `<span class="sev-${sev.toLowerCase()}" style="flex-grow:${n}" title="${sev}: ${n}"></span>`).join("")}</div>
+        <div class="severity-legend">${severities.map(([sev, n]) => `<span><i class="severity-dot ${sev.toLowerCase()}"></i>${sev}<b>${n}</b><small>${share(n)}%</small></span>`).join("")}</div>
+      </section>
+      <div class="report-columns">
+        <section class="report-block"><h3>Incidents per day</h3>
+          <div class="report-trend" role="img" aria-label="Incidents per day from ${dayLabel(days[0][0])} to ${dayLabel(days[days.length - 1][0])}">${days.map(([key, n]) => `<span title="${dayLabel(key)}: ${n}" style="--h:${(n / peak) * 100}%"${n ? "" : ' class="zero"'}></span>`).join("")}</div>
+          <div class="report-axis"><span>${dayLabel(days[0][0])}</span><span>${dayLabel(days[days.length - 1][0])}</span></div>
+        </section>
+        <section class="report-block"><h3>Top locations</h3>
+          <ol class="report-places">${places.map(([name, n]) => `<li><span>${escapeHtml(name)}</span><b>${n}</b><i style="--w:${(n / places[0][1]) * 100}%"></i></li>`).join("")}</ol>
+        </section>
+      </div>
+      <section class="report-block"><h3>Status</h3><div class="report-statuses">${statuses.map(([st, n]) => `<span>${statusPill(st)}<b>${n}</b></span>`).join("")}</div></section>`
+      : `<div class="empty-state report-empty"><span class="empty-icon">${icon("search", 19)}</span><strong>No incidents in this view</strong><small>Change the tab or filters on Incident logs, then create the report again.</small></div>`;
+    return `<div class="modal-backdrop" data-action="close-modal"><section class="modal-card report-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <header class="report-head"><div><span class="modal-kicker">Incident report · ${escapeHtml(datasetLabel())}</span><h2 id="modal-title">${escapeHtml(state.logDate ? dayLabel(state.logDate) : state.logRange)}</h2><p>${escapeHtml(view)}${filters.length ? ` · ${escapeHtml(filters.join(", "))}` : ""} · prepared by ${escapeHtml(who().name)}, ${escapeHtml(prepared)}</p></div><button class="icon-button" data-action="close-modal" aria-label="Close dialog">${icon("close", 18)}</button></header>
+      <div class="report-body">${body}</div>
+      <footer class="report-actions"><span>The CSV has every detector field for each record.</span><button class="button button-secondary" data-action="print-report" ${total ? "" : "disabled"}>${icon("external", 15)} Print or save PDF</button><button class="button button-primary" data-action="download-report" ${total ? "" : "disabled"}>${icon("download", 15)} Download CSV</button></footer>
+    </section></div>`;
+  }
+
+  function cameraEditModal() {
+    const camera = state.cameraEditId ? getCamera(state.cameraEditId) : null;
+    const places = [...new Set([...state.locations.map((l) => l.name), camera?.location].filter(Boolean))];
+    const status = camera?.status || "live";
+    return `<div class="modal-backdrop" data-action="close-modal"><section class="modal-card camera-setup-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <div class="modal-header"><div><span class="modal-kicker">${camera ? escapeHtml(camera.id) : "New camera"}</span><h2 id="modal-title">${camera ? "Camera settings" : "Set up a camera"}</h2></div><button class="icon-button" data-action="close-modal" aria-label="Close dialog">${icon("close", 18)}</button></div>
+      <form id="camera-edit-form" novalidate>
+        ${camera ? "" : `<label class="form-field">Camera ID<input name="camera_id" maxlength="32" placeholder="CAM-009" required autocomplete="off"/><small class="field-hint">Use the same ID as the detector, so its alerts land on this camera.</small><small class="field-error" data-error="camera_id" role="alert"></small></label>`}
+        <label class="form-field">Camera name<input name="name" maxlength="80" value="${escapeHtml(camera?.name || "")}" placeholder="e.g. Rizal Avenue · northbound" required/><small class="field-error" data-error="name" role="alert"></small></label>
+        <div class="form-pair"><label class="form-field">Area<select name="location">${places.map((name) => `<option ${name === camera?.location ? "selected" : ""}>${escapeHtml(name)}</option>`).join("")}</select>${icon("chevron", 13)}</label>
+        <label class="form-field">Status<select name="status">${["live", "maintenance", "offline"].map((v) => `<option value="${v}" ${v === status ? "selected" : ""}>${titleCase(v)}</option>`).join("")}</select>${icon("chevron", 13)}</label></div>
+        <label class="form-field">Stream address<input name="stream_url" type="url" maxlength="500" value="${escapeHtml(camera?.streamUrl || "")}" placeholder="https://cams.example.org/cam9/index.m3u8" autocomplete="off"/><small class="field-hint">HTTPS only: an HLS playlist (.m3u8), an MP4/WebM file or an MJPEG address. RTSP cameras need a gateway such as MediaMTX or go2rtc that republishes them as HLS. Leave it empty if there is none yet.</small><small class="field-error" data-error="stream_url" role="alert"></small></label>
+        ${camera ? "" : `<div class="form-pair"><label class="form-field">Latitude<input name="lat" type="number" step="any" min="-90" max="90" placeholder="13.7565"/></label><label class="form-field">Longitude<input name="lng" type="number" step="any" min="-180" max="180" placeholder="121.0583"/></label></div>`}
+        <div class="modal-actions"><button type="button" class="button button-secondary" data-action="close-modal">Cancel</button><button type="submit" class="button button-primary">${camera ? "Save camera" : `Add camera ${icon("arrow", 14)}`}</button></div>
+      </form></section></div>`;
+  }
+
+  async function saveCamera(form) {
+    const f = form.elements;
+    const editing = state.cameraEditId;
+    const row = { name: f.name.value.trim(), location: f.location.value, status: f.status.value, stream_url: f.stream_url.value.trim() || null };
+    const errors = {
+      name: row.name ? "" : "Enter a camera name.",
+      stream_url: !row.stream_url ? "" : /^rtsps?:/i.test(row.stream_url) ? "Browsers cannot play RTSP. Put a gateway (MediaMTX or go2rtc) in front and use its HTTPS HLS address."
+        : /^https:\/\/\S+$/i.test(row.stream_url) ? "" : "Use an https:// address: the dashboard is served over HTTPS, so browsers block plain http video."
+    };
+    if (!editing) {
+      row.id = f.camera_id.value.trim();   // not "id": a field named id would shadow form.id
+      errors.camera_id = !/^[A-Za-z0-9_-]{2,32}$/.test(row.id) ? "Use 2 to 32 letters, digits, - or _." : getCamera(row.id) ? "A camera with this ID already exists." : "";
+      const area = state.locations.find((l) => l.name === row.location);
+      Object.assign(row, { location_description: area?.description || null, x: area?.x ?? null, y: area?.y ?? null });
+      const lat = f.lat.value.trim(), lng = f.lng.value.trim();
+      if (lat && lng) Object.assign(row, { lat: Number(lat), lng: Number(lng) });
+    }
+    Object.entries(errors).forEach(([field, message]) => {
+      const box = $(`[data-error="${field}"]`, form);
+      if (box) box.textContent = message;
+      f[field]?.classList.toggle("invalid", Boolean(message));
+      f[field]?.setAttribute("aria-invalid", String(Boolean(message)));
+    });
+    if (Object.values(errors).some(Boolean)) return;
+    form.querySelector("button[type=submit]").disabled = true;
+    state.modal = null;
+    if (!editing) { state.selectedCamera = row.id; state.footageLive = true; state.page = "footage"; }   // the reload after saving shows it
+    await opsWrite(() => editing
+      ? window.ACCISENSE_DATA.write("PATCH", "cameras", `?id=eq.${encodeURIComponent(editing)}`, row)
+      : window.ACCISENSE_DATA.write("POST", "cameras", "", row), editing ? "Camera saved" : "Camera added");
   }
 
   function openIncident(id) {
@@ -1133,15 +1377,38 @@
     state.modal = name;
     renderApp();
   }
-  function toggleTheme(theme) {
-    state.theme = theme || (state.theme === "dark" ? "light" : "dark");
-    safeStore.set("theme", state.theme);
-    renderApp();
-    showToast(`${state.theme === "dark" ? "Dark" : "Light"} theme enabled`);
+  // The new theme spreads out in a circle from the button that was pressed (View Transitions where supported).
+  // Only the theme button and the Appearance cards depend on the theme, so the page (and a loaded map) stays as it is.
+  function toggleTheme(theme, origin = $(".theme-button")) {
+    const next = theme || (state.theme === "dark" ? "light" : "dark");
+    if (next === state.theme) return;
+    const apply = () => {
+      state.theme = next;
+      safeStore.set("theme", next);
+      document.body.dataset.theme = next;
+      const button = $(".theme-button");
+      if (button) button.outerHTML = themeButton();
+      if (state.page === "settings") renderPage();
+    };
+    const done = () => showToast(`${next === "dark" ? "Dark" : "Light"} theme enabled`);
+    if (!document.startViewTransition || REDUCED_MOTION) { apply(); done(); return; }
+    const box = origin?.getBoundingClientRect();
+    const x = box ? box.left + box.width / 2 : innerWidth - 60;
+    const y = box ? box.top + box.height / 2 : 34;
+    const radius = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
+    document.documentElement.classList.add("theme-switching");
+    const transition = document.startViewTransition(apply);
+    transition.ready.then(() => document.documentElement.animate(
+      { clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${radius}px at ${x}px ${y}px)`] },
+      { duration: 560, easing: "cubic-bezier(.2, .7, .2, 1)", pseudoElement: "::view-transition-new(root)" }
+    )).catch(() => {});
+    transition.finished.finally(() => { document.documentElement.classList.remove("theme-switching"); done(); });
   }
   let lastDataSignature = "";
   async function loadLiveData() {
     if (!window.ACCISENSE_DATA?.enabled) return false;
+    let fresh = [];
+    let camerasChanged = true;
     try {
       const [data, ops] = await Promise.all([window.ACCISENSE_DATA.load(), window.ACCISENSE_DATA.loadOps()]);
       data.ops = ops;
@@ -1151,13 +1418,15 @@
       const signature = JSON.stringify(data);
       if (signature === lastDataSignature) return true;    // nothing new: keep the page (and any typing) as it is
       lastDataSignature = signature;
+      camerasChanged = JSON.stringify(data.cameras) !== JSON.stringify(state.cameras);
       state.incidents = data.incidents;
       if (data.cameras.length) state.cameras = data.cameras;
       state.runs = data.runs;
       state.events = data.events;
       state.responders = data.ops.responders;
       state.alertSettings = data.ops.settings;
-      state.notifications = data.ops.notifications;
+      state.alertLog = data.ops.notifications;
+      fresh = syncIncidentFeed();
       state.auth = window.ACCISENSE_DATA.currentUser();
       if (!getCamera(state.selectedCamera)) state.selectedCamera = state.cameras[0]?.id || "";
     } catch (error) {
@@ -1169,8 +1438,73 @@
       state.dataMode = "error";
       state.dataError = error.message;
     }
-    renderApp();
+    // On Footage a stream or clip may be playing: refresh only the bars around it unless the cameras changed.
+    if (state.page === "footage" && !camerasChanged && state.dataMode === "live" && !state.modal && $("#page-content")) refreshChrome();
+    else renderApp();
+    if (fresh.length) announceIncidents(fresh);
     return true;
+  }
+
+  function refreshChrome() {
+    const bar = $(".topbar");
+    if (bar && !bar.contains(document.activeElement)) bar.outerHTML = topbar();
+    syncSidebar();
+    renderOverlay();
+  }
+
+  // ===== Live alerts in the browser: the bell lists the newest incidents; new ones raise a pop-up and, if
+  // turned on, a tone for high severity. SMS and calls are separate (the alerts Edge Function). =====
+  const APP_TITLE = document.title;
+  let knownIncidentIds = null;   // null until the first load, so signing in does not alert for old records
+  function markSeen(ids) {
+    const seen = new Set(safeStore.get("seenIncidents", []));
+    ids.forEach((id) => seen.add(id));
+    safeStore.set("seenIncidents", [...seen].filter((id) => getIncident(id)));   // only ids still loaded: the list stays small
+    syncTitle();
+  }
+  const syncTitle = () => { const unread = state.notifications.filter((n) => n.unread).length; document.title = unread ? `(${unread}) ${APP_TITLE}` : APP_TITLE; };
+  function syncIncidentFeed() {
+    if (!safeStore.get("seenIncidents", null)) safeStore.set("seenIncidents", state.incidents.map((i) => i.id));   // first visit: nothing is new yet
+    const seen = new Set(safeStore.get("seenIncidents", []));
+    const newest = [...state.incidents].sort((a, b) => incidentTime(b) - incidentTime(a));
+    state.notifications = newest.slice(0, 8).map((i) => ({
+      id: i.id, incidentId: i.id, icon: i.severity === "Low" ? "check" : "alert", unread: !seen.has(i.id), time: relativeTime(i),
+      title: `${i.severity} severity · ${i.location || i.cameraId}`, text: `${i.id} · ${i.dispatchStatus}`
+    }));
+    const fresh = knownIncidentIds ? newest.filter((i) => !knownIncidentIds.has(i.id)) : [];
+    knownIncidentIds = new Set(state.incidents.map((i) => i.id));
+    syncTitle();
+    return fresh;
+  }
+  function inQuietHours() {
+    if (!state.settings.quietHours) return false;
+    const minutes = (hhmm) => { const [h, m] = String(hhmm).split(":").map(Number); return h * 60 + (m || 0); };
+    const now = new Date(), at = now.getHours() * 60 + now.getMinutes();
+    const from = minutes(state.settings.quietHoursStart || "22:00"), to = minutes(state.settings.quietHoursEnd || "07:00");
+    return from <= to ? at >= from && at < to : at >= from || at < to;
+  }
+  function announceIncidents(fresh) {
+    const worst = fresh.find((i) => i.severity === "High") || fresh[0];
+    const critical = worst.severity === "High";   // high severity still alerts during quiet hours
+    if (!state.settings.realTimeAlerts || (!critical && inQuietHours())) return;
+    showToast(fresh.length > 1 ? `${fresh.length} new incidents` : `New ${worst.severity.toLowerCase()} severity incident`, `${worst.location || worst.cameraId} · ${worst.id}`);
+    if (critical && state.settings.soundAlerts) playAlertTone();
+  }
+  function playAlertTone() {
+    try {
+      const audio = new (window.AudioContext || window.webkitAudioContext)();
+      [0, 0.24].forEach((at) => {
+        const tone = audio.createOscillator(), gain = audio.createGain();
+        tone.frequency.value = 880;
+        gain.gain.setValueAtTime(0.0001, audio.currentTime + at);
+        gain.gain.exponentialRampToValueAtTime(0.18, audio.currentTime + at + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, audio.currentTime + at + 0.2);
+        tone.connect(gain).connect(audio.destination);
+        tone.start(audio.currentTime + at);
+        tone.stop(audio.currentTime + at + 0.22);
+      });
+      setTimeout(() => audio.close(), 900);
+    } catch { /* no audio device or blocked: the pop-up still shows */ }
   }
 
   const REFRESH_MS = { "30 seconds": 30000, "1 minute": 60000, "5 minutes": 300000 };
@@ -1193,20 +1527,79 @@
   function globalSearchResults(query) {
     const host = $("#search-results");
     if (!host) return;
-    const value = query.trim().toLowerCase();
-    if (!value) { host.hidden = true; host.innerHTML = ""; return; }
-    const incidents = state.incidents.filter((item) => `${item.id} ${item.location} ${item.locationDescription || ""} ${item.cameraId} ${item.type}`.toLowerCase().includes(value)).slice(0, 4);
-    const cameras = state.cameras.filter((item) => `${item.id} ${item.name} ${item.location} ${item.locationDescription || ""}`.toLowerCase().includes(value)).slice(0, 3);
-    const body = [...incidents.map((item) => `<button data-action="search-result" data-kind="incident" data-id="${item.id}"><span class="search-result-icon result-alert">${icon("alert", 14)}</span><span><strong>${escapeHtml(item.id)}</strong><small>${escapeHtml(item.location)} · ${escapeHtml(item.time)}</small></span><span class="result-type">Incident</span></button>`), ...cameras.map((item) => `<button data-action="search-result" data-kind="camera" data-camera="${item.id}"><span class="search-result-icon result-camera">${icon("camera", 14)}</span><span><strong>${escapeHtml(item.id)} · ${escapeHtml(item.location)}</strong><small>${escapeHtml(item.locationDescription || item.name)}</small></span><span class="result-type">Camera</span></button>`)];
-    host.innerHTML = body.length ? `<div class="search-result-label">Quick results</div>${body.join("")}` : `<div class="search-empty">No incidents or cameras found for “${escapeHtml(query)}”</div>`;
+    const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (!words.length) { host.hidden = true; host.innerHTML = ""; return; }
+    const hit = (text) => { const t = text.toLowerCase(); return words.every((w) => t.includes(w)); };
+    const result = (attrs, glyph, tone, title, note) => `<button data-action="search-result" ${attrs}><span class="search-result-icon ${tone}">${icon(glyph, 14)}</span><span><strong>${escapeHtml(title)}</strong><small>${escapeHtml(note)}</small></span>${icon("chevronRight", 14, "result-go")}</button>`;
+    // one group per place in the app, named after where the result opens
+    const groups = [];
+    const incidents = state.incidents.filter((i) => hit(`${i.id} ${i.location} ${i.locationDescription || ""} ${i.cameraId} ${i.type} ${i.severity} ${i.dispatchStatus}`)).slice(0, 4);
+    if (incidents.length) groups.push(["Incident logs", incidents.map((i) => result(`data-kind="incident" data-id="${escapeHtml(i.id)}"`, "alert", "result-alert", i.id, `${i.severity} · ${i.location} · ${i.time}`))]);
+    const cameras = state.cameras.filter((c) => hit(`${c.id} ${c.name} ${c.location} ${c.locationDescription || ""}`)).slice(0, 3);
+    if (cameras.length) groups.push(["Footage · Cameras", cameras.map((c) => result(`data-kind="camera" data-camera="${escapeHtml(c.id)}"`, "camera", "result-camera", `${c.id} · ${c.name}`, `${c.location}${c.status !== "live" ? ` · ${c.status}` : ""}`))]);
+    const responders = (state.responders || []).filter((r) => hit(`${r.name} ${r.type} ${r.address || ""} responder`)).slice(0, 3);
+    if (responders.length && can("operator")) groups.push(["Settings › Emergency alerts", responders.map((r) => result(`data-kind="setting" data-tab="Emergency alerts" data-label="${escapeHtml(r.name)}"`, "plus", "result-setting", r.name, `Responder · ${r.type}${r.hotline ? ` · ${r.hotline}` : ""}`))]);
+    const byTab = new Map();
+    settingsIndex().filter(([tab, label, keys]) => hit(`${label} ${tab} ${keys}`)).forEach(([tab, label, , glyph, note]) => {
+      if (!byTab.has(tab)) byTab.set(tab, []);
+      byTab.get(tab).push(result(`data-kind="setting" data-tab="${escapeHtml(tab)}" data-label="${escapeHtml(label)}"`, glyph, "result-setting", label, note));
+    });
+    byTab.forEach((rows, tab) => groups.push([`Settings › ${tab}`, rows.slice(0, 4)]));
+    const pages = PAGES.filter(([, label, keys]) => hit(`${label} ${keys}`));
+    if (pages.length) groups.push(["Go to", pages.map(([page, label, , glyph]) => result(`data-kind="page" data-page="${page}"`, glyph, "result-page", label, "Page"))]);
+    host.innerHTML = groups.length
+      ? groups.map(([where, rows]) => `<div class="search-group"><div class="search-result-label">${escapeHtml(where)}</div>${rows.join("")}</div>`).join("")
+      : `<div class="search-empty">Nothing found for “${escapeHtml(query)}”</div>`;
     host.hidden = false;
+  }
+
+  const PAGES = [["dashboard", "Dashboard", "home overview metrics summary", "grid"], ["footage", "Footage", "video stream camera recordings clips live", "camera"],
+    ["maps", "Incident map", "map location area responders", "pin"], ["logs", "Incident logs", "records history queue reports csv", "list"], ["settings", "Settings", "preferences options configuration", "settings"]];
+  // [tab, the heading or label as shown on the page, extra words people might type, icon, short note]
+  function settingsIndex() {
+    const live = window.ACCISENSE_DATA?.enabled;
+    return [
+      ["General", "Dashboard refresh interval", "refresh update reload polling seconds minute", "refresh", "How often new records load"],
+      ["General", "Default map layer", "map traffic density layer", "pin", "Layer shown when Maps opens"],
+      ["General", "Incident alerts", "popup toast new incident alert", "bell", "Pop-up when a new incident arrives"],
+      ["General", "Data source", "supabase backend connection database status", "shield", "Where records come from"],
+      ["General", "Detection runs", "detector sjroad runs video processed", "layers", "Videos the detector processed"],
+      ...(live ? [
+        ["Emergency alerts", "Twilio alerts", "sms text call phone twilio test mode numbers token", "bell", "SMS and calls to responders"],
+        ["Emergency alerts", "Camera locations", "latitude longitude coordinates gps position camera", "location", "Where each camera is"],
+        ["Emergency alerts", "Emergency responders", "hospital police fire ambulance hotline responder openstreetmap", "plus", "Who gets called"]
+      ] : []),
+      ["Notifications", "Critical incident alerts", "notification high severity alert", "alert", "Alerts for high severity incidents"],
+      ["Notifications", "Sound alerts", "sound tone beep audio", "volume", "Tone for high severity incidents"],
+      ["Notifications", "Quiet hours", "night pause mute schedule", "clock", "Pause routine alerts overnight"],
+      ["Users", live ? "Staff accounts" : "Team members", "users staff team invite role admin operator viewer password access account", "users", "Who can sign in"],
+      ["Integrations", "Connected services", "integrations twilio supabase email gmail map services", "layers", "Status of linked services"],
+      ["Appearance", "Appearance", "theme dark mode light mode colors", "sun", "Light or dark theme"],
+      ["Appearance", "Compact tables", "density rows spacing compact", "list", "Tighter incident rows"],
+      ["Appearance", "Glass interface", "glass blur transparent frosted beta", "spark", "Beta: frosted sidebar and top bar"]
+    ];
+  }
+
+  // After a search jump: bring the matching card or row into view and pulse it once.
+  function highlightSearchTarget(label) {
+    const wanted = String(label || "").trim().toLowerCase();
+    const node = $$("#page-content :is(h2, strong)").find((el) => el.textContent.trim().toLowerCase() === wanted);
+    const box = node?.closest(".setting-line, .responder-row, .theme-option, .check-field, .settings-card, .panel");
+    if (!box) return;
+    if (lenis) lenis.scrollTo(box, { offset: -140, duration: .8 }); else box.scrollIntoView({ behavior: REDUCED_MOTION ? "auto" : "smooth", block: "center" });
+    box.classList.remove("search-hit");
+    void box.offsetWidth;   // restart the pulse when the same result is opened twice
+    box.classList.add("search-hit");
+    setTimeout(() => box.classList.remove("search-hit"), 2400);
   }
 
   function downloadCsv() {
     const det = (item, key) => { const v = item.detection?.[key]; return Array.isArray(v) ? v.join(" ") : v ?? ""; };
     const detKeys = ["confidence", "alertConfidence", "detectorSeverity", "medical", "medicalWhy", "visibleDamage", "impactLevel", "vehiclesInvolved", "debris", "kind", "vru", "evidence", "impact", "vehicles", "box", "soundDb", "degraded", "source", "tEvent", "reasons"];
     const rows = [["Incident ID", "Date", "Time", "Location", "Severity", "Dispatch status", "Responder destination", "Camera", "Type", "Snapshot", ...detKeys], ...filteredIncidents().map((item) => [item.id, item.date, item.time, item.location, item.severity, item.dispatchStatus, item.responderDestination, item.cameraId, item.type, item.footageRef || "", ...detKeys.map((key) => det(item, key))])];
-    const csv = rows.map((row) => row.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(",")).join("\r\n");
+    // a cell starting with = + - @ would run as a formula in Excel or Sheets: prefix it with a quote (plain numbers stay)
+    const cellText = (cell) => { const text = String(cell); return /^[=+\-@\t\r]/.test(text) && !/^-?\d+(\.\d+)?$/.test(text) ? `'${text}` : text; };
+    const csv = rows.map((row) => row.map((cell) => `"${cellText(cell).replace(/"/g, '""')}"`).join(",")).join("\r\n");
     const link = document.createElement("a");
     link.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
     const downloadUrl = link.href;
@@ -1231,57 +1624,46 @@
   }
 
   function syncFootageControls() {
-    const camera = getCamera(state.selectedCamera);
     const video = $("#camera-video");
     const playButton = $('[data-action="toggle-play"]');
-    const liveMode = $("#live-mode-button");
-    const recordedMode = $("#recorded-mode-button");
-    const modeBadge = $(".stream-mode-badge");
-    const quality = $('[data-action="toggle-hd"]');
     const seekInput = $("#footage-seek");
     const videoPosition = $("[data-video-position]");
     const videoDuration = $("[data-video-duration]");
-    const streamEmpty = $(".video-frame .stream-empty");
-    const videoHasSource = Boolean(video && (video.currentSrc || video.srcObject || video.hasAttribute("src")));
-    if (video) video.muted = !state.footageVolume;
-    if (streamEmpty) {
-      streamEmpty.hidden = videoHasSource;
-      const title = $("strong", streamEmpty);
-      const detail = $("small", streamEmpty);
-      if (title && !state.footageLive) title.textContent = "Recording source not configured";
-      else if (title) title.textContent = camera?.status === "offline" ? "Camera offline" : camera?.status === "maintenance" ? "Maintenance in progress" : "Stream source not configured";
-      if (detail) detail.textContent = state.footageLive ? "Video sources can be attached through the frontend stream adapter." : "Recording sources can be attached through the frontend stream adapter.";
-    }
-    if (videoPosition) videoPosition.textContent = formatVideoTime(video?.currentTime);
-    if (videoDuration) videoDuration.textContent = formatVideoTime(video?.duration);
-    if (seekInput && video) {
-      const progress = Number.isFinite(video.duration) && video.duration > 0 ? (video.currentTime / video.duration) * 100 : 0;
+    const isVideo = video?.tagName === "VIDEO";
+    const videoHasSource = Boolean(isVideo && (video.currentSrc || video.srcObject || video.hasAttribute("src")));
+    if (isVideo) video.muted = !state.footageVolume;
+    // a live stream has no fixed length: the time shows how long it has played and seeking stays off
+    const finite = isVideo && Number.isFinite(video.duration) && video.duration > 0;
+    if (videoPosition) videoPosition.textContent = isVideo ? formatVideoTime(video.currentTime) : "--:--";
+    if (videoDuration) videoDuration.textContent = finite ? formatVideoTime(video.duration) : videoHasSource && state.footageLive ? "Live" : "--:--";
+    if (seekInput) {
+      const progress = finite ? (video.currentTime / video.duration) * 100 : 0;
       state.footageProgress = progress;
       seekInput.value = String(Math.round(progress));
-      seekInput.disabled = !videoHasSource || !Number.isFinite(video.duration) || video.duration <= 0;
+      seekInput.disabled = !videoHasSource || !finite;
     }
+    if (isVideo) state.footagePlaying = videoHasSource && !video.paused;
     if (playButton) {
       playButton.innerHTML = icon(state.footagePlaying ? "pause" : "play", 17);
       playButton.setAttribute("aria-label", state.footagePlaying ? "Pause" : "Play");
     }
-    if (liveMode) liveMode.classList.toggle("selected", state.footageLive);
-    if (recordedMode) recordedMode.classList.toggle("selected", !state.footageLive);
-    if (modeBadge) modeBadge.textContent = state.footageLive ? "LIVE MODE" : `RECORDINGS · ${state.footageRange.toUpperCase()}`;
-    if (quality) quality.textContent = state.footageHD ? "HD" : "SD";
   }
 
   function exportFrame() {
-    const video = $("#camera-video");
+    const video = $(".video-frame .stream-video");
     const camera = getCamera(state.selectedCamera);
-    if (!video || video.readyState < 2 || !video.videoWidth) {
+    const width = video?.videoWidth || video?.naturalWidth;
+    const height = video?.videoHeight || video?.naturalHeight;
+    if (!video || !width || (video.tagName === "VIDEO" && video.readyState < 2)) {
       showToast("No frame available", `${camera?.id || "Camera"} has no connected video source.`);
       return;
     }
     const canvas = document.createElement("canvas");
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
+    canvas.width = width;
+    canvas.height = height;
     canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
-    canvas.toBlob((blob) => {
+    try { canvas.toBlob(saveFrame, "image/png"); } catch { showToast("Frame export blocked", "The video address does not allow copying frames (CORS)."); }
+    function saveFrame(blob) {
       if (!blob) { showToast("Frame export failed", "The attached stream did not provide an exportable frame."); return; }
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
@@ -1290,7 +1672,7 @@
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 3000);
       showToast("Frame exported", `${camera.id} frame saved as PNG.`);
-    }, "image/png");
+    }
   }
 
   function handleClick(event) {
@@ -1313,33 +1695,33 @@
       case "alert-checked": runAlertAction("checked", target.dataset.id); break;
       case "alert-auto": runAlertAction("auto", target.dataset.id); break;
       case "pick-responder": state.alertResponderId = Number(target.value); return;
-      case "toggle-theme": toggleTheme(); break;
-      case "set-theme": toggleTheme(target.dataset.theme); break;
+      case "toggle-theme": toggleTheme(null, target); break;
+      case "set-theme": toggleTheme(target.dataset.theme, target); break;
       case "toggle-notifications": state.modal = state.modal === "notifications" ? null : "notifications"; renderApp(); break;
       case "toggle-profile": state.modal = state.modal === "profile" ? null : "profile"; renderApp(); break;
-      case "mark-all-read": state.notifications.forEach((item) => item.unread = false); state.modal = "notifications"; renderApp(); showToast("You're all caught up", "All notifications have been marked as read."); break;
-      case "open-notification": { const notice = state.notifications.find((item) => item.id === target.dataset.id); if (notice) notice.unread = false; state.modal = null; const match = notice && notice.text.match(/INC-\d{8}-\d{3}/); if (match) { setPage("logs"); openIncident(match[0]); } else { renderApp(); showToast(notice?.title || "Notification", notice?.text || ""); } break; }
+      case "mark-all-read": markSeen(state.notifications.map((item) => item.id)); state.notifications.forEach((item) => item.unread = false); state.modal = "notifications"; renderApp(); showToast("You're all caught up", "All notifications have been marked as read."); break;
+      case "open-notification": { const notice = state.notifications.find((item) => item.id === target.dataset.id); if (notice) { notice.unread = false; markSeen([notice.id]); } state.modal = null; const match = notice && (notice.incidentId || notice.text.match(/INC-\d{8}-\d{3}/)?.[0]); if (match && getIncident(match)) { state.logView = "all"; setPage("logs"); openIncident(match); } else { renderApp(); showToast(notice?.title || "Notification", notice?.text || ""); } break; }
       case "open-logs": setPage("logs"); break;
       case "open-account": state.settingsTab = "Users"; setPage("settings"); break;
       case "keyboard-shortcuts": openModal("keyboard-shortcuts"); break;
       case "about": openModal("about"); break;
-      case "help": showToast("Help & support", "Open an incident record for details, or select a camera to view its feed."); break;
       case "workspace-menu": showToast("AcciSense workspace", "You are viewing the city monitoring workspace."); break;
       case "refresh-dashboard": refreshDashboard(); break;
       case "open-camera": state.selectedCamera = target.dataset.camera; state.footageLive = true; setPage("footage"); break;
-      case "select-camera": state.selectedCamera = target.dataset.camera; state.footagePlaying = false; renderPage(); break;
+      case "select-camera": state.selectedCamera = target.dataset.camera; state.footagePlaying = false; state.recordingClipId = null; renderPage(); break;
       case "camera-filter-status": state.cameraStatus = target.dataset.status; renderPage(); break;
-      case "footage-mode": { state.footageLive = target.dataset.mode === "live"; state.footagePlaying = false; streamCommand("mode", { mode: state.footageLive ? "live" : "recordings", range: state.footageRange }); syncFootageControls(); showToast(state.footageLive ? "Live mode selected" : "Recording mode selected", "Connect a stream adapter to load video for this camera."); break; }
-      case "retry-camera": { const camera = getCamera(state.selectedCamera); if (camera) { streamCommand("retry"); showToast("Reconnect requested", `${camera.id} is still marked ${camera.status} in the local fixtures.`); } break; }
-      case "toggle-play": { const video = $("#camera-video"); streamCommand(state.footagePlaying ? "pause" : "play"); if (!video || !(video.currentSrc || video.srcObject || video.hasAttribute("src"))) { showToast("No video source", "Attach a stream source to enable playback controls."); break; } if (video.paused) video.play().catch(() => showToast("Playback unavailable", "The attached video source could not be played.")); else video.pause(); break; }
+      case "footage-mode": { state.footageLive = target.dataset.mode === "live"; state.footagePlaying = false; state.recordingClipId = null; streamCommand("mode", { mode: state.footageLive ? "live" : "recordings", range: state.footageRange }); renderPage(); break; }
+      case "retry-camera": { const camera = getCamera(state.selectedCamera); if (!camera) break; streamCommand("retry"); if (isLive() && camera.streamUrl) { attachStreams(); showToast("Reconnecting", `${camera.id} stream is starting again.`); } else showToast("Nothing to reconnect", isLive() ? `${camera.id} has no stream address yet.` : `${camera.id} is still marked ${camera.status} in the local fixtures.`); break; }
+      case "toggle-play": { const video = $("#camera-video"); streamCommand(state.footagePlaying ? "pause" : "play"); if (video?.tagName !== "VIDEO" || !(video.currentSrc || video.srcObject || video.hasAttribute("src"))) { showToast("No video to play", state.footageLive ? "This camera has no playable stream right now." : "Pick a crash clip from the list."); break; } if (video.paused) video.play().catch(() => showToast("Playback unavailable", "The video could not be played.")); else video.pause(); break; }
       case "toggle-volume": { state.footageVolume = !state.footageVolume; streamCommand(state.footageVolume ? "unmute" : "mute"); syncFootageControls(); showToast(state.footageVolume ? "Audio enabled" : "Audio muted"); break; }
-      case "toggle-hd": state.footageHD = !state.footageHD; streamCommand("quality", { quality: state.footageHD ? "HD" : "SD" }); syncFootageControls(); showToast("Quality preference updated", `Requested ${state.footageHD ? "HD" : "SD"} where supported by the stream source.`); break;
+
       case "fullscreen": { const frame = $(".video-frame"); if (frame && document.fullscreenElement) document.exitFullscreen?.(); else if (frame?.requestFullscreen) frame.requestFullscreen().catch(() => { frame.classList.toggle("is-expanded"); }); else frame?.classList.toggle("is-expanded"); break; }
       case "open-camera-map": state.mapCameraId = state.selectedCamera; state.mapView = null; setPage("maps"); break;
-      case "refresh-cameras": renderPage(); showToast("Camera fixtures reloaded", "Displayed camera states come from the local fixture set."); break;
+      case "refresh-cameras": if (isLive()) { lastDataSignature = ""; loadLiveData().then(() => showToast("Cameras refreshed", `${state.cameras.length} cameras loaded from Supabase.`)); } else { renderPage(); showToast("Camera fixtures reloaded", "Displayed camera states come from the local fixture set."); } break;
       case "export-footage": exportFrame(); break;
-      case "add-camera": state.modal = "new-camera"; renderApp(); break;
-      case "camera-details": { const camera = getCamera(state.selectedCamera); showToast(`${camera.id} · ${camera.location}`, `${camera.locationDescription || camera.name} · Fixture status: ${camera.status}`); break; }
+      case "add-camera": if (window.ACCISENSE_DATA?.enabled) { if (!can("admin")) break; state.cameraEditId = null; state.modal = "camera-edit"; } else state.modal = "new-camera"; renderApp(); break;
+      case "play-clip": state.recordingClipId = target.dataset.id; renderPage(); $("#camera-video")?.play().catch(() => {}); break;
+      case "camera-details": { const camera = getCamera(state.selectedCamera); if (!camera) break; if (window.ACCISENSE_DATA?.enabled && can("admin")) { state.cameraEditId = camera.id; state.modal = "camera-edit"; renderApp(); break; } showToast(`${camera.id} · ${camera.location}`, `${camera.locationDescription || camera.name} · ${isLive() ? `${titleCase(camera.status)}${camera.streamUrl ? " · stream address set" : " · no stream address"}` : `Fixture status: ${camera.status}`}`); break; }
       case "map-camera": state.selectedCamera = target.dataset.camera; setPage("footage"); break;
       case "map-center": state.mapView = null; state.mapCameraId = null; renderPage(); break;
       case "map-responders": state.mapShowResponders = !state.mapShowResponders; renderPage(); break;
@@ -1357,17 +1739,24 @@
       case "export-csv": downloadCsv(); break;
       case "create-report": openModal("report-ready"); break;
       case "download-report": downloadCsv(); break;
+      case "print-report": window.print(); break;
       case "settings-tab": state.settingsTab = target.dataset.tab; renderPage(); break;
       case "toggle-setting": switchSetting(target.dataset.setting, !state.settings[target.dataset.setting]); break;
-      case "reset-settings": setTimeout(scheduleLiveRefresh); state.settings = { refreshInterval: "1 minute", defaultMap: "Traffic", realTimeAlerts: true, autoReports: true, videoClips: true, quietHours: false, emailAlerts: true, soundAlerts: false, twoFactor: true, compactMode: false, quietHoursStart: "22:00", quietHoursEnd: "07:00" }; safeStore.set("settings", state.settings); renderPage(); showToast("Preferences reset", "Default preferences restored."); break;
+      case "reset-settings": setTimeout(scheduleLiveRefresh); state.settings = { ...DEFAULT_SETTINGS, glassUI: state.settings.glassUI }; safeStore.set("settings", state.settings); renderPage(); showToast("Preferences reset", "Default preferences restored."); break;
       case "invite-user": state.modal = "invite-user"; renderApp(); break;
       case "close-modal": state.modal = null; renderApp(); break;
       case "toggle-integration": { const name = target.dataset.integration; state.connectedIntegrations = state.connectedIntegrations.includes(name) ? state.connectedIntegrations.filter((value) => value !== name) : [...state.connectedIntegrations, name]; safeStore.set("integrations", state.connectedIntegrations); renderPage(); showToast(state.connectedIntegrations.includes(name) ? "Demo connection enabled" : "Demo connection removed", `${name} connection state updated locally.`); break; }
       case "user-menu": { const user = state.users.find((item) => item.email === target.dataset.user); if (user?.role === "Administrator") showToast("Administrator account", "The workspace owner cannot be removed."); else if (user) { const confirmed = window.confirm(`Remove ${user.name} from this local demo workspace?`); if (confirmed) { state.users = state.users.filter((item) => item.email !== user.email); safeStore.set("users", state.users); renderPage(); showToast("Teammate removed", "The local demo list has been updated."); } } break; }
-      case "preview-notification": { state.notifications.unshift({ id: `N-${Date.now()}`, title: "Test notification", text: "Your notification preferences are working.", time: "Just now", unread: true, icon: "check" }); renderApp(); state.modal = "notifications"; renderApp(); break; }
-      case "save-quiet-hours": safeStore.set("settings", state.settings); showToast("Quiet hours saved", `${state.settings.quietHoursStart || "22:00"} to ${state.settings.quietHoursEnd || "07:00"} · Demo preference.`); break;
+      case "preview-notification": { if (state.settings.soundAlerts) playAlertTone(); if (isLive()) { showToast("Test alert", state.settings.soundAlerts ? "This is how a new high severity incident sounds and looks." : "This is how a new incident looks. Turn on sound alerts to hear a tone."); break; } state.notifications.unshift({ id: `N-${Date.now()}`, title: "Test notification", text: "Your notification preferences are working.", time: "Just now", unread: true, icon: "check" }); state.modal = "notifications"; renderApp(); break; }
+      case "save-quiet-hours": safeStore.set("settings", state.settings); showToast("Quiet hours saved", `${state.settings.quietHoursStart || "22:00"} to ${state.settings.quietHoursEnd || "07:00"} · saved in this browser.`); break;
       case "activity-details": showToast(isLive() ? "Detector notes" : "Fixture activity", isLive() ? `${state.events.length} detector notes loaded. Open an incident to see the notes around it.` : `${MOCKS.activity.length} sample activity records are displayed.`); break;
-      case "search-result": { const kind = target.dataset.kind; const id = target.dataset.id; const camera = target.dataset.camera; if (kind === "incident") { state.logSearch = id; setPage("logs"); openIncident(id); } else { state.selectedCamera = camera; setPage("footage"); } break; }
+      case "search-result": {
+        const { kind, id, camera, tab, label } = target.dataset;
+        if (kind === "incident") { state.logSearch = id; state.logView = "all"; setPage("logs"); openIncident(id); }
+        else if (kind === "setting") { state.settingsTab = tab; setPage("settings"); requestAnimationFrame(() => highlightSearchTarget(label)); }
+        else { state.selectedCamera = camera; state.recordingClipId = null; setPage("footage"); }
+        break;
+      }
       case "dismiss-toast": { const host = $("#toast-region"); if (host) host.innerHTML = ""; break; }
       case "mobile-menu": $("#sidebar")?.classList.toggle("mobile-open"); break;
       default: break;
@@ -1404,7 +1793,7 @@
     else if (target.id === "log-range") { state.logRange = target.value; state.logDate = ""; state.logPage = 1; renderPage(); }
     // BACKEND INTEGRATION: Use this ISO date value to request one day's records; keep returned rows in the shared incident shape.
     else if (target.id === "log-date") { state.logDate = target.value; state.logRange = target.value ? "All dates" : "Last 30 days"; state.logPage = 1; renderPage(); }
-    else if (target.id === "footage-range") { state.footageRange = target.value; streamCommand("range", { range: target.value }); showToast("Recording range updated", `${target.value} selected for the attached recording source.`); }
+    else if (target.id === "footage-range") { state.footageRange = target.value; state.recordingClipId = null; streamCommand("range", { range: target.value }); renderPage(); }
     else if (target.id === "footage-seek") {
       const video = $("#camera-video");
       if (video && Number.isFinite(video.duration) && video.duration > 0) {
@@ -1413,7 +1802,7 @@
       }
     }
     else if (target.matches("[data-setting-select]")) { switchSetting(target.dataset.settingSelect, target.value); }
-    else if (target.id === "chart-range") { state.chartRange = target.value; renderPage(); showToast("Chart range updated", `Showing ${target.value.toLowerCase()} of demo activity.`); }
+    else if (target.id === "chart-range") { state.chartRange = target.value; renderPage(); }
     else if (target.matches("[data-quiet-hours]")) { state.settings[target.dataset.quietHours] = target.value; }
     else if (target.matches("[data-staff-role]")) {
       const row = state.staffList?.find((r) => r.user_id === target.dataset.staffRole);
@@ -1458,6 +1847,7 @@
       handleOpsSubmit(event.target);
       return;
     }
+    if (event.target.id === "camera-edit-form") { event.preventDefault(); saveCamera(event.target); return; }
     if (event.target.id === "camera-form") {
       event.preventDefault();
       const form = event.target;
@@ -1544,6 +1934,13 @@
   let gShortcutAt = 0;
   document.addEventListener("keydown", (event) => {
     const typing = event.target.matches?.("input, textarea, select, [contenteditable='true']");
+    // search results: Enter opens the first one, arrow keys move between them
+    const results = $$("#search-results:not([hidden]) button");
+    if (results.length && (event.target.id === "global-search" || event.target.closest?.("#search-results")) && ["ArrowDown", "ArrowUp", "Enter"].includes(event.key)) {
+      const at = results.indexOf(event.target);
+      if (event.key === "Enter" && at < 0) { event.preventDefault(); results[0].click(); return; }
+      if (event.key !== "Enter") { event.preventDefault(); (event.key === "ArrowDown" ? results[Math.min(at + 1, results.length - 1)] : at <= 0 ? $("#global-search") : results[at - 1]).focus(); return; }
+    }
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") { event.preventDefault(); $("#global-search")?.focus(); }
     else if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "l") { event.preventDefault(); toggleTheme(); }
     else if (!typing && !event.metaKey && !event.ctrlKey && event.key.toLowerCase() === "g") { gShortcutAt = Date.now(); }

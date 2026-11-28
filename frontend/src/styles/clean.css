@@ -1295,7 +1295,7 @@ body[data-theme="dark"] .leaflet-tile-pane {
   .nav-count { font-size: 12px; }
   .sidebar-footer { font-size: 12px; }
   .search-result-label { font-size: 11px; }
-  .search-results > button small { font-size: 12px; }
+  .search-results button small { font-size: 12px; }
   .result-type { font-size: 12px; }
   .popover-head > div span { font-size: 12px; }
   .text-button { font-size: 12px; }
@@ -1767,3 +1767,236 @@ body[data-theme="dark"].scrolled .topbar { box-shadow: 0 10px 30px rgba(0, 0, 0,
 
 /* thin scrollbars that match the surfaces */
 * { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--text) 22%, transparent) transparent; }
+
+/* ---- theme switch: the new theme spreads from the button in a circle (View Transitions; app.js runs the clip) ---- */
+::view-transition-old(root), ::view-transition-new(root) { animation: none; mix-blend-mode: normal; }
+.theme-button .icon { transition: transform .45s var(--ease); }
+.theme-button:hover .icon { transform: rotate(-24deg); }
+
+/* ---- navigation: one ink pill slides to the page you open ---- */
+body[data-theme] .app-shell .sidebar .primary-nav { position: relative; }
+.nav-indicator {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  border-radius: 14px;
+  background: var(--text);
+  pointer-events: none;
+  transition: transform .42s var(--ease), width .42s var(--ease), height .42s var(--ease), opacity .2s var(--ease);
+}
+.nav-indicator.instant { transition: none; }
+body[data-theme] .app-shell .sidebar .nav-link { position: relative; z-index: 1; }
+body[data-theme] .app-shell .sidebar :is(.nav-link.active, .nav-link.active:hover) {
+  background: transparent;
+  transition: color .3s var(--ease) .05s, background-color .18s var(--ease);
+}
+body[data-theme] .app-shell .sidebar .nav-link .icon { transition: transform .3s var(--ease); }
+body[data-theme] .app-shell .sidebar .nav-link:not(.active):hover .icon { transform: translateX(2px); }
+body[data-theme] .app-shell .sidebar .nav-link.active .icon { animation: navNudge .45s var(--ease); }
+@keyframes navNudge {
+  0% { transform: scale(.82); }
+  60% { transform: scale(1.08); }
+  100% { transform: none; }
+}
+@media (max-width: 760px) {
+  .sidebar { transition: transform .32s var(--ease), box-shadow .32s var(--ease); }
+  .sidebar:not(.mobile-open) { box-shadow: none; }
+}
+
+/* ---- search: results grouped by where they open ---- */
+.search-results { max-height: min(70vh, 560px); overflow-y: auto; animation: searchIn .18s var(--ease) both; }
+@keyframes searchIn {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: none; }
+}
+.search-group + .search-group { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--line-soft); }
+.search-results .search-result-label { padding: 8px 9px 4px; color: var(--muted); font-size: 12px; font-weight: 600; }
+.search-results button:focus-visible { outline: 0; background: var(--surface-2); }
+.search-results .result-go { flex: none; color: var(--muted); opacity: 0; transform: translateX(-4px); transition: opacity .18s var(--ease), transform .18s var(--ease); }
+.search-results button:is(:hover, :focus-visible) .result-go { opacity: 1; transform: none; }
+.result-setting { color: var(--accent-text); background: color-mix(in srgb, var(--accent) 22%, transparent); }
+.result-page { color: var(--text-2); background: var(--surface-2); }
+.search-hit { border-radius: 14px; animation: searchHit 2.3s var(--ease); }
+@keyframes searchHit {
+  0%, 35% { background-color: color-mix(in srgb, var(--accent) 18%, var(--surface)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-text) 40%, transparent); }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+
+/* ---- incident report ---- */
+.modal-card.report-modal {
+  display: flex;
+  flex-direction: column;
+  width: min(760px, 100%);
+  max-height: min(88vh, 920px);
+  padding: 0;
+  overflow: hidden;
+  border-radius: 24px;
+  box-shadow: 0 30px 80px rgba(16, 20, 24, .22);
+}
+.report-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 24px 26px 18px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.report-head h2 { margin: 4px 0 6px; font-size: 26px; font-weight: 600; letter-spacing: -.03em; }
+.report-head p { margin: 0; color: var(--text-2); font-size: 13px; }
+.report-body { display: grid; gap: 14px; padding: 20px 26px; overflow-y: auto; }
+.report-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.report-kpi {
+  display: grid;
+  gap: 4px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface-2);
+}
+.report-kpi span { color: var(--text-2); font-size: 12px; font-weight: 500; }
+.report-kpi strong { font-size: 30px; font-weight: 600; letter-spacing: -.04em; line-height: 1.1; }
+.report-kpi small { color: var(--muted); font-size: 11.5px; line-height: 1.35; }
+.report-kpi.tone-high strong { color: var(--red); }
+.report-kpi.tone-open { border-color: color-mix(in srgb, var(--accent-text) 35%, var(--line)); background: color-mix(in srgb, var(--accent) 14%, var(--surface)); }
+.report-block { padding: 16px 18px; border: 1px solid var(--line); border-radius: 16px; }
+.report-block h3 { margin: 0 0 12px; color: var(--text); font-size: 13px; font-weight: 600; }
+.severity-bar { display: flex; gap: 3px; height: 12px; overflow: hidden; border-radius: 6px; background: var(--surface-3); }
+.severity-bar span { min-width: 6px; border-radius: 3px; transform-origin: left; animation: barGrow .7s var(--ease) both; }
+.severity-bar .sev-high { background: var(--red); }
+.severity-bar .sev-moderate { background: var(--amber); }
+.severity-bar .sev-low { background: var(--green); }
+@keyframes barGrow { from { transform: scaleX(0); } }
+.severity-legend { display: flex; flex-wrap: wrap; gap: 8px 22px; margin-top: 12px; color: var(--text-2); font-size: 12.5px; }
+.severity-legend span { display: inline-flex; align-items: center; gap: 7px; }
+.severity-legend b { color: var(--text); font-weight: 600; }
+.severity-legend small { color: var(--muted); }
+.report-columns { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 14px; }
+.report-trend { display: flex; align-items: flex-end; gap: 3px; height: 96px; }
+.report-trend span {
+  flex: 1;
+  height: var(--h);
+  min-height: 3px;
+  border-radius: 4px 4px 2px 2px;
+  background: var(--accent-text);
+  transform-origin: bottom;
+  animation: trendGrow .6s var(--ease) both;
+}
+body[data-theme="dark"] .report-trend span { background: var(--accent); }
+.report-trend span.zero { background: var(--surface-3); }
+@keyframes trendGrow { from { transform: scaleY(0); } }
+.report-axis { display: flex; justify-content: space-between; margin-top: 8px; color: var(--muted); font-size: 11.5px; }
+.report-places { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.report-places li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 10px; font-size: 12.5px; }
+.report-places li span { overflow: hidden; color: var(--text); text-overflow: ellipsis; white-space: nowrap; }
+.report-places li b { font-weight: 600; }
+.report-places li i {
+  grid-column: 1 / -1;
+  width: var(--w);
+  height: 5px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--text) 70%, transparent);
+  transform-origin: left;
+  animation: barGrow .7s var(--ease) both;
+}
+.report-statuses { display: flex; flex-wrap: wrap; gap: 8px; }
+.report-statuses > span { display: inline-flex; align-items: center; gap: 8px; padding: 5px 10px 5px 5px; border: 1px solid var(--line); border-radius: 999px; font-size: 12.5px; }
+.report-statuses b { font-weight: 600; }
+.report-empty { padding: 40px 10px; }
+.report-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 16px 26px;
+  border-top: 1px solid var(--line-soft);
+  background: var(--surface-2);
+}
+.report-actions > span { flex: 1; color: var(--muted); font-size: 12px; }
+@media (max-width: 700px) {
+  .report-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .report-columns { grid-template-columns: 1fr; }
+  .report-actions { flex-wrap: wrap; }
+  .report-actions > span { flex-basis: 100%; }
+}
+@media print {
+  body:has(.report-modal) :is(#app, .toast-region) { display: none !important; }
+  body:has(.report-modal) .modal-backdrop { position: static; padding: 0; background: none; backdrop-filter: none; }
+  .modal-card.report-modal { width: 100%; max-height: none; overflow: visible; border: 0; box-shadow: none; }
+  .report-body { overflow: visible; }
+  .report-actions, .report-head .icon-button { display: none; }
+  .report-kpi, .report-block { break-inside: avoid; }
+  .report-modal * { animation: none !important; }
+}
+
+/* ---- footage: live streams and crash clips ---- */
+.stream-surface img.stream-video { object-fit: contain; }
+.clip-list { display: grid; gap: 10px; margin-top: 14px; }
+.clip-list-head { display: flex; align-items: baseline; justify-content: space-between; }
+.clip-list-head strong { font-size: 13px; font-weight: 600; }
+.clip-list-head small { color: var(--muted); font-size: 12px; }
+.clip-items { display: flex; gap: 8px; padding-bottom: 4px; overflow-x: auto; }
+.clip-item {
+  display: grid;
+  flex: none;
+  gap: 6px;
+  justify-items: start;
+  min-width: 150px;
+  padding: 10px 12px;
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color .18s var(--ease), background-color .18s var(--ease), transform .18s var(--ease);
+}
+.clip-item:hover { transform: translateY(-1px); border-color: color-mix(in srgb, var(--text) 25%, var(--line)); }
+.clip-item.selected { border-color: var(--accent-text); background: color-mix(in srgb, var(--accent) 14%, var(--surface)); }
+.clip-time { font-size: 12.5px; font-weight: 600; }
+.clip-item small { color: var(--muted); font-size: 11px; }
+.form-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.field-hint { color: var(--muted); font-size: 11.5px; font-weight: 400; line-height: 1.4; }
+#camera-edit-form { display: grid; gap: 14px; }
+.integration-state .status-dot { width: 7px; height: 7px; }
+.integration-card-footer { gap: 10px; }
+.beta-tag {
+  display: inline-block;
+  margin-right: 4px;
+  padding: 1px 7px;
+  color: var(--accent-ink);
+  border-radius: 999px;
+  background: var(--accent);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+/* ---- glass interface (beta, Settings > Appearance): frosted sidebar, top bar and menus over a softly tinted canvas ---- */
+body.glass-ui {
+  background:
+    radial-gradient(1100px 700px at -10% -20%, color-mix(in srgb, var(--accent) 30%, transparent), transparent 60%),
+    radial-gradient(900px 700px at 110% 120%, color-mix(in srgb, #7cc6d6 26%, transparent), transparent 60%),
+    var(--bg);
+  background-attachment: fixed;
+}
+body.glass-ui .app-shell :is(.sidebar, .topbar),
+body.glass-ui :is(.popover, .search-results) {
+  border: 1px solid color-mix(in srgb, #ffffff 55%, transparent);
+  background: color-mix(in srgb, var(--surface) 58%, transparent);
+  box-shadow: 0 1px 0 color-mix(in srgb, #ffffff 60%, transparent) inset, 0 18px 50px rgba(20, 28, 32, .10);
+  -webkit-backdrop-filter: blur(22px) saturate(170%);
+  backdrop-filter: blur(22px) saturate(170%);
+}
+body.glass-ui[data-theme="dark"] .app-shell :is(.sidebar, .topbar),
+body.glass-ui[data-theme="dark"] :is(.popover, .search-results) {
+  border-color: color-mix(in srgb, #ffffff 10%, transparent);
+  background: color-mix(in srgb, var(--surface) 52%, transparent);
+  box-shadow: 0 1px 0 color-mix(in srgb, #ffffff 8%, transparent) inset, 0 18px 50px rgba(0, 0, 0, .35);
+}
+body.glass-ui[data-theme] .app-shell .sidebar { background: color-mix(in srgb, var(--surface) 55%, transparent); }
+body.glass-ui .app-shell .sidebar .nav-link:not(.active):hover { background: color-mix(in srgb, var(--surface) 60%, transparent); }
+body.glass-ui .global-search-wrap { background: color-mix(in srgb, var(--surface) 50%, transparent); }
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  body.glass-ui .app-shell :is(.sidebar, .topbar), body.glass-ui :is(.popover, .search-results) { background: var(--surface); }
+}
+/* menus sit over busy content: keep them frostier than the bars so their text stays readable */
+body.glass-ui[data-theme] :is(.popover, .search-results) { background: color-mix(in srgb, var(--surface) 84%, transparent); }

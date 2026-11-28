@@ -523,7 +523,7 @@ kbd {
   letter-spacing: 1px;
 }
 
-.search-results > button {
+.search-results button {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -537,7 +537,7 @@ kbd {
   text-align: left;
 }
 
-.search-results > button:hover {
+.search-results button:hover {
   background: var(--surface-2);
 }
 
@@ -559,23 +559,23 @@ kbd {
   background: rgba(137, 183, 197, .1);
 }
 
-.search-results > button > span:nth-child(2) {
+.search-results button > span:nth-child(2) {
   flex: 1;
   min-width: 0;
 }
 
-.search-results > button strong, .search-results > button small {
+.search-results button strong, .search-results button small {
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.search-results > button strong {
+.search-results button strong {
   font-size: 11px;
 }
 
-.search-results > button small {
+.search-results button small {
   padding-top: 2px;
   color: var(--text-2);
   font-size: 10px;
