@@ -22,6 +22,15 @@ if (-not (Test-Path $exe)) {
 
 $python = Join-Path (Split-Path $here) "venv\Scripts\python.exe"
 if (-not (Test-Path $python)) { $python = "python" }
+# the sync script needs the "requests" package (the detector's venv has it; a plain Python may not)
+$ErrorActionPreference = "Continue"     # Windows PowerShell turns a program's stderr into a fatal error under "Stop"
+& $python -c "import requests" *> $null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "Installing the Python package 'requests' (needed once)..."
+    & $python -m pip install --quiet --disable-pip-version-check requests *> $null
+    if ($LASTEXITCODE -ne 0) { throw "Could not install 'requests'. Run: $python -m pip install requests" }
+}
+$ErrorActionPreference = "Stop"
 
 $mtx = Start-Process $exe -ArgumentList "`"$(Join-Path $here 'mediamtx.yml')`"" -WorkingDirectory $here -PassThru -WindowStyle Minimized
 Write-Host "MediaMTX started (pid $($mtx.Id)). HLS on http://127.0.0.1:8888, API on 127.0.0.1:9997."

@@ -15,14 +15,16 @@ Run:  python stream_gateway.py            (keeps running; Ctrl+C stops)
       python stream_gateway.py --once     (one pass, then exit: for testing)
 """
 import argparse
+import hashlib
 import json
 import os
+import re
 import secrets
 import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import requests
 
@@ -95,6 +97,25 @@ def now_iso():
     return datetime.now(timezone.utc).isoformat()
 
 
+RTSP_URL = re.compile(r"^(rtsps?)://(?:(.*)@)?([^@/]+)(/.*)?$", re.I)
+
+
+def normalize_rtsp(url):
+    """Percent-encode the username and password, so a password typed as-is ("p@ss#1") still works.
+    Already-encoded credentials stay as they are. The host is whatever follows the last "@"."""
+    match = RTSP_URL.match(url.strip())
+    if not match or match.group(2) is None:
+        return url.strip()
+    scheme, userinfo, host, path = match.groups()
+    user, sep, password = userinfo.partition(":")
+    encode = lambda part: quote(unquote(part), safe="")
+    return f"{scheme}://{encode(user)}{sep}{encode(password) if sep else ''}@{host}{path or ''}"
+
+
+def fingerprint(conf):
+    return hashlib.sha256(json.dumps(conf, sort_keys=True).encode()).hexdigest()[:16]
+
+
 def sync(db, mtx, state, log):
     settings = (db.get("alert_settings", "select=stream_gateway_url&id=eq.1") or [{}])[0]
     gateway = (settings.get("stream_gateway_url") or "").rstrip("/")
@@ -105,22 +126,26 @@ def sync(db, mtx, state, log):
     for cam in sources:
         streams.setdefault(cam, f"{cam}-{secrets.token_hex(6)}")
 
-    # 1. MediaMTX paths: add new cameras, update changed ones, remove cameras that lost their RTSP address
+    # 1. MediaMTX paths: add new cameras, update changed ones, remove cameras that lost their RTSP address.
+    # MediaMTX hides passwords when it lists its config, so what was sent is remembered as a fingerprint instead.
+    applied = state.setdefault("applied", {})      # stream name -> fingerprint of the settings last sent
     configured = mtx.configured()
     wanted = {}
     for cam, src in sources.items():
-        wanted[streams[cam]] = {"source": src["rtsp_url"], "sourceOnDemand": False,   # always pulling: status is real
+        wanted[streams[cam]] = {"source": normalize_rtsp(src["rtsp_url"]), "sourceOnDemand": False,   # always pulling: status is real
                                 "rtspTransport": "tcp" if src.get("rtsp_tcp", True) else "automatic"}
     for name, conf in wanted.items():
-        current = configured.get(name)
-        if current is None:
+        sent = fingerprint(conf)
+        if name not in configured:                 # new, or MediaMTX restarted and forgot it
             mtx.call("POST", f"/v3/config/paths/add/{quote(name)}", conf)
             log(f"added {name}")
-        elif any(current.get(k) != v for k, v in conf.items()):
+        elif applied.get(name) != sent:
             mtx.call("PATCH", f"/v3/config/paths/patch/{quote(name)}", conf)
             log(f"updated {name}")
+        applied[name] = sent
     for cam in [c for c in streams if c not in sources]:
         name = streams.pop(cam)
+        applied.pop(name, None)
         if name in configured:
             mtx.call("DELETE", f"/v3/config/paths/delete/{quote(name)}")
             log(f"removed {name}")

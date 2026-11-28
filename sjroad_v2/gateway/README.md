@@ -21,14 +21,16 @@ camera --RTSP--> MediaMTX (this PC) --HLS--> Tailscale Funnel (HTTPS) --> dashbo
 
 ## Run
 
-From the `sjroad_v2` folder:
+Double-click `gateway\start_gateway.bat`, or run it from the `sjroad_v2` folder:
 
 ```powershell
-.\gateway\start_gateway.ps1
+.\gateway\start_gateway.bat
 ```
 
+(The `.bat` starts `start_gateway.ps1`. Windows blocks `.ps1` files by default, and the `.bat` gets past that for this run only.)
+
 - **First run:** it downloads MediaMTX v1.21.4 and checks its SHA-256 before installing it.
-- **Every run:** it starts MediaMTX and `stream_gateway.py`. Ctrl+C stops both.
+- **Every run:** it starts MediaMTX and `stream_gateway.py`, installing the Python package `requests` first if it is missing. Ctrl+C stops both.
 
 ## Add a camera
 

@@ -37,5 +37,6 @@ rtsp: false
 rtmp: false
 webrtc: false
 srt: false
+moq: false                  # Media over QUIC (new in v1.21, on by default): unused, and it listens on every network
 
 paths: {}
