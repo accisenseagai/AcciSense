@@ -1,6 +1,7 @@
-"""Builds the two downloads into gateway\\dist (and copies them to the dashboard's downloads folder if it is next door):
-  AcciSense-Camera-Relay-Mac.zip     for a teammate's Mac next to a far camera (mac-relay\\)
+"""Builds the downloads into gateway\\dist (and copies them to the dashboard's downloads folder if it is next door):
+  AcciSense-Camera-Relay-Mac.zip     for a teammate's Mac next to a far camera (mac-relay\\; the DMG app replaces it)
   AcciSense-Gateway-Windows.zip      accisense-gateway.exe + README.txt
+  AcciSense-Relay-Windows.zip        "AcciSense Relay.exe" (app\\target\\release\\accisense-relay.exe) + README.txt, for a teammate's PC
 Run from sjroad_v2:  venv\\Scripts\\python.exe gateway\\make_zips.py
 The Mac script gets Unix permissions (rwxr-xr-x) and LF line endings in the zip, which a zip made by Windows lacks."""
 import shutil
@@ -41,14 +42,19 @@ def main():
             "It then streams every camera to the dashboard and scans them for accidents. Keep the window open.\r\n\r\n"
             "Run anywhere else, it still streams the cameras but cannot scan them (no detector there).\r\n"
             "Windows SmartScreen may warn the first time (the exe is not signed): More info > Run anyway.\r\n"))
-    for path in (mac, win):
+    relay = DIST / "AcciSense-Relay-Windows.zip"
+    with zipfile.ZipFile(relay, "w") as z:
+        add(z, HERE / "app" / "target" / "release" / "accisense-relay.exe", "AcciSense Relay/AcciSense Relay.exe")
+        info = zipfile.ZipInfo("AcciSense Relay/README.txt", date_time=(2026, 11, 29, 12, 0, 0))
+        z.writestr(info, (HERE / "relay-windows-README.txt").read_text(encoding="utf-8").replace(chr(10), chr(13) + chr(10)))
+    for path in (mac, win, relay):
         names = zipfile.ZipFile(path).namelist()
         assert not any(n.endswith(("supabase.env", "gateway_state.json", "mediamtx.log", "camera.txt")) for n in names), names
         print(f"{path.name}: {path.stat().st_size / 1e6:.1f} MB  {names}")
     site = HERE.parents[1] / "FrontEnd (sjroad_v2)" / "downloads"
     if site.parent.exists():
         site.mkdir(exist_ok=True)
-        for path in (mac, win):
+        for path in (mac, win, relay):
             shutil.copy2(path, site / path.name)
         print(f"copied to {site}")
 

@@ -11,11 +11,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{env, fs, thread};
 
-use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
+use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
+use crate::rtsp::normalize_rtsp;
 use crate::scan::Scanner;
 
 const MTX_VERSION: &str = "v1.21.4";
@@ -639,26 +640,6 @@ pub fn path_part(text: &str) -> String {
     utf8_percent_encode(text, UNRESERVED).to_string()
 }
 
-/// Percent-encodes the user name and password, so a password typed as-is ("p@ss#1") still works. Already-encoded
-/// credentials stay as they are. The host is whatever follows the last "@".
-fn normalize_rtsp(url: &str) -> String {
-    let url = url.trim();
-    let lower = url.to_ascii_lowercase();
-    let Some(scheme_len) = ["rtsp://", "rtsps://"].iter().find(|s| lower.starts_with(**s)).map(|s| s.len()) else { return url.to_string() };
-    let rest = &url[scheme_len..];
-    let Some(at) = rest.rfind('@') else { return url.to_string() };
-    let (userinfo, host_path) = (&rest[..at], &rest[at + 1..]);
-    if host_path.split('/').next().unwrap_or("").is_empty() {
-        return url.to_string();
-    }
-    let encode = |part: &str| path_part(&percent_decode_str(part).decode_utf8_lossy());
-    let credentials = match userinfo.split_once(':') {
-        Some((user, password)) => format!("{}:{}", encode(user), encode(password)),
-        None => encode(userinfo),
-    };
-    format!("{}{credentials}@{host_path}", &url[..scheme_len])
-}
-
 /// The camera's own connection, from MediaMTX's RTSP counters: state, last error, bitrate and packet loss since the
 /// previous reading.
 fn link_stats(http: &ureq::Agent, name: &str, state: &mut State) -> Value {
@@ -842,15 +823,6 @@ fn sync(db: &Supabase, http: &ureq::Agent, checker: &ureq::Agent, st: &mut State
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn rtsp_passwords_are_encoded_once() {
-        assert_eq!(normalize_rtsp("rtsp://admin:p@ss#1@192.168.1.64:554/Streaming/101"), "rtsp://admin:p%40ss%231@192.168.1.64:554/Streaming/101");
-        assert_eq!(normalize_rtsp("rtsp://admin:p%40ss@cam/x"), "rtsp://admin:p%40ss@cam/x");
-        assert_eq!(normalize_rtsp("RTSP://u@cam:554"), "RTSP://u@cam:554");
-        assert_eq!(normalize_rtsp(" rtsp://cam/stream "), "rtsp://cam/stream");
-        assert_eq!(normalize_rtsp("rtsp://user:pw@/nohost"), "rtsp://user:pw@/nohost");
-    }
 
     #[test]
     fn fingerprint_ignores_key_order() {

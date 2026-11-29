@@ -14,7 +14,9 @@
 
 mod core;
 mod gui;
+mod rtsp;
 mod scan;
+mod theme;
 
 use std::sync::{Arc, Mutex};
 

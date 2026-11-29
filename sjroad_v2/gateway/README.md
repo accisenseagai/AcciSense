@@ -36,7 +36,7 @@ From a terminal:
 .\gateway\accisense-gateway.exe --no-tailscale  # keep the address set in the dashboard (for example a Cloudflare Tunnel)
 ```
 
-## A camera somewhere else (teammate's Mac)
+## A camera somewhere else (teammate's Mac or Windows PC)
 
 1. In the Tailscale admin page, invite the teammate's email to your tailnet (Users > Invite).
 2. Send them the Mac app, `AcciSense-Relay.dmg` (dashboard: Settings › Integrations › Camera gateway › "Camera relay for Mac", or https://github.com/accisenseagai/Accisense/releases/download/mac-relay-latest/AcciSense-Relay.dmg). They drag it to Applications and open it (the first time: System Settings › Privacy & Security › Open Anyway, because it is not signed by Apple). Its window walks them through Tailscale and asks for the camera's RTSP address. The MediaMTX inside the app then pulls the camera and offers it on their Tailscale address only.
@@ -44,6 +44,10 @@ From a terminal:
 4. Paste that address as the camera's RTSP address in the dashboard (Footage › camera settings). The laptop's gateway pulls it, shows it on the dashboard and scans it.
 
 The relay keeps the Mac awake while it runs. The window must stay open. Its settings live in `~/Library/Application Support/AcciSense Relay`.
+
+On Windows they use `AcciSense-Relay-Windows.zip` instead (`AcciSense Relay.exe`, source `gatewaypp\srcelay.rs`, same steps and window). It downloads MediaMTX once, keeps the PC awake while relaying, and keeps its settings in `%LOCALAPPDATA%\AcciSense Relay`. Its end-to-end test: `RELAY_TEST_CAMERA=rtsp://... cargo test --release --bin accisense-relay -- --ignored`.
+
+Both relay apps and the gateway have a System / Light / Dark switch at the top right.
 
 The Mac app's source is `gateway\mac-app` (SwiftUI). It cannot be built on Windows: every push that changes it is built, self-tested, launched and packed into the DMG on a GitHub Mac runner (`.github/workflows/mac-relay.yml`), which publishes it as the release `mac-relay-latest`. A failed build publishes its log as the pre-release `mac-relay-ci-log`. The older double-click script (`gateway\mac-relay`, in `AcciSense-Camera-Relay-Mac.zip`) still works and uses the same settings folder.
 

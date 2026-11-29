@@ -287,17 +287,34 @@ final class Relay: ObservableObject {
 
 // MARK: - look (matches the AcciSense dashboard)
 
+extension NSColor {
+    convenience init(hex: UInt32) { self.init(srgbRed: CGFloat(hex >> 16 & 0xff) / 255, green: CGFloat(hex >> 8 & 0xff) / 255, blue: CGFloat(hex & 0xff) / 255, alpha: 1) }
+}
+
 extension Color {
-    init(hex: UInt32) { self.init(red: Double(hex >> 16 & 0xff) / 255, green: Double(hex >> 8 & 0xff) / 255, blue: Double(hex & 0xff) / 255) }
-    static let page = Color(hex: 0xEDF2EF)
-    static let ink = Color(hex: 0x161B18)
-    static let muted = Color(hex: 0x5F6B64)
-    static let lime = Color(hex: 0xD9FA57)
-    static let limeInk = Color(hex: 0x1D2606)
-    static let good = Color(hex: 0x22A05A)
-    static let warn = Color(hex: 0xE19614)
-    static let bad = Color(hex: 0xD23C32)
-    static let tile = Color(hex: 0x1F2421)
+    /// The dashboard's light colour, or its dark one when the window is dark (follows the theme switch / macOS).
+    static func themed(_ light: UInt32, _ dark: UInt32) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(hex: dark) : NSColor(hex: light)
+        })
+    }
+    static let page = themed(0xEDF2EF, 0x0C171B)
+    static let card = themed(0xFFFFFF, 0x132328)
+    static let field = themed(0xF4F8F6, 0x172A30)
+    static let line = themed(0xE2EAE6, 0x293B40)
+    static let ink = themed(0x10201A, 0xE8F1EF)
+    static let muted = themed(0x4F635C, 0xA1B1AF)
+    static let lime = themed(0xD9FA57, 0xD9FA57)
+    static let limeInk = themed(0x1D2606, 0x1A2B27)
+    static let good = themed(0x15965F, 0x3DDC84)
+    static let warn = themed(0xC98A2F, 0xF0B54A)
+    static let bad = themed(0xD9534F, 0xF06B63)
+    static let tile = themed(0x1F2421, 0x1F2421)
+}
+
+/// "system", "light" or "dark": the whole app's appearance (nil = follow macOS).
+func applyTheme(_ theme: String) {
+    NSApp.appearance = theme == "light" ? NSAppearance(named: .aqua) : theme == "dark" ? NSAppearance(named: .darkAqua) : nil
 }
 
 struct Card<Content: View>: View {
@@ -307,8 +324,8 @@ struct Card<Content: View>: View {
         VStack(alignment: .leading, spacing: 10) { content }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 16).fill(Color.white))
-            .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.black.opacity(0.06)))
+            .background(RoundedRectangle(cornerRadius: 16).fill(Color.card))
+            .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.line))
     }
 }
 
@@ -319,8 +336,8 @@ struct LimeButton: ButtonStyle {
             .font(.system(size: 13, weight: .semibold))
             .padding(.horizontal, 14).padding(.vertical, 8)
             .foregroundColor(secondary ? .ink : .limeInk)
-            .background(Capsule().fill(secondary ? Color.page : Color.lime))
-            .overlay(Capsule().stroke(Color.black.opacity(secondary ? 0.08 : 0)))
+            .background(Capsule().fill(secondary ? Color.field : Color.lime))
+            .overlay(Capsule().stroke(secondary ? Color.line : Color.clear))
             .opacity(configuration.isPressed ? 0.75 : 1)
     }
 }
@@ -337,7 +354,7 @@ struct StepRow<Extra: View>: View {
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             ZStack {
-                Circle().fill(done ? Color.good : Color.page).frame(width: 28, height: 28)
+                Circle().fill(done ? Color.good : Color.field).frame(width: 28, height: 28)
                 if done { Image(systemName: "checkmark").font(.system(size: 12, weight: .bold)).foregroundColor(.white) }
                 else { Text("\(number)").font(.system(size: 13, weight: .bold)).foregroundColor(.muted) }
             }
@@ -354,6 +371,7 @@ struct StepRow<Extra: View>: View {
 struct ContentView: View {
     @EnvironmentObject var relay: Relay
     @State private var showLog = false
+    @AppStorage("theme") private var theme = "system"
 
     var banner: (String, String, Color) {
         switch relay.state {
@@ -402,6 +420,16 @@ struct ContentView: View {
                 Text("AcciSense Camera Relay").font(.system(size: 20, weight: .bold)).foregroundColor(.ink)
                 Text("Every second seen, every life matters.").font(.system(size: 12)).foregroundColor(.muted)
             }
+            Spacer()
+            Picker("Theme", selection: $theme) {
+                Text("System").tag("system")
+                Text("Light").tag("light")
+                Text("Dark").tag("dark")
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 210)
+            .onChange(of: theme) { applyTheme($0) }
         }
     }
 
@@ -465,7 +493,7 @@ struct ContentView: View {
                 Button(relay.copied ? "Copied" : "Copy") { relay.copyAddress() }.buttonStyle(LimeButton())
             }
             .padding(10)
-            .background(RoundedRectangle(cornerRadius: 10).fill(Color.page))
+            .background(RoundedRectangle(cornerRadius: 10).fill(Color.field))
             Text("It works only inside the AcciSense tailnet. If macOS asks whether \"mediamtx\" may accept incoming connections, click Allow.")
                 .font(.system(size: 11)).foregroundColor(.muted).fixedSize(horizontal: false, vertical: true)
         }
@@ -493,7 +521,10 @@ struct RelayApp: App {
         WindowGroup("AcciSense Camera Relay") {
             ContentView()
                 .environmentObject(relay)
-                .onAppear { delegate.relay = relay }
+                .onAppear {
+                    delegate.relay = relay
+                    applyTheme(UserDefaults.standard.string(forKey: "theme") ?? "system")
+                }
         }
         .windowResizability(.contentMinSize)
     }

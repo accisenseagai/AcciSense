@@ -17,7 +17,16 @@ percent-encoding = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 eframe = { version = "0.33", default-features = false, features = ["default_fonts", "glow"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Console"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Console", "Win32_System_Power"] }
+
+# the gateway (src/main.rs) and the camera relay for a teammate's PC (src/relay.rs; shipped as "AcciSense Relay.exe")
+[[bin]]
+name = "accisense-gateway"
+path = "src/main.rs"
+
+[[bin]]
+name = "accisense-relay"
+path = "src/relay.rs"
 
 [profile.release]
 opt-level = "s"
