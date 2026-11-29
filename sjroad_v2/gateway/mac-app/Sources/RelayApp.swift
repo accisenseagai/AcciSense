@@ -1,0 +1,500 @@
+// AcciSense Camera Relay for macOS.
+//
+// For a camera that only this Mac can reach: the bundled MediaMTX pulls the camera's RTSP stream and offers it
+// again on this Mac's Tailscale address only (not on the local network, not on the internet). The AcciSense
+// laptop, in the same tailnet, pulls it from there for the dashboard and the accident scanner.
+//
+// The window walks through Tailscale (installed, signed in) and the camera's RTSP address, keeps the Mac awake
+// while relaying, and shows the address to send with a Copy button. Settings live in
+// ~/Library/Application Support/AcciSense Relay (the same files the older .command script used).
+//
+// `AcciSense Relay --selftest` checks the RTSP address handling and the bundled MediaMTX, then exits (used by CI).
+
+import AppKit
+import SwiftUI
+
+let tailscaleCLI = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+let relayPort = 8554
+let supportDir: URL = {
+    let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("AcciSense Relay")
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    return dir
+}()
+
+// MARK: - pure helpers (checked by --selftest)
+
+/// Percent-encodes the user name and password, so a password typed as-is ("p@ss#1") still works. Already-encoded
+/// credentials stay as they are. The host is whatever follows the last "@". Same rule as the Windows gateway.
+func normalizeRTSP(_ raw: String) -> String {
+    let url = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    let lower = url.lowercased()
+    guard let scheme = ["rtsp://", "rtsps://"].first(where: { lower.hasPrefix($0) }) else { return url }
+    let rest = String(url.dropFirst(scheme.count))
+    guard let at = rest.lastIndex(of: "@") else { return url }
+    let userinfo = String(rest[..<at])
+    let hostPath = String(rest[rest.index(after: at)...])
+    if hostPath.split(separator: "/", omittingEmptySubsequences: false).first?.isEmpty ?? true { return url }
+    let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+    func encode(_ s: String) -> String { (s.removingPercentEncoding ?? s).addingPercentEncoding(withAllowedCharacters: unreserved) ?? s }
+    let credentials: String
+    if let colon = userinfo.firstIndex(of: ":") {
+        credentials = encode(String(userinfo[..<colon])) + ":" + encode(String(userinfo[userinfo.index(after: colon)...]))
+    } else {
+        credentials = encode(userinfo)
+    }
+    return String(url.prefix(scheme.count)) + credentials + "@" + hostPath
+}
+
+/// "rtsp://admin:secret@cam" -> "rtsp://***@cam": never show the camera password in the log.
+func hidePassword(_ text: String) -> String {
+    text.replacingOccurrences(of: #"(rtsps?://)[^@/ ]*@"#, with: "$1***@", options: .regularExpression)
+}
+
+func yamlQuoted(_ s: String) -> String {
+    "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+}
+
+func mediamtxConfig(listen: String, stream: String, source: String) -> String {
+    """
+    # written by AcciSense Relay on every start
+    logLevel: info
+    api: false
+    metrics: false
+    pprof: false
+    playback: false
+    hls: false
+    webrtc: false
+    rtmp: false
+    srt: false
+    moq: false
+    rtsp: true
+    rtspAddress: \(listen):\(relayPort)
+    rtspTransports: [tcp]
+    authMethod: internal
+    authInternalUsers:
+      - user: any
+        pass:
+        ips: []
+        permissions:
+          - action: read
+    paths:
+      \(stream):
+        source: \(yamlQuoted(source))
+        sourceOnDemand: false
+        rtspTransport: tcp
+
+    """
+}
+
+func selfTest() -> Int32 {
+    var failed = 0
+    func expect(_ got: String, _ want: String) {
+        if got != want { print("FAIL: got \(got), want \(want)"); failed += 1 }
+    }
+    expect(normalizeRTSP("rtsp://admin:p@ss#1@192.168.1.64:554/Streaming/101"), "rtsp://admin:p%40ss%231@192.168.1.64:554/Streaming/101")
+    expect(normalizeRTSP("rtsp://admin:p%40ss@cam/x"), "rtsp://admin:p%40ss@cam/x")
+    expect(normalizeRTSP(" rtsp://cam/stream "), "rtsp://cam/stream")
+    expect(normalizeRTSP("rtsp://u:a!b@cam"), "rtsp://u:a%21b@cam")
+    expect(hidePassword("dial rtsp://admin:secret@10.0.0.2:554/x failed"), "dial rtsp://***@10.0.0.2:554/x failed")
+    expect(yamlQuoted("a\"b\\c"), "\"a\\\"b\\\\c\"")
+    guard let mtx = Bundle.main.url(forAuxiliaryExecutable: "mediamtx") else { print("FAIL: mediamtx not bundled"); return 1 }
+    let p = Process()
+    p.executableURL = mtx
+    p.arguments = ["--version"]
+    let pipe = Pipe()
+    p.standardOutput = pipe
+    p.standardError = pipe
+    do { try p.run() } catch { print("FAIL: cannot run mediamtx: \(error)"); return 1 }
+    p.waitUntilExit()
+    let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    print("mediamtx --version: \(out) (exit \(p.terminationStatus))")
+    if p.terminationStatus != 0 { failed += 1 }
+    print(failed == 0 ? "selftest OK" : "selftest: \(failed) failed")
+    return failed == 0 ? 0 : 1
+}
+
+// MARK: - the relay
+
+enum RelayState: Equatable {
+    case idle, starting, connected, waiting(String), stopped(String)
+}
+
+final class Relay: ObservableObject {
+    @Published var tailscaleInstalled = false
+    @Published var tailscaleState = "checking"
+    @Published var tailscaleName = ""
+    @Published var tailscaleIP = ""
+    @Published var camera: String
+    @Published var state: RelayState = .idle
+    @Published var log: [String] = []
+    @Published var copied = false
+
+    let stream: String
+    private var process: Process?
+    private var pending = ""
+    private var awake: NSObjectProtocol?
+    private var timer: Timer?
+
+    var address: String { "rtsp://\(tailscaleIP):\(relayPort)/\(stream)" }
+    var signedIn: Bool { tailscaleState == "Running" && !tailscaleIP.isEmpty }
+    var running: Bool { process?.isRunning ?? false }
+
+    init() {
+        camera = (try? String(contentsOf: supportDir.appendingPathComponent("camera.txt"), encoding: .utf8)) ?? ""
+        let streamFile = supportDir.appendingPathComponent("stream.txt")
+        if let saved = try? String(contentsOf: streamFile, encoding: .utf8), !saved.isEmpty {
+            stream = saved.trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            stream = "camera-" + String(format: "%08x", UInt32.random(in: 0...UInt32.max)) // random part, kept between runs
+            try? stream.write(to: streamFile, atomically: true, encoding: .utf8)
+        }
+        refreshTailscale()
+        timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in self?.refreshTailscale() }
+    }
+
+    func say(_ text: String) {
+        let stamp = DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .medium)
+        log.append("\(stamp)  \(hidePassword(text))")
+        if log.count > 300 { log.removeFirst(log.count - 300) }
+    }
+
+    /// Tailscale's state from its own command line tool (part of the Mac app). Runs off the main thread.
+    func refreshTailscale() {
+        DispatchQueue.global(qos: .utility).async {
+            let installed = FileManager.default.isExecutableFile(atPath: tailscaleCLI)
+            var state = installed ? "not running" : "not installed", name = "", ip = ""
+            if installed, let data = Self.run(tailscaleCLI, ["status", "--json"]),
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                state = json["BackendState"] as? String ?? "unknown"
+                name = ((json["Self"] as? [String: Any])?["DNSName"] as? String ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "."))
+                if state == "Running", let out = Self.run(tailscaleCLI, ["ip", "-4"]) {
+                    ip = String(decoding: out, as: UTF8.self).split(separator: "\n").first.map(String.init) ?? ""
+                }
+            }
+            DispatchQueue.main.async {
+                self.tailscaleInstalled = installed
+                self.tailscaleState = state
+                self.tailscaleName = name
+                self.tailscaleIP = ip
+            }
+        }
+    }
+
+    static func run(_ path: String, _ args: [String]) -> Data? {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: path)
+        p.arguments = args
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        p.standardError = Pipe()
+        guard (try? p.run()) != nil else { return nil }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return p.terminationStatus == 0 ? data : nil
+    }
+
+    var cameraProblem: String? {
+        let c = camera.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if c.isEmpty || c == "rtsp://" { return "Enter the camera's RTSP address." }
+        if !(c.hasPrefix("rtsp://") || c.hasPrefix("rtsps://")) || c.count < 9 { return "It must start with rtsp://" }
+        return nil
+    }
+
+    func start() {
+        guard signedIn, cameraProblem == nil, !running else { return }
+        guard let mtx = Bundle.main.url(forAuxiliaryExecutable: "mediamtx") else { state = .stopped("MediaMTX is missing from the app. Download it again."); return }
+        let cameraFile = supportDir.appendingPathComponent("camera.txt")
+        try? camera.trimmingCharacters(in: .whitespacesAndNewlines).write(to: cameraFile, atomically: true, encoding: .utf8)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: cameraFile.path)
+        let config = supportDir.appendingPathComponent("mediamtx.yml")
+        do {
+            try mediamtxConfig(listen: tailscaleIP, stream: stream, source: normalizeRTSP(camera)).write(to: config, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: config.path)
+        } catch {
+            state = .stopped("Cannot write the settings: \(error.localizedDescription)")
+            return
+        }
+        let p = Process()
+        p.executableURL = mtx
+        p.arguments = [config.path]
+        p.currentDirectoryURL = supportDir
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        p.standardError = pipe
+        pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            guard !data.isEmpty else { return }
+            let text = String(decoding: data, as: UTF8.self)
+            DispatchQueue.main.async { self?.received(text) }
+        }
+        p.terminationHandler = { [weak self] proc in
+            DispatchQueue.main.async { self?.ended(proc.terminationStatus) }
+        }
+        do { try p.run() } catch {
+            state = .stopped("Cannot start MediaMTX: \(error.localizedDescription)")
+            return
+        }
+        process = p
+        state = .starting
+        say("relay started: \(address)")
+        // keep the Mac awake (not the display) while relaying
+        awake = ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled, .userInitiated], reason: "Relaying a camera to AcciSense")
+    }
+
+    func stop() {
+        process?.terminate()
+    }
+
+    private func ended(_ status: Int32) {
+        process = nil
+        if let awake { ProcessInfo.processInfo.endActivity(awake) }
+        awake = nil
+        if case .stopped = state { } else { state = .idle }
+        say("relay stopped (exit \(status))")
+    }
+
+    private func received(_ text: String) {
+        pending += text
+        while let newline = pending.firstIndex(of: "\n") {
+            let line = String(pending[..<newline])
+            pending = String(pending[pending.index(after: newline)...])
+            handle(line)
+        }
+    }
+
+    private func handle(_ line: String) {
+        say(line)
+        if line.contains("[path \(stream)]") && line.contains("available and online") {
+            if state != .connected {
+                state = .connected
+                copyAddress()
+            }
+        } else if line.contains("[path \(stream)]") && line.contains("ERR") {
+            let reason = line.components(separatedBy: "[RTSP source] ").last ?? line
+            state = .waiting(hidePassword(reason))
+        } else if line.contains("address already in use") {
+            state = .stopped("Port \(relayPort) is already used on this Mac. Is the relay open twice, or the old relay script still running?")
+        }
+    }
+
+    func copyAddress() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(address, forType: .string)
+        copied = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.copied = false }
+    }
+}
+
+// MARK: - look (matches the AcciSense dashboard)
+
+extension Color {
+    init(hex: UInt32) { self.init(red: Double(hex >> 16 & 0xff) / 255, green: Double(hex >> 8 & 0xff) / 255, blue: Double(hex & 0xff) / 255) }
+    static let page = Color(hex: 0xEDF2EF)
+    static let ink = Color(hex: 0x161B18)
+    static let muted = Color(hex: 0x5F6B64)
+    static let lime = Color(hex: 0xD9FA57)
+    static let limeInk = Color(hex: 0x1D2606)
+    static let good = Color(hex: 0x22A05A)
+    static let warn = Color(hex: 0xE19614)
+    static let bad = Color(hex: 0xD23C32)
+    static let tile = Color(hex: 0x1F2421)
+}
+
+struct Card<Content: View>: View {
+    let content: Content
+    init(@ViewBuilder _ content: () -> Content) { self.content = content() }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) { content }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 16).fill(Color.white))
+            .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.black.opacity(0.06)))
+    }
+}
+
+struct LimeButton: ButtonStyle {
+    var secondary = false
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 13, weight: .semibold))
+            .padding(.horizontal, 14).padding(.vertical, 8)
+            .foregroundColor(secondary ? .ink : .limeInk)
+            .background(Capsule().fill(secondary ? Color.page : Color.lime))
+            .overlay(Capsule().stroke(Color.black.opacity(secondary ? 0.08 : 0)))
+            .opacity(configuration.isPressed ? 0.75 : 1)
+    }
+}
+
+struct StepRow<Extra: View>: View {
+    let number: Int
+    let title: String
+    let done: Bool
+    let detail: String
+    let extra: Extra
+    init(_ number: Int, _ title: String, done: Bool, detail: String, @ViewBuilder extra: () -> Extra) {
+        self.number = number; self.title = title; self.done = done; self.detail = detail; self.extra = extra()
+    }
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            ZStack {
+                Circle().fill(done ? Color.good : Color.page).frame(width: 28, height: 28)
+                if done { Image(systemName: "checkmark").font(.system(size: 12, weight: .bold)).foregroundColor(.white) }
+                else { Text("\(number)").font(.system(size: 13, weight: .bold)).foregroundColor(.muted) }
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title).font(.system(size: 14, weight: .semibold)).foregroundColor(.ink)
+                Text(detail).font(.system(size: 12)).foregroundColor(.muted).fixedSize(horizontal: false, vertical: true)
+                extra
+            }
+            Spacer(minLength: 0)
+        }
+    }
+}
+
+struct ContentView: View {
+    @EnvironmentObject var relay: Relay
+    @State private var showLog = false
+
+    var banner: (String, String, Color) {
+        switch relay.state {
+        case .connected: return ("Relaying the camera", "Keep this app open and the Mac on.", .good)
+        case .starting: return ("Connecting to the camera…", "This takes a few seconds.", .warn)
+        case .waiting(let why): return ("Cannot reach the camera yet", why, .bad)
+        case .stopped(let why): return ("Stopped", why, .bad)
+        case .idle:
+            if !relay.tailscaleInstalled { return ("Set up in 3 steps", "Start with Tailscale below.", .muted) }
+            if !relay.signedIn { return ("Sign in to Tailscale", "Step 2 below.", .warn) }
+            return ("Ready", "Enter the camera's address and press Start.", .muted)
+        }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                header
+                statusBanner
+                Card { steps }
+                if relay.state == .connected || relay.running { Card { addressCard } }
+                Card {
+                    DisclosureGroup(isExpanded: $showLog) {
+                        ScrollView {
+                            Text(relay.log.suffix(120).joined(separator: "\n"))
+                                .font(.system(size: 11, design: .monospaced))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .textSelection(.enabled)
+                        }.frame(height: 160)
+                    } label: { Text("Log").font(.system(size: 13, weight: .semibold)).foregroundColor(.ink) }
+                }
+            }
+            .padding(20)
+        }
+        .background(Color.page)
+        .frame(minWidth: 520, minHeight: 600)
+    }
+
+    var header: some View {
+        HStack(spacing: 12) {
+            if let logo = Bundle.main.url(forResource: "logo", withExtension: "png").flatMap(NSImage.init(contentsOf:)) {
+                Image(nsImage: logo).resizable().scaledToFit().padding(6).frame(width: 46, height: 46)
+                    .background(RoundedRectangle(cornerRadius: 12).fill(Color.tile))
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text("AcciSense Camera Relay").font(.system(size: 20, weight: .bold)).foregroundColor(.ink)
+                Text("Every second seen, every life matters.").font(.system(size: 12)).foregroundColor(.muted)
+            }
+        }
+    }
+
+    var statusBanner: some View {
+        let (title, detail, color) = banner
+        return HStack(spacing: 12) {
+            Circle().fill(color).frame(width: 12, height: 12)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.system(size: 15, weight: .bold)).foregroundColor(.ink)
+                Text(detail).font(.system(size: 12)).foregroundColor(.muted).lineLimit(3)
+            }
+            Spacer()
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 16).fill(color.opacity(0.14)))
+    }
+
+    @ViewBuilder var steps: some View {
+        StepRow(1, "Install Tailscale", done: relay.tailscaleInstalled,
+                detail: relay.tailscaleInstalled ? "Installed." : "Tailscale connects this Mac to the AcciSense laptop privately. Install it, open it and allow the VPN configuration.") {
+            if !relay.tailscaleInstalled {
+                Button("Download Tailscale") { NSWorkspace.shared.open(URL(string: "https://tailscale.com/download/mac")!) }.buttonStyle(LimeButton())
+            }
+        }
+        Divider()
+        StepRow(2, "Sign in to Tailscale", done: relay.signedIn,
+                detail: relay.signedIn ? "Signed in as \(relay.tailscaleName) (\(relay.tailscaleIP))."
+                    : "Accept the Tailscale invite email from the AcciSense team, then click the Tailscale icon in the menu bar and choose Log in. Tailscale now says: \(relay.tailscaleState).") {
+            if relay.tailscaleInstalled && !relay.signedIn {
+                Button("Open Tailscale") { NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications/Tailscale.app")) }.buttonStyle(LimeButton())
+            }
+        }
+        Divider()
+        StepRow(3, "Camera's RTSP address", done: relay.state == .connected,
+                detail: "From the camera's app or manual, for example rtsp://admin:password@192.168.1.64:554/Streaming/Channels/101. The password may be typed as it is; it stays on this Mac.") {
+            TextField("rtsp://user:password@192.168.1.64:554/stream", text: $relay.camera)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 12, design: .monospaced))
+                .disabled(relay.running)
+            if let problem = relay.cameraProblem, !relay.camera.isEmpty, relay.camera != "rtsp://" {
+                Text(problem).font(.system(size: 11)).foregroundColor(.bad)
+            }
+            HStack {
+                if relay.running {
+                    Button("Stop relay") { relay.stop() }.buttonStyle(LimeButton(secondary: true))
+                } else {
+                    Button("Start relay") { relay.start() }.buttonStyle(LimeButton())
+                        .disabled(!relay.signedIn || relay.cameraProblem != nil)
+                }
+                if !relay.signedIn { Text("Finish step 2 first.").font(.system(size: 11)).foregroundColor(.muted) }
+            }
+        }
+    }
+
+    var addressCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Send this address to the AcciSense team").font(.system(size: 14, weight: .semibold)).foregroundColor(.ink)
+            HStack {
+                Text(relay.address).font(.system(size: 13, design: .monospaced)).textSelection(.enabled).foregroundColor(.ink)
+                Spacer()
+                Button(relay.copied ? "Copied" : "Copy") { relay.copyAddress() }.buttonStyle(LimeButton())
+            }
+            .padding(10)
+            .background(RoundedRectangle(cornerRadius: 10).fill(Color.page))
+            Text("It works only inside the AcciSense tailnet. If macOS asks whether \"mediamtx\" may accept incoming connections, click Allow.")
+                .font(.system(size: 11)).foregroundColor(.muted).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+// MARK: - app
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    var relay: Relay?
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationWillTerminate(_ notification: Notification) { relay?.stop() } // MediaMTX stops with the app
+}
+
+@main
+struct RelayApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
+    @StateObject private var relay = Relay()
+
+    init() {
+        if CommandLine.arguments.contains("--selftest") { exit(selfTest()) }
+    }
+
+    var body: some Scene {
+        WindowGroup("AcciSense Camera Relay") {
+            ContentView()
+                .environmentObject(relay)
+                .onAppear { delegate.relay = relay }
+        }
+        .windowResizability(.contentMinSize)
+    }
+}

@@ -1,2 +1,5 @@
 *.command text eol=lf
 *.sh text eol=lf
+sjroad_v2/gateway/mac-app/build.sh text eol=lf
+*.swift text eol=lf
+*.plist text eol=lf

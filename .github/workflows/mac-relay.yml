@@ -1,0 +1,33 @@
+# Builds the Mac camera relay app on a real Mac and publishes AcciSense-Relay.dmg as the release "mac-relay-latest":
+# https://github.com/accisenseagai/Accisense/releases/download/mac-relay-latest/AcciSense-Relay.dmg
+# A failed build publishes its log as the pre-release "mac-relay-ci-log" instead (readable without signing in).
+name: Mac relay app
+on:
+  push:
+    branches: [main]
+    paths: ["sjroad_v2/gateway/mac-app/**", ".github/workflows/mac-relay.yml"]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build, check and pack
+        run: bash sjroad_v2/gateway/mac-app/build.sh 2>&1 | tee build.log
+      - name: Publish the DMG
+        run: |
+          gh release delete mac-relay-latest --yes --cleanup-tag || true
+          gh release create mac-relay-latest sjroad_v2/gateway/mac-app/dist/AcciSense-Relay.dmg \
+            --title "AcciSense Camera Relay for Mac" --latest=false \
+            --notes "Built from ${GITHUB_SHA::7}. Unsigned: the first time, allow it in System Settings > Privacy & Security > Open Anyway."
+          gh release delete mac-relay-ci-log --yes --cleanup-tag || true
+      - name: Publish the log of a failed build
+        if: failure()
+        run: |
+          gh release delete mac-relay-ci-log --yes --cleanup-tag || true
+          gh release create mac-relay-ci-log build.log --prerelease --title "Mac relay build log (failed)" --notes "Failed build of ${GITHUB_SHA::7}"
