@@ -54,6 +54,8 @@ struct Relay {
     status: Status,
     child: Option<Child>,
     log: VecDeque<String>,
+    locating: bool,
+    found: Option<Result<(f64, f64, f64), String>>, // a finished location look-up, for the window to pick up
 }
 
 type Shared = Arc<Mutex<Relay>>;
@@ -292,6 +294,48 @@ struct App {
     theme_file: PathBuf,
     copied_at: Option<Instant>,
     show_log: bool,
+    loc: String, // "lat, lng" of the camera: found from this PC or typed
+    loc_note: String,
+}
+
+/// "13.7565, 121.0583" -> (13.7565, 121.0583): the camera's location as typed or found.
+fn parse_loc(text: &str) -> Option<(f64, f64)> {
+    let (lat, lng) = text.split_once(',')?;
+    let (lat, lng) = (lat.trim().parse::<f64>().ok()?, lng.trim().parse::<f64>().ok()?);
+    ((-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lng)).then_some((lat, lng))
+}
+
+/// The address to send: the relay's RTSP address, plus where the camera is (the dashboard places the camera there).
+fn share_address(ip: &str, stream: &str, loc: &str) -> String {
+    match parse_loc(loc) {
+        Some((lat, lng)) => format!("rtsp://{ip}:{PORT}/{stream}?loc={lat:.5},{lng:.5}"),
+        None => format!("rtsp://{ip}:{PORT}/{stream}"),
+    }
+}
+
+/// This PC's position from Windows location services (Wi-Fi, or GPS if there is one), through .NET's
+/// GeoCoordinateWatcher in Windows PowerShell: no extra library. About 20-200 m indoors.
+fn find_location(s: Shared) {
+    const SCRIPT: &str = "Add-Type -AssemblyName System.Device; \
+        $w = New-Object System.Device.Location.GeoCoordinateWatcher([System.Device.Location.GeoPositionAccuracy]::High); $w.Start(); $t = 0; \
+        while (($w.Status -ne 'Ready' -or $w.Position.Location.IsUnknown) -and $w.Permission -ne 'Denied' -and $t -lt 200) { Start-Sleep -Milliseconds 100; $t++ }; \
+        $l = $w.Position.Location; $c = [Globalization.CultureInfo]::InvariantCulture; \
+        if ($w.Permission -eq 'Denied') { 'denied' } elseif ($l.IsUnknown) { 'unknown' } \
+        else { 'ok ' + $l.Latitude.ToString($c) + ' ' + $l.Longitude.ToString($c) + ' ' + $l.HorizontalAccuracy.ToString($c) }";
+    let out = Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT]).creation_flags(NO_WINDOW).output();
+    let text = out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    let parts: Vec<&str> = text.split_whitespace().collect();
+    let result = match parts.as_slice() {
+        ["ok", lat, lng, acc] => match (lat.parse(), lng.parse(), acc.parse()) {
+            (Ok(lat), Ok(lng), Ok(acc)) => Ok((lat, lng, acc)),
+            _ => Err(format!("Unexpected answer from Windows: {text}")),
+        },
+        ["denied"] => Err("Location is off for apps. Turn it on in Windows Settings > Privacy & security > Location, or type the location.".into()),
+        _ => Err("Windows could not tell this PC's location. Type it instead (in Google Maps, right-click the spot and click the numbers to copy them).".into()),
+    };
+    let mut r = s.lock().unwrap();
+    r.locating = false;
+    r.found = Some(result);
 }
 
 fn camera_problem(camera: &str) -> Option<&'static str> {
@@ -344,7 +388,20 @@ impl eframe::App for App {
         };
         let signed_in = state == "Running" && !ip.is_empty();
         let running = matches!(status, Status::Preparing(_) | Status::Starting | Status::Connected | Status::Waiting(_));
-        let address = format!("rtsp://{ip}:{PORT}/{}", self.stream);
+        let (locating, found) = {
+            let mut r = self.s.lock().unwrap();
+            (r.locating, r.found.take())
+        };
+        match found {
+            Some(Ok((lat, lng, acc))) => {
+                self.loc = format!("{lat:.5}, {lng:.5}");
+                self.loc_note = format!("Found from this PC's location, within about {} m. Change it if the camera is elsewhere.", acc.round());
+                let _ = fs::write(self.dir.join("location.txt"), &self.loc);
+            }
+            Some(Err(why)) => self.loc_note = why,
+            None => {}
+        }
+        let address = share_address(&ip, &self.stream, &self.loc);
 
         egui::CentralPanel::default().frame(egui::Frame::new().fill(p.page).inner_margin(Margin::same(20))).show(ctx, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -445,6 +502,24 @@ impl eframe::App for App {
                             });
                         });
                         ui.label(RichText::new("It works only inside the AcciSense tailnet. If Windows Firewall asks about \"mediamtx\", allow it (private networks).").size(12.0).color(p.muted));
+                        ui.add_space(6.0);
+                        ui.label(RichText::new("Camera location").strong());
+                        ui.label(RichText::new("Sent inside the address, so the dashboard puts the camera on the map. Latitude, longitude.").size(12.0).color(p.muted));
+                        ui.horizontal(|ui| {
+                            let edit = ui.add(egui::TextEdit::singleline(&mut self.loc).hint_text("13.75650, 121.05830").font(egui::TextStyle::Monospace).desired_width(220.0));
+                            if edit.changed() {
+                                let _ = fs::write(self.dir.join("location.txt"), self.loc.trim());
+                                self.loc_note = if self.loc.trim().is_empty() || parse_loc(&self.loc).is_some() { String::new() } else { "Type it as latitude, longitude, for example 13.75650, 121.05830".into() };
+                            }
+                            if primary_enabled(ui, !locating, if locating { "Finding..." } else { "Find my location" }).clicked() {
+                                self.s.lock().unwrap().locating = true;
+                                let s = self.s.clone();
+                                thread::spawn(move || find_location(s));
+                            }
+                        });
+                        if !self.loc_note.is_empty() {
+                            ui.label(RichText::new(&self.loc_note).size(12.0).color(p.muted));
+                        }
                     });
                 }
 
@@ -490,7 +565,15 @@ fn main() -> eframe::Result {
     let s: Shared = Arc::new(Mutex::new(Relay {
         ts_installed: false, ts_state: "checking".into(), ts_name: String::new(), ts_ip: String::new(), sign_in_url: None,
         signing_in: false, installing: false, status: Status::Idle, child: None, log: VecDeque::new(),
+        locating: false, found: None,
     }));
+    let loc = fs::read_to_string(dir.join("location.txt")).unwrap_or_default().trim().to_string();
+    if loc.is_empty() {
+        // first run: look it up once; the relay usually sits next to the camera
+        s.lock().unwrap().locating = true;
+        let s = s.clone();
+        thread::spawn(move || find_location(s));
+    }
     {
         let s = s.clone();
         thread::spawn(move || poll_tailscale(s));
@@ -504,13 +587,22 @@ fn main() -> eframe::Result {
         let theme_file = dir.join("theme.txt");
         theme::install(&cc.egui_ctx, &theme_file);
         let logo = theme::logo_texture(&cc.egui_ctx);
-        Ok(Box::new(App { s, dir, camera, stream, logo, theme_file, copied_at: None, show_log: false }))
+        Ok(Box::new(App { s, dir, camera, stream, logo, theme_file, copied_at: None, show_log: false, loc, loc_note: String::new() }))
     }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn location_goes_into_the_address() {
+        assert_eq!(parse_loc(" 13.7565 , 121.0583"), Some((13.7565, 121.0583)));
+        assert_eq!(parse_loc("13.7565"), None);
+        assert_eq!(parse_loc("95, 121"), None);
+        assert_eq!(share_address("100.1.2.3", "camera-ab", "13.756512, 121.0583"), "rtsp://100.1.2.3:8554/camera-ab?loc=13.75651,121.05830");
+        assert_eq!(share_address("100.1.2.3", "camera-ab", ""), "rtsp://100.1.2.3:8554/camera-ab");
+    }
 
     #[test]
     fn passwords_never_shown() {
@@ -524,7 +616,7 @@ mod tests {
     #[ignore]
     fn relays_a_real_camera() {
         let camera = env::var("RELAY_TEST_CAMERA").expect("set RELAY_TEST_CAMERA");
-        let s: Shared = Arc::new(Mutex::new(Relay { ts_installed: true, ts_state: String::new(), ts_name: String::new(), ts_ip: String::new(), sign_in_url: None, signing_in: false, installing: false, status: Status::Idle, child: None, log: VecDeque::new() }));
+        let s: Shared = Arc::new(Mutex::new(Relay { ts_installed: true, ts_state: String::new(), ts_name: String::new(), ts_ip: String::new(), sign_in_url: None, signing_in: false, installing: false, status: Status::Idle, child: None, log: VecDeque::new(), locating: false, found: None }));
         let ip = String::from_utf8_lossy(&Command::new(TAILSCALE).args(["ip", "-4"]).output().unwrap().stdout).lines().next().unwrap().trim().to_string();
         s.lock().unwrap().ts_ip = ip.clone();
         let dir = env::temp_dir().join("accisense-relay-test");

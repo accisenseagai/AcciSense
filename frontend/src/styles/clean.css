@@ -3311,3 +3311,11 @@ body.reduce-motion :is(.skeleton, .log-thumb) { animation: none; }
 .leaflet-container .leaflet-control-attribution:is(:hover, :focus-within, :active)::before { content: none; }
 .leaflet-container .leaflet-control-attribution a { color: inherit; }
 .leaflet-container .leaflet-control-attribution { background: var(--surface); box-shadow: 0 1px 4px rgb(0 0 0 / 0.15); }
+
+/* Camera form: map position */
+.cam-place { display: grid; gap: 10px; min-width: 0; margin: 0; padding: 12px; border: 1px solid var(--line); border-radius: 14px; }
+.cam-place legend { padding: 0 6px; color: var(--text); font-size: 13px; font-weight: 700; }
+.cam-place-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.cam-place-tools .button { display: inline-flex; align-items: center; gap: 6px; }
+.cam-place-tools small { flex: 1 1 200px; }
+.cam-place-map { height: 220px; overflow: hidden; border-radius: 12px; cursor: crosshair; }

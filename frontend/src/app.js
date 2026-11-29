@@ -700,6 +700,38 @@
     return googleMapsLoading;
   }
 
+  // Camera form: where the camera is. Click the map, drag the pin, type the numbers, use this device's location, or
+  // paste a relay address that carries one ("?loc=lat,lng", added by the AcciSense relay apps).
+  let placePicker = null;
+  function setPlace(lat, lng, note, zoom) {
+    const form = $("#camera-edit-form");
+    if (!form) return;
+    form.elements.lat.value = lat.toFixed(6);
+    form.elements.lng.value = lng.toFixed(6);
+    if (note) $("#cam-place-note").textContent = note;
+    if (!placePicker) return;
+    placePicker.marker.setLatLng([lat, lng]).addTo(placePicker.map);
+    placePicker.map.setView([lat, lng], zoom || Math.max(placePicker.map.getZoom(), 16));
+  }
+  function initPlacePicker() {
+    const L = window.L, host = $("#cam-place-map"), form = $("#camera-edit-form");
+    if (placePicker) { placePicker.map.remove(); placePicker = null; }
+    if (!L || !host || !form) return;
+    const world = L.latLngBounds([-85, -180], [85, 180]);
+    const map = L.map(host, { maxBounds: world, maxBoundsViscosity: 1, minZoom: 2, scrollWheelZoom: true, attributionControl: true });
+    map.attributionControl.setPrefix(false);
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, noWrap: true, bounds: world, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors' }).addTo(map);
+    const marker = L.marker([0, 0], { draggable: true, icon: L.divIcon({ className: "", html: `<span class="camera-pin sev-none">${icon("camera", 15)}</span>`, iconSize: [38, 38], iconAnchor: [19, 19] }) });
+    marker.on("dragend", () => { const p = marker.getLatLng(); setPlace(p.lat, p.lng, "Placed by dragging the pin."); });
+    map.on("click", (e) => setPlace(e.latlng.lat, e.latlng.lng, "Placed by clicking the map."));
+    placePicker = { map, marker };
+    const lat = parseFloat(form.elements.lat.value), lng = parseFloat(form.elements.lng.value);
+    if (Number.isFinite(lat) && Number.isFinite(lng)) { marker.setLatLng([lat, lng]).addTo(map); map.setView([lat, lng], 16); }
+    else map.setView([13.7565, 121.0583], 13);
+    setTimeout(() => map.invalidateSize(), 250);   // the modal animates in
+  }
+  const relayLoc = (url) => { const m = /[?&]loc=(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/.exec(url || ""); return m && Math.abs(m[1]) <= 90 && Math.abs(m[2]) <= 180 ? [Number(m[1]), Number(m[2])] : null; };
+
   function initMap() {
     if (leafletMap) { leafletMap.remove(); leafletMap = null; nearestLine = null; }
     const host = $("#leaflet-map");
@@ -1598,6 +1630,7 @@
     hlsPlayers = hlsPlayers.filter((player) => { if (player.media && root.contains(player.media)) { player.destroy(); return false; } return true; });
     root.innerHTML = `<div id="toast-region" class="toast-region"></div>${state.drawerIncidentId ? drawerMarkup(state.drawerIncidentId) : ""}${state.modal && state.modal !== "notifications" && state.modal !== "profile" && state.modal !== "map-filters" ? modalMarkup() : ""}`;
     if (isLive()) $$(".incident-drawer .stream-surface[data-stream]", root).forEach((surface) => playStream(surface, surface.dataset.stream));
+    if ($("#cam-place-map", root)) initPlacePicker();
     holdPageScroll();
   }
 
@@ -2169,7 +2202,11 @@
         <details class="form-more" ${camera?.streamUrl && !state.cameraSources[camera?.id] ? "open" : ""}><summary>Stream address (filled in by the gateway)</summary>
         <label class="form-field">Stream address<input name="stream_url" type="url" maxlength="500" value="${escapeHtml(camera?.streamUrl || "")}" placeholder="https://cams.example.org/cam9/index.m3u8" autocomplete="off"/><small class="field-hint">Only for cameras that already have an HTTPS address of their own (HLS .m3u8, MP4/WebM or MJPEG). With an RTSP address above, leave this to the gateway.</small><small class="field-error" data-error="stream_url" role="alert"></small></label>
         <label class="form-field">AI vision address <span class="muted">(optional)</span><input name="stream_ai_url" type="url" maxlength="500" value="${escapeHtml(camera?.streamAiUrl || "")}" placeholder="https://cams.example.org/cam9-ai/index.m3u8" autocomplete="off"/><small class="field-hint">The same feed with the detector's boxes drawn on it. When set, Footage shows a Camera / AI vision switch.</small><small class="field-error" data-error="stream_ai_url" role="alert"></small></label></details>
-        ${camera ? "" : `<div class="form-pair"><label class="form-field">Latitude<input name="lat" type="number" step="any" min="-90" max="90" placeholder="13.7565"/></label><label class="form-field">Longitude<input name="lng" type="number" step="any" min="-180" max="180" placeholder="121.0583"/></label></div>`}
+        <fieldset class="cam-place"><legend>Map position</legend>
+          <div class="cam-place-tools"><button type="button" class="button button-secondary" data-action="cam-my-location">${PERSON_SVG} Use my location</button><small id="cam-place-note" class="field-hint">Click the map or drag the pin. A relay address with a location fills this in by itself.</small></div>
+          <div id="cam-place-map" class="cam-place-map" aria-label="Click to place the camera"></div>
+          <div class="form-pair"><label class="form-field">Latitude<input name="lat" type="number" step="any" min="-90" max="90" value="${camera?.lat ?? ""}" placeholder="13.7565"/><small class="field-error" data-error="lat" role="alert"></small></label><label class="form-field">Longitude<input name="lng" type="number" step="any" min="-180" max="180" value="${camera?.lng ?? ""}" placeholder="121.0583"/></label></div>
+        </fieldset>
         <div class="modal-actions">${camera ? `<button type="button" class="button button-danger-quiet" data-action="ask-delete-camera" data-camera="${escapeHtml(camera.id)}">${icon("trash", 15)} Delete</button><span class="modal-actions-gap"></span>` : ""}<button type="button" class="button button-secondary" data-action="close-modal">Cancel</button><button type="submit" class="button button-primary">${camera ? "Save camera" : `Add camera ${icon("arrow", 14)}`}</button></div>
       </form></section></div>`;
   }
@@ -2208,9 +2245,12 @@
     if (!editing) {
       row.id = f.camera_id.value.trim();   // not "id": a field named id would shadow form.id
       errors.camera_id = !/^[A-Za-z0-9_-]{2,32}$/.test(row.id) ? "Use 2 to 32 letters, digits, - or _." : getCamera(row.id) ? "A camera with this ID already exists." : "";
-      const lat = f.lat.value.trim(), lng = f.lng.value.trim();
-      if (lat && lng) Object.assign(row, { lat: Number(lat), lng: Number(lng) });
     }
+    const lat = f.lat.value.trim(), lng = f.lng.value.trim();
+    errors.lat = !lat && !lng ? "" : !(Math.abs(Number(lat)) <= 90 && Math.abs(Number(lng)) <= 180 && lat && lng) ? "Enter both, or place the pin on the map." : "";
+    if (lat && lng && !errors.lat) Object.assign(row, { lat: Number(lat), lng: Number(lng) });
+    const old = editing && getCamera(editing);
+    const moved = row.lat != null && (!old || old.lat !== row.lat || old.lng !== row.lng);
     Object.entries(errors).forEach(([field, message]) => {
       const box = $(`[data-error="${field}"]`, form);
       if (box) box.textContent = message;
@@ -2228,6 +2268,7 @@
       else await window.ACCISENSE_DATA.write("POST", "cameras", "", row);
       if (rtsp) await window.ACCISENSE_DATA.write("POST", "camera_sources", "?on_conflict=camera_id", { camera_id: id, rtsp_url: rtsp, updated_at: new Date().toISOString() }, "resolution=merge-duplicates,return=minimal");
       else if (hadRtsp) await window.ACCISENSE_DATA.write("DELETE", "camera_sources", `?camera_id=eq.${encodeURIComponent(id)}`);
+      if (moved) window.ACCISENSE_DATA.alerts({ action: "routes", camera_ids: [id] }).catch(() => {});   // road distances to responders from the new spot
     }, editing ? "Camera saved" : "Camera added");
   }
 
@@ -2648,6 +2689,16 @@ Their current password keeps working until they use the link.`)) staffAction({ a
       case "play-clip": state.recordingClipId = target.dataset.id; renderPage(); $("#camera-video")?.play().catch(() => {}); break;
       case "camera-details": { const camera = getCamera(state.selectedCamera); if (!camera) break; if (window.ACCISENSE_DATA?.enabled && can("admin")) { state.cameraEditId = camera.id; state.modal = "camera-edit"; renderApp(); break; } showToast(`${camera.id} · ${camera.location}`, `${camera.locationDescription || camera.name} · ${isLive() ? `${titleCase(camera.status)}${camera.streamUrl ? " · stream address set" : " · no stream address"}` : `Fixture status: ${camera.status}`}`); break; }
       case "map-camera": state.selectedCamera = target.dataset.camera; setPage("footage"); break;
+      case "cam-my-location": {
+        if (!navigator.geolocation) { showToast("Location not available", "This browser cannot share its location."); break; }
+        target.disabled = true;
+        $("#cam-place-note").textContent = "Finding your location…";
+        navigator.geolocation.getCurrentPosition(
+          (pos) => { target.disabled = false; setPlace(pos.coords.latitude, pos.coords.longitude, `Placed at your location, within about ${Math.round(pos.coords.accuracy)} m. Drag the pin if the camera is a little further.`, 17); },
+          (error) => { target.disabled = false; $("#cam-place-note").textContent = error.code === 1 ? "Location access is blocked for this site: allow it in the browser's site settings, or click the map instead." : "Your location could not be found. Click the map instead."; },
+          { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
+        break;
+      }
       case "map-locate":
         if (!navigator.geolocation) { showToast("Location not available", "This browser cannot share its location."); break; }
         if (state.myLocation) { flyToMe(); break; }
@@ -2762,6 +2813,13 @@ Their current password keeps working until they use the link.`)) staffAction({ a
 
   function handleInput(event) {
     const target = event.target;
+    if (target.form?.id === "camera-edit-form") {
+      if (target.name === "rtsp_url") { const loc = relayLoc(target.value); if (loc) setPlace(loc[0], loc[1], "Placed where the relay reported it is (from the address)."); }
+      if ((target.name === "lat" || target.name === "lng") && placePicker) {
+        const lat = parseFloat(target.form.elements.lat.value), lng = parseFloat(target.form.elements.lng.value);
+        if (Math.abs(lat) <= 90 && Math.abs(lng) <= 180) placePicker.marker.setLatLng([lat, lng]).addTo(placePicker.map);
+      }
+    }
     if (target.id === "global-search") {
       state.searchText = target.value;
       globalSearchResults(target.value);

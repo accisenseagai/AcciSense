@@ -11,6 +11,7 @@
 // `AcciSense Relay --selftest` checks the RTSP address handling and the bundled MediaMTX, then exits (used by CI).
 
 import AppKit
+import CoreLocation
 import SwiftUI
 
 let tailscaleCLI = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
@@ -86,6 +87,22 @@ func mediamtxConfig(listen: String, stream: String, source: String) -> String {
     """
 }
 
+/// "13.7565, 121.0583" -> (13.7565, 121.0583): the camera's location as typed or found.
+func parseLoc(_ text: String) -> (Double, Double)? {
+    let parts = text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+    guard parts.count == 2, let lat = Double(parts[0]), let lng = Double(parts[1]),
+          (-90...90).contains(lat), (-180...180).contains(lng) else { return nil }
+    return (lat, lng)
+}
+
+/// The address to send: the relay's RTSP address, plus where the camera is (the dashboard places the camera there).
+/// Same format as the Windows relay; the gateway drops "?loc=" before pulling the stream.
+func shareAddress(ip: String, stream: String, loc: String) -> String {
+    let base = "rtsp://\(ip):\(relayPort)/\(stream)"
+    guard let place = parseLoc(loc) else { return base }
+    return base + String(format: "?loc=%.5f,%.5f", locale: Locale(identifier: "en_US_POSIX"), place.0, place.1)
+}
+
 func selfTest() -> Int32 {
     var failed = 0
     func expect(_ got: String, _ want: String) {
@@ -97,6 +114,8 @@ func selfTest() -> Int32 {
     expect(normalizeRTSP("rtsp://u:a!b@cam"), "rtsp://u:a%21b@cam")
     expect(hidePassword("dial rtsp://admin:secret@10.0.0.2:554/x failed"), "dial rtsp://***@10.0.0.2:554/x failed")
     expect(yamlQuoted("a\"b\\c"), "\"a\\\"b\\\\c\"")
+    expect(shareAddress(ip: "100.1.2.3", stream: "camera-ab", loc: "13.756512, 121.0583"), "rtsp://100.1.2.3:8554/camera-ab?loc=13.75651,121.05830")
+    expect(shareAddress(ip: "100.1.2.3", stream: "camera-ab", loc: "95, 121"), "rtsp://100.1.2.3:8554/camera-ab")
     guard let mtx = Bundle.main.url(forAuxiliaryExecutable: "mediamtx") else { print("FAIL: mediamtx not bundled"); return 1 }
     let p = Process()
     p.executableURL = mtx
@@ -111,6 +130,40 @@ func selfTest() -> Int32 {
     if p.terminationStatus != 0 { failed += 1 }
     print(failed == 0 ? "selftest OK" : "selftest: \(failed) failed")
     return failed == 0 ? 0 : 1
+}
+
+// MARK: - where the camera is
+
+/// One position from macOS Location Services (Wi-Fi based on most Macs: about 20-100 m). macOS asks the person once.
+final class Locator: NSObject, CLLocationManagerDelegate {
+    private let manager = CLLocationManager()
+    private var done: ((Result<CLLocation, Error>) -> Void)?
+
+    override init() {
+        super.init()
+        manager.delegate = self
+        manager.desiredAccuracy = kCLLocationAccuracyBest
+    }
+
+    func find(_ completion: @escaping (Result<CLLocation, Error>) -> Void) {
+        done = completion
+        if manager.authorizationStatus == .notDetermined { manager.requestWhenInUseAuthorization() }  // the answer comes to the delegate
+        else { manager.requestLocation() }
+    }
+
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        guard done != nil, manager.authorizationStatus != .notDetermined else { return }
+        manager.requestLocation()
+    }
+
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        guard let last = locations.last else { return }
+        done?(.success(last)); done = nil
+    }
+
+    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        done?(.failure(error)); done = nil
+    }
 }
 
 // MARK: - the relay
@@ -128,6 +181,10 @@ final class Relay: ObservableObject {
     @Published var state: RelayState = .idle
     @Published var log: [String] = []
     @Published var copied = false
+    @Published var loc: String { didSet { try? loc.trimmingCharacters(in: .whitespaces).write(to: supportDir.appendingPathComponent("location.txt"), atomically: true, encoding: .utf8) } }
+    @Published var locNote = ""
+    @Published var locating = false
+    private let locator = Locator()
 
     let stream: String
     private var process: Process?
@@ -135,12 +192,13 @@ final class Relay: ObservableObject {
     private var awake: NSObjectProtocol?
     private var timer: Timer?
 
-    var address: String { "rtsp://\(tailscaleIP):\(relayPort)/\(stream)" }
+    var address: String { shareAddress(ip: tailscaleIP, stream: stream, loc: loc) }
     var signedIn: Bool { tailscaleState == "Running" && !tailscaleIP.isEmpty }
     var running: Bool { process?.isRunning ?? false }
 
     init() {
         camera = (try? String(contentsOf: supportDir.appendingPathComponent("camera.txt"), encoding: .utf8)) ?? ""
+        loc = ((try? String(contentsOf: supportDir.appendingPathComponent("location.txt"), encoding: .utf8)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let streamFile = supportDir.appendingPathComponent("stream.txt")
         if let saved = try? String(contentsOf: streamFile, encoding: .utf8), !saved.isEmpty {
             stream = saved.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -149,7 +207,25 @@ final class Relay: ObservableObject {
             try? stream.write(to: streamFile, atomically: true, encoding: .utf8)
         }
         refreshTailscale()
+        if loc.isEmpty { findLocation() }   // first run: the relay usually sits next to the camera
         timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in self?.refreshTailscale() }
+    }
+
+    func findLocation() {
+        locating = true
+        locator.find { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.locating = false
+                switch result {
+                case .success(let place):
+                    self.loc = String(format: "%.5f, %.5f", locale: Locale(identifier: "en_US_POSIX"), place.coordinate.latitude, place.coordinate.longitude)
+                    self.locNote = "Found from this Mac's location, within about \(Int(place.horizontalAccuracy.rounded())) m. Change it if the camera is elsewhere."
+                case .failure:
+                    self.locNote = "macOS could not tell this Mac's location. Allow it in System Settings > Privacy & Security > Location Services, or type it (in Google Maps, right-click the spot and click the numbers to copy them)."
+                }
+            }
+        }
     }
 
     func say(_ text: String) {
@@ -496,6 +572,24 @@ struct ContentView: View {
             .background(RoundedRectangle(cornerRadius: 10).fill(Color.field))
             Text("It works only inside the AcciSense tailnet. If macOS asks whether \"mediamtx\" may accept incoming connections, click Allow.")
                 .font(.system(size: 11)).foregroundColor(.muted).fixedSize(horizontal: false, vertical: true)
+            Divider()
+            Text("Camera location").font(.system(size: 13, weight: .semibold)).foregroundColor(.ink)
+            Text("Sent inside the address, so the dashboard puts the camera on the map. Latitude, longitude.")
+                .font(.system(size: 11)).foregroundColor(.muted)
+            HStack {
+                TextField("13.75650, 121.05830", text: $relay.loc)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 12, design: .monospaced))
+                    .frame(width: 220)
+                Button(relay.locating ? "Finding…" : "Find my location") { relay.findLocation() }
+                    .buttonStyle(LimeButton())
+                    .disabled(relay.locating)
+            }
+            if !relay.loc.isEmpty && parseLoc(relay.loc) == nil {
+                Text("Type it as latitude, longitude, for example 13.75650, 121.05830").font(.system(size: 11)).foregroundColor(.bad)
+            } else if !relay.locNote.isEmpty {
+                Text(relay.locNote).font(.system(size: 11)).foregroundColor(.muted).fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 }

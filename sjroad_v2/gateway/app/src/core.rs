@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
-use crate::rtsp::normalize_rtsp;
+use crate::rtsp::{normalize_rtsp, without_loc};
 use crate::scan::Scanner;
 
 const MTX_VERSION: &str = "v1.21.4";
@@ -711,7 +711,7 @@ fn sync(db: &Supabase, http: &ureq::Agent, checker: &ureq::Agent, st: &mut State
     for (cam, src) in &sources {
         let name = st.streams[cam].clone();
         let conf = json!({
-            "source": normalize_rtsp(src["rtsp_url"].as_str().unwrap_or("")),
+            "source": normalize_rtsp(&without_loc(src["rtsp_url"].as_str().unwrap_or(""))),
             "sourceOnDemand": false, // always pulling: the status is real
             "rtspTransport": if src["rtsp_tcp"].as_bool().unwrap_or(true) { "tcp" } else { "automatic" },
         });

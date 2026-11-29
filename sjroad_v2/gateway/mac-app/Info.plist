@@ -14,5 +14,7 @@
   <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>NSLocationUsageDescription</key><string>The relay puts this Mac's location in the address it shares, so the AcciSense dashboard can place the camera on the map.</string>
+  <key>NSLocationWhenInUseUsageDescription</key><string>The relay puts this Mac's location in the address it shares, so the AcciSense dashboard can place the camera on the map.</string>
 </dict>
 </plist>

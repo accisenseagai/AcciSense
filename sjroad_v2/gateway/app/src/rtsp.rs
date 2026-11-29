@@ -25,6 +25,16 @@ pub fn normalize_rtsp(url: &str) -> String {
     format!("{}{credentials}@{host_path}", &url[..scheme_len])
 }
 
+/// The relay apps add "?loc=<lat>,<lng>" (where the relay, next to the camera, is) to the address they show, for the
+/// dashboard to place the camera on the map. The camera stream itself does not need it, so the gateway drops it.
+#[allow(dead_code)] // the relay shares this module but only the gateway needs it
+pub fn without_loc(url: &str) -> String {
+    let url = url.trim();
+    let Some((base, query)) = url.split_once('?') else { return url.to_string() };
+    let kept: Vec<&str> = query.split('&').filter(|p| !p.starts_with("loc=") && !p.is_empty()).collect();
+    if kept.is_empty() { base.to_string() } else { format!("{base}?{}", kept.join("&")) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -36,5 +46,12 @@ mod tests {
         assert_eq!(normalize_rtsp("RTSP://u@cam:554"), "RTSP://u@cam:554");
         assert_eq!(normalize_rtsp(" rtsp://cam/stream "), "rtsp://cam/stream");
         assert_eq!(normalize_rtsp("rtsp://user:pw@/nohost"), "rtsp://user:pw@/nohost");
+    }
+
+    #[test]
+    fn relay_location_is_dropped() {
+        assert_eq!(without_loc("rtsp://100.1.2.3:8554/camera-ab?loc=13.75650,121.05830"), "rtsp://100.1.2.3:8554/camera-ab");
+        assert_eq!(without_loc("rtsp://cam/x?a=1&loc=1,2&b=2"), "rtsp://cam/x?a=1&b=2");
+        assert_eq!(without_loc(" rtsp://cam/x "), "rtsp://cam/x");
     }
 }
