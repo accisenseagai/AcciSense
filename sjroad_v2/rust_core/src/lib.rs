@@ -6,6 +6,8 @@
 //! wait. next_batch() hands Python a batch of the newest frames from several cameras at once (numpy arrays, BGR,
 //! height x width x 3, moved not copied), so one YOLO call serves many cameras. See sched.rs for who goes first.
 
+mod engine;
+mod py_engine;
 mod sched;
 
 use numpy::{PyArray1, PyArrayMethods};
@@ -304,5 +306,7 @@ impl StreamManager {
 #[pymodule]
 fn accisense_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<StreamManager>()?;
+    m.add_class::<py_engine::PyEngine>()?;
+    m.add_function(wrap_pyfunction!(py_engine::triage, m)?)?;
     Ok(())
 }
