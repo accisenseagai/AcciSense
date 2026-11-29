@@ -367,6 +367,49 @@
     return [name, when].filter(Boolean).join(" · ");
   }
 
+  // ===== Activity details: every detector note, newest first, 5 a page =====
+  const ACTIVITY_PAGE = 5;
+  const ACTIVITY_FILTERS = [["all", "All"], ["incident", "Crash evidence"], ["rejected", "Ruled out"], ["other", "Tracking"]];
+  const ACTIVITY_LOOK = {
+    incident: ["alert", "Crash evidence"], relayed: ["layers", "Merged"], camera: ["camera", "Tracking"], system: ["spark", "Detector"], rejected: ["shield", "Ruled out"]
+  };
+  function activityRows() {
+    if (!isLive()) return MOCKS.activity.map((a) => ({ kind: a.kind, title: a.text, detail: "", where: a.time, incident: null }));
+    return state.events.slice().reverse().map((e) => {
+      const kind = e.event === "rejected" ? "rejected" : EVENT_KIND[e.event] || "system";
+      const incident = e.t == null ? null : state.incidents.find((i) => i.detection?.source === e.source && i.detection?.tEvent != null && Math.abs(i.detection.tEvent - e.t) <= 10) || null;
+      return { kind, title: titleCase(String(e.event).replace(/_/g, " ")), detail: e.detail, where: eventWhere(e), incident };
+    });
+  }
+  function activityModal() {
+    const all = activityRows();
+    const filter = state.activityFilter || "all";
+    const match = (r) => filter === "all" || r.kind === filter || (filter === "other" && !["incident", "rejected"].includes(r.kind));
+    const rows = all.filter(match);
+    const pages = Math.max(1, Math.ceil(rows.length / ACTIVITY_PAGE));
+    const page = Math.min(Math.max(1, state.activityPage || 1), pages);
+    const shown = rows.slice((page - 1) * ACTIVITY_PAGE, page * ACTIVITY_PAGE);
+    const count = (key) => all.filter((r) => key === "all" || r.kind === key || (key === "other" && !["incident", "rejected"].includes(r.kind))).length;
+    const chips = ACTIVITY_FILTERS.map(([key, label]) => `<button class="activity-chip ${filter === key ? "on" : ""}" data-action="activity-filter" data-filter="${key}" aria-pressed="${filter === key}">${label} <span>${count(key)}</span></button>`).join("");
+    const list = shown.length ? shown.map((r) => {
+      const [glyph, label] = ACTIVITY_LOOK[r.kind] || ACTIVITY_LOOK.system;
+      return `<article class="activity-row kind-${r.kind}"><span class="activity-row-icon">${icon(glyph, 16)}</span><div class="activity-row-body">
+        <div class="activity-row-top"><strong>${escapeHtml(r.title)}</strong><span class="activity-kind">${label}</span></div>
+        ${r.detail ? `<p>${escapeHtml(r.detail)}</p>` : ""}
+        <div class="activity-row-meta"><span>${icon("clock", 13)} ${escapeHtml(r.where || "")}</span>${r.incident ? `<button class="activity-open" data-action="activity-open" data-id="${escapeHtml(r.incident.id)}">${icon("arrow", 13)} ${escapeHtml(r.incident.id)}</button>` : ""}</div>
+      </div></article>`;
+    }).join("") : `<div class="activity-empty">${icon("clock", 22)}<strong>${all.length ? "Nothing in this filter" : "No detector notes yet"}</strong><small>${all.length ? "Choose another filter above." : "They appear here while the accident scanner watches a camera."}</small></div>`;
+    const from = rows.length ? (page - 1) * ACTIVITY_PAGE + 1 : 0;
+    const nums = Array.from({ length: pages }, (_, i) => i + 1).filter((n) => n === 1 || n === pages || Math.abs(n - page) <= 1);
+    const pager = pages < 2 ? "" : `<div class="activity-pager"><button class="page-arrow" data-action="activity-page" data-page-number="${page - 1}" ${page === 1 ? "disabled" : ""} aria-label="Previous page">${icon("chevronLeft", 16)}</button>${nums.map((n, i) => `${i && n - nums[i - 1] > 1 ? `<span class="page-gap" aria-hidden="true">…</span>` : ""}<button class="page-number ${n === page ? "current" : ""}" data-action="activity-page" data-page-number="${n}" ${n === page ? 'aria-current="page"' : ""}>${n}</button>`).join("")}<button class="page-arrow" data-action="activity-page" data-page-number="${page + 1}" ${page === pages ? "disabled" : ""} aria-label="Next page">${icon("chevronRight", 16)}</button></div>`;
+    return `<div class="modal-backdrop" data-action="close-modal"><section class="modal-card activity-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <div class="modal-header"><div><span class="modal-kicker">${isLive() ? "Detector notes" : "Fixture activity"}</span><h2 id="modal-title">Activity</h2></div><button class="icon-button" data-action="close-modal" aria-label="Close">${icon("close", 18)}</button></div>
+      <div class="activity-chips" role="group" aria-label="Show notes">${chips}</div>
+      <div class="activity-list">${list}</div>
+      <div class="activity-foot"><span>${rows.length ? `${from}–${from + shown.length - 1} of ${rows.length}` : ""}</span>${pager}</div>
+    </section></div>`;
+  }
+
   function dashboardPage() {
     const chart = activityChart(state.chartRange);
     const relayed = state.incidents.filter((incident) => incident.dispatchStatus === "Auto-relayed").length;
@@ -1925,6 +1968,7 @@
     if (state.modal === "invite-user") return `<div class="modal-backdrop" data-action="close-modal"><section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div class="modal-header"><div><span class="modal-kicker">TEAM ACCESS</span><h2 id="modal-title">Invite a teammate</h2></div><button class="icon-button" data-action="close-modal" aria-label="Close dialog">${icon("close", 18)}</button></div><form id="invite-form" novalidate><label class="form-field">Full name<input name="name" type="text" placeholder="e.g. Sam Rivera" required minlength="2" autocomplete="name"/><small class="field-error" data-error="name"></small></label><label class="form-field">Work email<input name="email" type="email" placeholder="name@organization.com" required autocomplete="email"/><small class="field-error" data-error="email"></small></label><label class="form-field">Workspace role<select name="role"><option>Operator</option><option>Analyst</option><option>Administrator</option></select>${icon("chevron", 13)}</label><div class="modal-actions"><button type="button" class="button button-secondary" data-action="close-modal">Cancel</button><button type="submit" class="button button-primary">Add teammate ${icon("arrow", 14)}</button></div><p class="modal-demo-note">This creates a local demo entry. No invitation is sent.</p></form></section></div>`;
     if (state.modal === "about") return `<div class="modal-backdrop" data-action="close-modal"><section class="modal-card about-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div class="modal-header"><div><span class="modal-kicker">Traffic intelligence</span><h2 id="modal-title">AcciSense</h2></div><button class="icon-button" data-action="close-modal">${icon("close", 18)}</button></div><div class="about-mark"><img class="brand-logo about-logo" src="src/assets/accisense-logo-cropped.png" alt=""/><span>AcciSense</span></div><p>AI-powered traffic monitoring, automatic responder routing, and incident records.</p><div class="about-version"><span>Current data</span><strong>${escapeHtml(datasetLabel())}</strong></div><button class="button button-primary full-button" data-action="close-modal">Continue</button></section></div>`;
     if (state.modal === "report-ready") return reportMarkup();
+    if (state.modal === "activity") return activityModal();
     return "";
   }
 
@@ -2542,7 +2586,10 @@ Their current password keeps working until they use the link.`)) staffAction({ a
       case "user-menu": { const user = state.users.find((item) => item.email === target.dataset.user); if (user?.role === "Administrator") showToast("Administrator account", "The workspace owner cannot be removed."); else if (user) { const confirmed = window.confirm(`Remove ${user.name} from this local demo workspace?`); if (confirmed) { state.users = state.users.filter((item) => item.email !== user.email); safeStore.set("users", state.users); renderPage(); showToast("Teammate removed", "The local demo list has been updated."); } } break; }
       case "preview-notification": { if (state.settings.soundAlerts) playAlertTone(); if (isLive()) { showToast("Test alert", state.settings.soundAlerts ? "This is how a new high severity incident sounds and looks." : "This is how a new incident looks. Turn on sound alerts to hear a tone."); break; } state.notifications.unshift({ id: `N-${Date.now()}`, title: "Test notification", text: "Your notification preferences are working.", time: "Just now", unread: true, icon: "check" }); state.modal = "notifications"; renderApp(); break; }
       case "save-quiet-hours": safeStore.set("settings", state.settings); showToast("Quiet hours saved", `${state.settings.quietHoursStart || "22:00"} to ${state.settings.quietHoursEnd || "07:00"} · saved in this browser.`); break;
-      case "activity-details": showToast(isLive() ? "Detector notes" : "Fixture activity", isLive() ? `${state.events.length} detector notes loaded. Open an incident to see the notes around it.` : `${MOCKS.activity.length} sample activity records are displayed.`); break;
+      case "activity-details": state.modal = "activity"; state.activityPage = 1; renderApp(); break;
+      case "activity-filter": state.activityFilter = target.dataset.filter; state.activityPage = 1; renderApp(); break;
+      case "activity-page": state.activityPage = Number(target.dataset.pageNumber) || 1; renderApp(); break;
+      case "activity-open": state.modal = null; openIncident(target.dataset.id); break;
       case "search-result": {
         const { kind, id, camera, tab, label } = target.dataset;
         if (kind === "setting") rememberVisit({ kind: "setting", id: tab });
