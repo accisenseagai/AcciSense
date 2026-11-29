@@ -235,12 +235,15 @@ impl StreamManager {
 
     /// The next batch: up to max_batch (camera, frame number, capture time, frame) tuples, each the newest frame of
     /// a different camera. Waits up to timeout_ms for at least one; returns [] if none came. max_fps caps how often
-    /// one camera is served (0 = as often as frames arrive). The GIL is released while waiting.
-    #[pyo3(signature = (max_batch=8, timeout_ms=100, max_fps=0.0))]
-    fn next_batch<'py>(&self, py: Python<'py>, max_batch: usize, timeout_ms: u64, max_fps: f64) -> PyResult<Bound<'py, PyList>> {
+    /// one camera is served (0 = as often as frames arrive). gather_ms: once one frame is ready, wait up to this long
+    /// for the other cameras' frames, so one YOLO call serves them all (a model call costs nearly the same for 1
+    /// frame as for 3). The GIL is released while waiting.
+    #[pyo3(signature = (max_batch=8, timeout_ms=100, max_fps=0.0, gather_ms=0))]
+    fn next_batch<'py>(&self, py: Python<'py>, max_batch: usize, timeout_ms: u64, max_fps: f64, gather_ms: u64) -> PyResult<Bound<'py, PyList>> {
         let shared = self.shared.clone();
         let taken: Vec<(String, u64, f64, usize, usize, Vec<u8>)> = py.detach(move || {
             let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+            let mut gather_until: Option<Instant> = None;
             let mut slots = shared.slots.lock().unwrap();
             loop {
                 let names: Vec<String> = slots.keys().cloned().collect();
@@ -252,7 +255,9 @@ impl StreamManager {
                     })
                     .collect();
                 let chosen = sched::pick(&cands, max_batch.max(1), max_fps);
-                if !chosen.is_empty() {
+                let full = max_batch.max(1).min(names.len());
+                let gather = *gather_until.get_or_insert_with(|| Instant::now() + Duration::from_millis(gather_ms));
+                if !chosen.is_empty() && (chosen.len() >= full || Instant::now() >= gather || Instant::now() >= deadline) {
                     return chosen
                         .into_iter()
                         .map(|i| {
@@ -263,6 +268,9 @@ impl StreamManager {
                             (names[i].clone(), f.seq, f.at, s.height, s.width, f.data)
                         })
                         .collect();
+                }
+                if chosen.is_empty() {
+                    gather_until = None; // the gathering window starts when the first frame is ready
                 }
                 let left = deadline.saturating_duration_since(Instant::now());
                 if left.is_zero() {

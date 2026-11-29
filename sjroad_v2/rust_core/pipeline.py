@@ -18,6 +18,7 @@ Not here (yet): sound (the impact-bang bonus) and the live AI-view stream (--pub
 """
 import argparse
 import json
+import queue
 import subprocess
 import sys
 import threading
@@ -31,7 +32,6 @@ HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 import accisense_core  # noqa: E402
 import detect_accidents as da  # noqa: E402
-from ultralytics import YOLO  # noqa: E402
 from ultralytics.trackers.byte_tracker import BYTETracker  # noqa: E402
 from ultralytics.utils import IterableSimpleNamespace  # noqa: E402
 from ultralytics.utils.checks import check_yaml  # noqa: E402
@@ -62,10 +62,30 @@ class Camera:
         self.engine.two_wheel = {c for c, n in names.items() if n in ("motorcycle", "bicycle")}
         self.engine.det_side = da.DET_SIDE
         self.clips = da.ClipRecorder() if clips else None
+        self.clip_jobs = queue.Queue()
+        if self.clips:
+            self.clip_thread = threading.Thread(target=self._clip_worker, daemon=True)
+            self.clip_thread.start()
         self.incident = None
         self.numbered = False
         self.src_name = da.clean_source(source)
         self.st = dict(frames=0, no_veh=0, veh_sum=0, veh_max=0, shake=0, dark=0, blur=0, touching=0, best=0.0, alerts=0, cuts=0, resets=0)
+
+
+    def _clip_worker(self):
+        """Runs ClipRecorder.add / .start in order, off the main loop (JPEG encoding was ~9% of it)."""
+        while (job := self.clip_jobs.get()) is not None:
+            job[0](*job[1:])
+
+    def clip(self, *job):
+        if self.clips:
+            self.clip_jobs.put(job)
+
+    def close_clips(self):
+        if self.clips:
+            self.clip_jobs.put(None)
+            self.clip_thread.join()
+            self.clips.close()
 
 
 def track(cam, res, frame):
@@ -96,8 +116,7 @@ def handle_alerts(cam, found, ts, frame, sev_model, look):
         cam.incident["snapshot"] = da.save_incident(inc_dir, cam.src_name, frame, conf, ids, box, impact, info,
                                                     clip=bool(cam.clips and cam.clips.enabled), type=cam.incident["kind"],
                                                     severity=da.SEVERITY_NAMES[level], medical=da.MEDICAL[med], medical_why=med_why, sound_db=None)
-        if cam.clips:
-            cam.clips.start(info["t_event"], inc_dir / (cam.incident["snapshot"][:-4] + ".mp4"))
+        cam.clip(cam.clips.start if cam.clips else None, info["t_event"], inc_dir / (cam.incident["snapshot"][:-4] + ".mp4"))
         print(f"[ALERT] {cam.name}: {cam.incident['kind']} at {info['t_event']:.1f}  confidence={conf:.2f}  "
               f"why: {'; '.join(info['reasons'])}", flush=True)
     inc = cam.incident
@@ -145,6 +164,7 @@ def main():
     ap.add_argument("--seconds", type=float, default=0, help="stop after this long (0 = run until Ctrl+C)")
     ap.add_argument("--batch", type=int, default=8)
     ap.add_argument("--max-fps", type=float, default=0, help="frames per second per camera (0 = all the GPU can take)")
+    ap.add_argument("--gather-ms", type=int, default=30, help="wait up to this long to fill a batch with every camera's frame")
     ap.add_argument("--size", default="1280x720")
     ap.add_argument("--folder", default="incidents_rust")
     ap.add_argument("--no-clips", action="store_true")
@@ -153,12 +173,12 @@ def main():
     args = ap.parse_args()
     width, height = (int(v) for v in args.size.lower().split("x"))
 
-    model = YOLO(da.WEIGHTS)
+    model, vopts = da.load_yolo(da.WEIGHTS, classes=da.CLASSES, conf=da.CONF, imgsz=da.IMGSZ)   # half precision on the GPU
     names = model.names
     scan = da.load_damage_model(da.SCAN_WEIGHTS, da.IMGSZ)
     sev_model = da.load_damage_model(da.SEV_WEIGHTS, da.IMGSZ) if Path(da.SEV_WEIGHTS).exists() else None
     blank = [np.zeros((height, width, 3), np.uint8)] * 2
-    model.predict(blank, imgsz=da.IMGSZ, verbose=False)                        # warm up before the cameras start
+    model.predict(blank, **vopts)                        # warm up before the cameras start
     if scan:
         scan[0].predict(blank, imgsz=da.IMGSZ, conf=da.DMG_SCAN_CONF, verbose=False)
 
@@ -179,16 +199,15 @@ def main():
     start, done = time.time(), 0
     try:
         while not args.seconds or time.time() - start < args.seconds:
-            batch = mgr.next_batch(max_batch=args.batch, timeout_ms=200, max_fps=args.max_fps)
+            batch = mgr.next_batch(max_batch=args.batch, timeout_ms=200, max_fps=args.max_fps, gather_ms=args.gather_ms)
             if not batch:
                 continue
             frames = [b[3] for b in batch]
-            results = model.predict(frames, imgsz=da.IMGSZ, classes=da.CLASSES, conf=da.CONF, verbose=False)
+            results = model.predict(frames, **vopts)
             per = []
             for (name, _seq, ts, frame), res in zip(batch, results):
                 cam = cams[name]
-                if cam.clips:
-                    cam.clips.add(ts, frame)
+                cam.clip(cam.clips.add if cam.clips else None, ts, frame)
                 dets = track(cam, res, frame)
                 cond = cam.monitor.update(frame)
                 if cond.get("cut"):
@@ -237,8 +256,7 @@ def main():
     mgr.close()
     stop.set()
     for cam in cams.values():
-        if cam.clips:
-            cam.clips.close()
+        cam.close_clips()
         da.save_final(cam.folder, cam.incident)
         s = cam.engine.stats
         n = max(cam.st["frames"], 1)
