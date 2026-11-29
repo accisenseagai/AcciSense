@@ -21,7 +21,7 @@ import kotlin.coroutines.resume
  * to the person called. It sounds like someone talking next to the phone, so the gateway phone should sit somewhere
  * quiet. The app cannot tell when the call is answered, so the words repeat until [untilMs].
  */
-internal class CallVoice(private val context: Context) {
+internal class CallVoice(private val context: Context, private val mode: MessagesSettings.CallVoiceMode) {
 
     /** Speaks [text] over and over until SystemClock.elapsedRealtime() reaches [untilMs]; returns then. */
     suspend fun speakUntil(text: String, untilMs: Long) {
@@ -32,27 +32,37 @@ internal class CallVoice(private val context: Context) {
             return
         }
         try {
+            // Sound played on the call's own path is the echo canceller's reference, so the phone removes it from the
+            // microphone and the person called hears nothing. An alarm or media sound is not removed.
+            val (usage, stream) = when (mode) {
+                MessagesSettings.CallVoiceMode.Alarm, MessagesSettings.CallVoiceMode.AlarmSpeaker ->
+                    AudioAttributes.USAGE_ALARM to AudioManager.STREAM_ALARM
+                MessagesSettings.CallVoiceMode.Media -> AudioAttributes.USAGE_MEDIA to AudioManager.STREAM_MUSIC
+                MessagesSettings.CallVoiceMode.CallAudio -> AudioAttributes.USAGE_VOICE_COMMUNICATION to AudioManager.STREAM_VOICE_CALL
+            }
             tts.setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)   // follows the call's sound: the loudspeaker
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build()
+                AudioAttributes.Builder().setUsage(usage).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
             )
             tts.setSpeechRate(0.9f)
-            speakerOn(audio)
+            if (mode != MessagesSettings.CallVoiceMode.Alarm) speakerOn(audio)
+            val volumeBefore = audio.getStreamVolume(stream)
             try {
-                audio.setStreamVolume(AudioManager.STREAM_VOICE_CALL, audio.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL), 0)
+                audio.setStreamVolume(stream, audio.getStreamMaxVolume(stream), 0)
             } catch (_: Throwable) {   // Do Not Disturb can refuse; speak at the volume it has
             }
+            restoreVolume = { try { audio.setStreamVolume(stream, volumeBefore, 0) } catch (_: Throwable) {} }
             while (SystemClock.elapsedRealtime() < untilMs) {
                 withTimeoutOrNull(SPEAK_TIMEOUT_MS) { say(tts, text) }
                 delay(PAUSE_MS)
             }
         } finally {
-            speakerOff(audio)
+            if (mode != MessagesSettings.CallVoiceMode.Alarm) speakerOff(audio)
+            restoreVolume()
             tts.shutdown()
         }
     }
+
+    private var restoreVolume: () -> Unit = {}
 
     private suspend fun waitUntil(untilMs: Long) {
         val left = untilMs - SystemClock.elapsedRealtime()

@@ -26,6 +26,10 @@ A call reads the words after `[call]` aloud: the phone puts the call on its loud
 text-to-speech engine, repeating them until it hangs up (45 s). Android lets no app send audio into a call, so the
 microphone carries the speaker's sound: keep the gateway phone somewhere quiet, with its volume up.
 
+Phones remove their own call audio from the microphone (echo cancellation), so by default the words play as an
+alarm sound, which the microphone keeps. Settings > Messages > "How calls play the spoken alert" switches between
+alarm sound, alarm + speakerphone, media + speakerphone, and the call's own audio, for phones that behave differently.
+
 ## Which SIM
 
 Settings > Messages > "SIM for texts and calls": the phone's default, round robin, random, or always SIM 1, 2 or 3 (each

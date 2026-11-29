@@ -26,6 +26,15 @@ class MessagesSettings(
         Sim3,
     }
 
+    // AcciSense: how a call's spoken alert is played. Phones cancel their own call audio from the microphone (echo
+    // cancellation), so the default plays it as an alarm sound, which the microphone keeps.
+    enum class CallVoiceMode {
+        Alarm,          // alarm sound, call on the earpiece
+        AlarmSpeaker,   // alarm sound, call on the loudspeaker
+        Media,          // media sound, call on the loudspeaker
+        CallAudio,      // the call's own audio path, loudspeaker (echo cancellation removes it on most phones)
+    }
+
     enum class ProcessingOrder {
         LIFO, FIFO
     }
@@ -58,6 +67,9 @@ class MessagesSettings(
 
     val simSelectionMode: SimSelectionMode
         get() = storage.get<SimSelectionMode>(SIM_SELECTION_MODE) ?: SimSelectionMode.OSDefault
+
+    val callVoiceMode: CallVoiceMode
+        get() = storage.get<CallVoiceMode>(CALL_VOICE_MODE) ?: CallVoiceMode.Alarm
 
     val logLifetimeDays: Int?
         get() = storage.get<Int?>(LOG_LIFETIME_DAYS)?.takeIf { it > 0 }
@@ -164,6 +176,7 @@ class MessagesSettings(
         private const val LIMIT_VALUE = "limit_value"
 
         private const val SIM_SELECTION_MODE = "sim_selection_mode"
+        private const val CALL_VOICE_MODE = "call_voice_mode"
 
         private const val LOG_LIFETIME_DAYS = "log_lifetime_days"
 

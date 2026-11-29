@@ -37,6 +37,7 @@
     <string name="failed_to_register_device">Failed to register device: %1$s</string>
     <string name="id_copied">Webhook ID copied to clipboard</string>
     <string name="if_sim_number_is_not_specified_use">SIM for texts and calls</string>
+    <string name="call_voice_mode_title">How calls play the spoken alert</string>
     <string name="key_fingerprint">Key fingerprint</string>
     <string name="key_fingerprint_copied">Key fingerprint copied to clipboard</string>
     <string name="key_fingerprint_not_available">Not available</string>

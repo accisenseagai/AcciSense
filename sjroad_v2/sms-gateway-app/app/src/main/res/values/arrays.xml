@@ -29,6 +29,18 @@
         <item>Sim2</item>
         <item>Sim3</item>
     </string-array>
+    <string-array name="call_voice_modes_titles">
+        <item>Alarm sound (recommended)</item>
+        <item>Alarm sound + speakerphone</item>
+        <item>Media sound + speakerphone</item>
+        <item>Call audio + speakerphone</item>
+    </string-array>
+    <string-array name="call_voice_modes_values" translatable="false">
+        <item>Alarm</item>
+        <item>AlarmSpeaker</item>
+        <item>Media</item>
+        <item>CallAudio</item>
+    </string-array>
     <string-array name="processing_order_titles">
         <item>LIFO (newer messages first)</item>
         <item>FIFO (older messages first)</item>
