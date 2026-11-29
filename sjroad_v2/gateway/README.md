@@ -45,7 +45,7 @@ From a terminal:
 
 The relay keeps the Mac awake while it runs. The window must stay open. Its settings live in `~/Library/Application Support/AcciSense Relay`.
 
-On Windows they use `AcciSense-Relay-Windows.zip` instead (`AcciSense Relay.exe`, source `gatewaypp\srcelay.rs`, same steps and window). It downloads MediaMTX once, keeps the PC awake while relaying, and keeps its settings in `%LOCALAPPDATA%\AcciSense Relay`. Its end-to-end test: `RELAY_TEST_CAMERA=rtsp://... cargo test --release --bin accisense-relay -- --ignored`.
+On Windows they use `AcciSense-Relay-Windows.zip` instead (`AcciSense Relay.exe`, source `gateway\app\src\relay.rs`, same steps and window). It downloads MediaMTX once, keeps the PC awake while relaying, and keeps its settings in `%LOCALAPPDATA%\AcciSense Relay`. Its end-to-end test: `RELAY_TEST_CAMERA=rtsp://... cargo test --release --bin accisense-relay -- --ignored`.
 
 Both relay apps and the gateway have a System / Light / Dark switch at the top right.
 
