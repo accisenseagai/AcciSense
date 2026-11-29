@@ -3238,3 +3238,8 @@ body.reduce-motion :is(.skeleton, .log-thumb) { animation: none; }
 @media (prefers-reduced-motion: reduce) { .stream-scan i { animation: none; } }
 /* the Camera / AI vision switch sits at the bottom of the footage player (clips with native controls keep it on top) */
 .stream-surface > .clip-view-switch { top: auto; bottom: 10px; }
+
+/* Recent activity: the detail wraps to two lines, the source line is cut with an ellipsis; nothing runs out of the card */
+.timeline-item > span:last-child { flex: 1 1 auto; min-width: 0; }
+.timeline-item strong { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; overflow-wrap: anywhere; line-height: 1.35; }
+.timeline-item small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

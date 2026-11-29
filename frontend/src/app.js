@@ -353,7 +353,18 @@
   function activityItems() {
     if (!isLive()) return MOCKS.activity;
     return state.events.filter((e) => e.event !== "relink").slice(-4).reverse()
-      .map((e) => ({ kind: EVENT_KIND[e.event] || "system", text: `${titleCase(e.event)}: ${e.detail}`, time: `${e.source || ""}${e.t != null ? ` @ ${e.t.toFixed(1)} s` : ""}` }));
+      .map((e) => ({ kind: EVENT_KIND[e.event] || "system", text: `${titleCase(String(e.event).replace(/_/g, " "))}: ${e.detail}`, time: eventWhere(e) }));
+  }
+  // "CAM-009 · 4:02:31 PM" for the live scanner (its source is the gateway's stream address, t is clock time);
+  // "test_video_11.mp4 · 12.4 s" for a video file (t is seconds into the video)
+  function eventWhere(e) {
+    const src = String(e.source || "");
+    const live = /^rtsps?:/i.test(src);
+    const name = live ? (src.match(/\/(CAM-[A-Za-z0-9]+)-[0-9a-f]{12}/) || [])[1] || "Live camera" : src.split(/[\\/]/).pop();
+    const when = e.t == null ? "" : e.t > 1e9
+      ? new Date(e.t * 1000).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit", second: "2-digit" })
+      : `${e.t.toFixed(1)} s`;
+    return [name, when].filter(Boolean).join(" · ");
   }
 
   function dashboardPage() {
