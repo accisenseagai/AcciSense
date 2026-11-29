@@ -706,7 +706,10 @@
     if (!host) return;
     const L = window.L;
     if (!L) { host.innerHTML = `<div class="empty-state"><strong>The map could not load</strong><small>Leaflet and the map tiles come from the internet: check the connection.</small></div>`; return; }
-    const map = L.map(host, { zoomControl: true, scrollWheelZoom: true });
+    // the map stays on the Philippines: no panning past it, no zooming out beyond the whole country
+    const philippines = L.latLngBounds([4.2, 115.8], [21.4, 127.2]);
+    const map = L.map(host, { zoomControl: true, scrollWheelZoom: true, maxBounds: philippines.pad(0.05), maxBoundsViscosity: 1 });
+    map.setMinZoom(map.getBoundsZoom(philippines));
     const osm = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
       maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors'
     }).addTo(map);
@@ -749,7 +752,7 @@
       markers[group.key] = layer;
     }
 
-    const points = groups.map((g) => [g.lat, g.lng]);
+    const points = groups.map((g) => [g.lat, g.lng]).filter((p) => philippines.contains(p));   // a stray camera abroad does not pull the view away
     if (state.mapView) map.setView(state.mapView.center, state.mapView.zoom);
     else if (points.length) map.fitBounds(points, { padding: [60, 60], maxZoom: 15 });
     else map.setView([13.7565, 121.0583], 13);
