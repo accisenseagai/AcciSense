@@ -1,0 +1,16 @@
+[package]
+name = "accisense-upload"
+version = "0.1.0"
+edition = "2021"
+description = "AcciSense alert processing in Rust (side project): upload_supabase.py ported, same options and output"
+
+# like the gateway: no crate compiles C code, so the Rust GNU toolchain alone builds it
+[dependencies]
+ureq = { version = "2.12", default-features = false, features = ["json", "native-tls"] }
+native-tls = "0.2"
+serde_json = { version = "1", features = ["preserve_order"] }
+percent-encoding = "2"
+
+[profile.release]
+opt-level = "s"
+strip = true
