@@ -39,11 +39,13 @@ From a terminal:
 ## A camera somewhere else (teammate's Mac)
 
 1. In the Tailscale admin page, invite the teammate's email to your tailnet (Users > Invite).
-2. Send them `AcciSense-Camera-Relay-Mac.zip`. It is a download on the dashboard (Settings › Integrations › Camera gateway), or built with `make_zips.py`. They unzip it and open `Start AcciSense Relay.command`. Its dialogs walk them through Tailscale and ask for the camera's RTSP address. MediaMTX then pulls the camera and offers it on their Tailscale address only.
+2. Send them the Mac app, `AcciSense-Relay.dmg` (dashboard: Settings › Integrations › Camera gateway › "Camera relay for Mac", or https://github.com/accisenseagai/Accisense/releases/download/mac-relay-latest/AcciSense-Relay.dmg). They drag it to Applications and open it (the first time: System Settings › Privacy & Security › Open Anyway, because it is not signed by Apple). Its window walks them through Tailscale and asks for the camera's RTSP address. The MediaMTX inside the app then pulls the camera and offers it on their Tailscale address only.
 3. When the camera connects, the relay copies an address like `rtsp://100.x.x.x:8554/camera-1a2b3c4d` for them to send.
 4. Paste that address as the camera's RTSP address in the dashboard (Footage › camera settings). The laptop's gateway pulls it, shows it on the dashboard and scans it.
 
 The relay keeps the Mac awake while it runs. The window must stay open. Its settings live in `~/Library/Application Support/AcciSense Relay`.
+
+The Mac app's source is `gateway\mac-app` (SwiftUI). It cannot be built on Windows: every push that changes it is built, self-tested, launched and packed into the DMG on a GitHub Mac runner (`.github/workflows/mac-relay.yml`), which publishes it as the release `mac-relay-latest`. A failed build publishes its log as the pre-release `mac-relay-ci-log`. The older double-click script (`gateway\mac-relay`, in `AcciSense-Camera-Relay-Mac.zip`) still works and uses the same settings folder.
 
 ## Add a camera
 

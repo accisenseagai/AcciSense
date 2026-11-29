@@ -25,6 +25,7 @@ dependencies = [
  "chrono",
  "eframe",
  "getrandom 0.2.17",
+ "image",
  "native-tls",
  "percent-encoding",
  "serde",
