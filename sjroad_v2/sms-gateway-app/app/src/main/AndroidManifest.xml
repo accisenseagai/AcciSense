@@ -22,7 +22,16 @@
     <!-- AcciSense: ring responders ("[call]" messages) and hang up after a while -->
     <uses-permission android:name="android.permission.CALL_PHONE" />
     <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
+    <!-- AcciSense: switch a call to the loudspeaker to read the alert aloud -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <!-- AcciSense: Android 11+ shows an app the phone's text-to-speech engine only when it asks for it here -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
 
     <application
         android:name=".App"

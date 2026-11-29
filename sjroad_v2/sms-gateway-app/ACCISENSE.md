@@ -20,6 +20,12 @@ see LICENSE), taken at upstream commit `6aacabe38b5421e62a97988024ddb18bec9ddd64
 GitHub Actions (`.github/workflows/sms-gateway-app.yml`) builds `assembleDebug` on every change in this folder and
 publishes `AcciSense-Gateway.apk` as the release `sms-gateway-latest`.
 
+## Spoken alerts
+
+A call reads the words after `[call]` aloud: the phone puts the call on its loudspeaker and speaks them with the phone's
+text-to-speech engine, repeating them until it hangs up (45 s). Android lets no app send audio into a call, so the
+microphone carries the speaker's sound: keep the gateway phone somewhere quiet, with its volume up.
+
 ## Which SIM
 
 Settings > Messages > "SIM for texts and calls": the phone's default, round robin, random, or always SIM 1, 2 or 3 (each

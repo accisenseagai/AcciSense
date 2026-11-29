@@ -424,10 +424,14 @@ class MessagesService(
     // A text message whose text starts with "[call]" is not texted: the phone rings each recipient from its SIM and hangs
     // up after CALL_RING_MS, an alarm that goes with the alert SMS (Android gives apps no way to speak into a call).
     // It arrives like any message (local API or the public cloud server), so nothing on the server side changes.
-    private suspend fun isCallRequest(request: StoredSendRequest): Boolean {
-        val content = request.message.content as? MessageContent.Text ?: return false
-        val text = if (request.message.isEncrypted) encryptionService.decrypt(content.text) else content.text
-        return text.trimStart().startsWith(CALL_PREFIX, ignoreCase = true)
+    private suspend fun isCallRequest(request: StoredSendRequest): Boolean = callWords(request) != null
+
+    // The words after "[call]", spoken during the call; null when the message is an ordinary text.
+    private suspend fun callWords(request: StoredSendRequest): String? {
+        val content = request.message.content as? MessageContent.Text ?: return null
+        val text = (if (request.message.isEncrypted) encryptionService.decrypt(content.text) else content.text).trimStart()
+        if (!text.startsWith(CALL_PREFIX, ignoreCase = true)) return null
+        return text.substring(CALL_PREFIX.length).trim().ifEmpty { CALL_DEFAULT_WORDS }
     }
 
     @SuppressLint("MissingPermission")
@@ -442,6 +446,8 @@ class MessagesService(
             return
         }
         val telecom = context.getSystemService(TelecomManager::class.java)
+        val words = callWords(request) ?: CALL_DEFAULT_WORDS
+        val voice = CallVoice(context)
         val callExtras = Bundle()
         callAccount(telecom, selectSimNumber(request.id, request.params))?.let {
             callExtras.putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, it)
@@ -449,10 +455,12 @@ class MessagesService(
         for (sourcePhoneNumber in request.message.phoneNumbers) {
             try {
                 val number = decryptAndNormalizePhone(sourcePhoneNumber, request.message.isEncrypted, request.params.skipPhoneValidation)
+                val hangUpAt = android.os.SystemClock.elapsedRealtime() + CALL_RING_MS
                 telecom.placeCall(Uri.fromParts("tel", number, null), callExtras)
                 machine.transitionRecipient(id, sourcePhoneNumber, ProcessingState.Processed)
-                logsService.insert(LogEntry.Priority.INFO, MODULE_NAME, "Ringing $number for ${CALL_RING_MS / 1000} s ($id)")
-                delay(CALL_RING_MS)
+                logsService.insert(LogEntry.Priority.INFO, MODULE_NAME, "Calling $number for ${CALL_RING_MS / 1000} s, reading the alert on the speaker ($id)")
+                delay(CALL_SPEAK_AFTER_MS)   // the call connects and starts ringing first
+                voice.speakUntil(words, hangUpAt)
                 endCall(telecom)
                 machine.transitionRecipient(id, sourcePhoneNumber, ProcessingState.Sent)
                 delay(CALL_GAP_MS)   // the line is free again before the next number

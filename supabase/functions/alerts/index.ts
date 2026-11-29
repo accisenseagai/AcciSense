@@ -79,7 +79,8 @@ async function loadCreds(secrets: Secrets | undefined) {
 
 // SMS through an Android phone running "SMS Gateway for Android" (cloud server api.sms-gate.app) when its username and
 // password are set. Texts then go out from that phone's SIM. Voice calls stay on Twilio; without Twilio, the AcciSense
-// Gateway build of that app (sjroad_v2/sms-gateway-app) turns a text starting with "[call]" into a 30 s ring instead.
+// Gateway build of that app (sjroad_v2/sms-gateway-app) turns a text starting with "[call]" into a call that reads the
+// words after it aloud on the phone's loudspeaker.
 const smsGateway = () => Boolean(creds.smsUser && creds.smsPass);
 async function smsGate(to: string, text: string) {
   const res = await fetch("https://api.sms-gate.app/3rdparty/v1/messages", {
@@ -117,7 +118,7 @@ async function deliver(ctx: Ctx, s: Send) {
   for (const to of targets) {
     const params = { ...s.params };
     if (s.channel === "sms" && settings.test_mode) params.Body = `[TEST - for ${s.name}] ` + params.Body;
-    const r = viaGateway ? await smsGate(to, s.channel === "voice" ? `[call] AcciSense alert ${incident.id}` : params.Body) : await twilio(settings, token!, s.channel === "sms" ? "Messages" : "Calls", { To: to, ...params });
+    const r = viaGateway ? await smsGate(to, s.channel === "voice" ? `[call] ${spokenAlert(incident, ctx.camera)}` : params.Body) : await twilio(settings, token!, s.channel === "sms" ? "Messages" : "Calls", { To: to, ...params });
     await db.from("notifications").insert({ ...base, to_number: to, status: r.ok ? (r.status ?? "sent") : "failed",
                                             twilio_sid: r.ok ? r.sid : null, error: r.ok ? null : r.error });
     last = r;
@@ -148,10 +149,15 @@ function smsBody(i: Record<string, any>, camera: Record<string, any> | null, cli
           d.medical && `Medical priority: ${d.medical}.`, clip && `Video: ${clip}`, map && `Map: ${map}`].filter(Boolean).join("\n");
 }
 
-function voiceTwiml(i: Record<string, any>, camera: Record<string, any> | null) {
+// The words of a voice alert: Twilio speaks them, and the AcciSense Gateway phone reads them on its loudspeaker.
+function spokenAlert(i: Record<string, any>, camera: Record<string, any> | null) {
   const d = describe(i, camera);
-  const say = `This is an automated accident alert from AcciSense. A ${d.sev} ${d.type} was detected at ${d.place}` +
+  return `This is an automated accident alert from AcciSense. A ${d.sev} ${d.type} was detected at ${d.place}` +
     `${i.time ? ` at ${i.time}` : ""}.${d.medical ? ` Medical priority: ${d.medical}.` : ""} The video and map location were sent by text message.`;
+}
+
+function voiceTwiml(i: Record<string, any>, camera: Record<string, any> | null) {
+  const say = spokenAlert(i, camera);
   return `<Response><Say voice="Polly.Joanna">${xml(say)}</Say><Pause length="1"/><Say voice="Polly.Joanna">Repeating. ${xml(say)}</Say></Response>`;
 }
 
@@ -486,7 +492,7 @@ async function handle(req: Request): Promise<Response> {
     if (!to) return json({ error: "enter the number in international format, like +639171234567" }, 400);
     if (!smsGateway()) return json({ error: "the SMS gateway is not set up: save its username and password first" }, 400);
     // call: true asks the AcciSense Gateway app to ring the number instead (a "[call]" message)
-    const r = await smsGate(to, payload.call ? "[call] AcciSense test call" : "AcciSense test: texts from the dashboard reach this number through the SMS gateway phone.");
+    const r = await smsGate(to, payload.call ? "[call] This is an AcciSense test call. If you can hear this message, spoken alerts work on this phone." : "AcciSense test: texts from the dashboard reach this number through the SMS gateway phone.");
     await audit(userId, payload.call ? "test call" : "test SMS", to, { ok: r.ok, error: r.ok ? null : r.error });
     return json(r, r.ok ? 200 : 502);
   }

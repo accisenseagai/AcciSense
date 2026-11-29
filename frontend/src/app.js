@@ -2787,7 +2787,7 @@ Their current password keeps working until they use the link.`)) staffAction({ a
         target.disabled = true;
         const call = target.dataset.call === "1";
         window.ACCISENSE_DATA.alerts({ action: "test-sms", to, call })
-          .then(() => showToast(call ? "Test call sent" : "Test text sent", call ? `The gateway phone rings ${to} for 30 seconds.` : `The gateway phone is sending it to ${to}.`))
+          .then(() => showToast(call ? "Test call sent" : "Test text sent", call ? `The gateway phone calls ${to} and reads a test message on its loudspeaker.` : `The gateway phone is sending it to ${to}.`))
           .catch((error) => showToast(call ? "Test call failed" : "Test text failed", error.message))
           .finally(() => { target.disabled = false; });
         break;

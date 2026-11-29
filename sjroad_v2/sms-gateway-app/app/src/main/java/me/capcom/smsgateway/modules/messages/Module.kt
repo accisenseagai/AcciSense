@@ -18,5 +18,7 @@ val MODULE_NAME = "messages"
 
 /** AcciSense: texts starting with this are calls (see MessagesService.placeCalls). */
 const val CALL_PREFIX = "[call]"
-const val CALL_RING_MS = 30_000L
+const val CALL_RING_MS = 45_000L          // ringing + the alert read aloud a few times, then hang up
+const val CALL_SPEAK_AFTER_MS = 6_000L     // start speaking once the call has had time to connect
+const val CALL_DEFAULT_WORDS = "This is an AcciSense accident alert. Please check your text messages for the location and video."
 const val CALL_GAP_MS = 3_000L
