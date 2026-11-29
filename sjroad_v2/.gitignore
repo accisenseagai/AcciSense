@@ -15,3 +15,5 @@ gateway/mediamtx
 gateway/*.zip
 gateway/mediamtx-unpack/
 gateway/gateway_state.json
+gateway/app/target/
+gateway/mediamtx.log

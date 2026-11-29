@@ -1,0 +1,23 @@
+[package]
+name = "accisense-gateway"
+version = "1.0.0"
+edition = "2021"
+description = "AcciSense camera gateway: sets up MediaMTX and Tailscale Funnel, then keeps MediaMTX in sync with the dashboard"
+
+# No crate here compiles C code: this builds with the Rust GNU toolchain alone (no Visual Studio needed).
+[dependencies]
+ureq = { version = "2.12", default-features = false, features = ["json", "native-tls"] }
+native-tls = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+getrandom = "0.2"
+percent-encoding = "2"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+rpassword = "7"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
