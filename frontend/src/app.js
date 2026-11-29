@@ -955,7 +955,7 @@
       ["Camera streams", "Live video on the Footage page, through the camera gateway.", "camera", "Video", [streams ? "online" : "offline", `${streams} of ${state.cameras.length} cameras have a stream address`], `<button class="button button-secondary" data-page="footage">Footage</button>`],
       ["Road routing", "Road distance from each camera to the nearest responders (OSRM).", "pin", "Routing", ["online", router], ""],
       ["Map tiles", "The base map on the incident map.", "location", "Mapping", ["online", "OpenStreetMap"], ""],
-      ["Staff email", "Invites and password links, sent from Gmail by the alerts function.", "users", "Email", ["maintenance", "Checked each time an invite is sent"], can("admin") ? `<button class="button button-secondary" data-action="settings-tab" data-tab="Users">Staff</button>` : ""]
+      ["Staff email", "Invites and password links, emailed by the alerts function (Brevo, or Gmail).", "users", "Email", ["maintenance", "Checked each time an invite is sent"], can("admin") ? `<button class="button button-secondary" data-action="settings-tab" data-tab="Users">Staff</button>` : ""]
     ];
     const seen = s?.stream_gateway_seen_at ? new Date(s.stream_gateway_seen_at) : null;
     const fresh = seen && Date.now() - seen.getTime() < 60000;
