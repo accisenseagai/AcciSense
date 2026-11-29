@@ -805,7 +805,7 @@
     const expanded = group && state.logExpanded.has(group.key);
     const camera = getCamera(incident.cameraId);
     const thumb = incident.snapshotUrl
-      ? `<img src="${escapeHtml(incident.snapshotUrl)}" alt="" loading="lazy" decoding="async" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:'thumb-empty'}))"/>`
+      ? `<img src="${escapeHtml(incident.snapshotUrl)}" alt="" decoding="async" onload="this.classList.add('ready')" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:'thumb-empty'}))"/>`
       : `<span class="thumb-empty"></span>`;
     const meta = `<span class="log-meta"><span class="meta-chip chip-location" title="Location">${icon("location", 14)}${escapeHtml(incident.location || "Unknown area")}</span><span class="meta-chip chip-camera" title="${escapeHtml(camera?.name || "Camera")}">${icon("camera", 14)}${escapeHtml(incident.cameraId || "—")}</span></span>`;
     const badge = count > 1 ? `<button class="group-badge ${expanded ? "open" : ""}" data-action="toggle-log-group" data-group="${escapeHtml(group.key)}" aria-expanded="${expanded}" title="Alerts from this camera within 2 minutes">${icon("layers", 13)}<span>${expanded ? "Hide" : "Show"} ${count} alerts</span>${icon("chevron", 12)}</button>` : "";
@@ -828,6 +828,29 @@
     return `<tr class="group-strip-row"><td colspan="5"><div class="group-strip">
       <div class="group-strip-head">${icon("layers", 15)}<span><strong>${items.length} alerts from ${escapeHtml(camera)} within 2 minutes</strong><small>Usually the same crash caught several times. Open one to call or mark it checked.</small></span></div>
       <div class="group-strip-list">${cards}</div></div></td></tr>`;
+  }
+
+  // Switching pages: placeholder rows while the new page's photos load (at most 1.5 s), then the rows slide in.
+  let logPageTurn = 0;
+  async function changeLogPage(page) {
+    if (page === state.logPage) return;
+    const turn = ++logPageTurn;
+    state.logPage = page;
+    const tbody = $("#logs-body");
+    const groups = groupIncidents(filteredIncidents());
+    const rows = groups.slice((page - 1) * state.pageSize, page * state.pageSize);
+    if (tbody) {
+      tbody.classList.remove("rows-in");
+      tbody.innerHTML = rows.map(() => `<tr class="log-row skeleton-row" aria-hidden="true"><td class="log-media"><span class="skeleton sk-thumb"></span></td><td><span class="skeleton sk-title"></span><span class="skeleton sk-chips"></span></td><td><span class="skeleton sk-short"></span></td><td><span class="skeleton sk-short"></span></td><td class="log-actions"><span class="skeleton sk-button"></span></td></tr>`).join("");
+      tbody.setAttribute("aria-busy", "true");
+      $("#page-label") && ($("#page-label").textContent = "Loading…");
+    }
+    const photos = rows.map((g) => g.lead.snapshotUrl).filter(Boolean).map((src) => new Promise((done) => { const img = new Image(); img.onload = img.onerror = done; img.src = src; }));
+    await Promise.all([Promise.race([Promise.all(photos), new Promise((r) => setTimeout(r, 1500))]), pause(reducedMotion() ? 0 : 220)]);
+    if (turn !== logPageTurn) return;   // another page was picked meanwhile
+    tbody?.removeAttribute("aria-busy");
+    renderLogTable();
+    if (tbody && !reducedMotion()) { tbody.classList.add("rows-in"); setTimeout(() => tbody.classList.remove("rows-in"), 900); }
   }
 
   function renderLogTable() {
@@ -2295,7 +2318,7 @@ Their current password keeps working until they use the link.`)) staffAction({ a
       case "open-incident": openIncident(target.dataset.id); break;
       case "close-drawer": state.drawerIncidentId = null; renderOverlay(); break;
       case "drawer-camera": state.selectedCamera = target.dataset.camera; state.drawerIncidentId = null; setPage("footage"); break;
-      case "page-logs": state.logPage = Number(target.dataset.pageNumber) || 1; renderLogTable(); break;
+      case "page-logs": changeLogPage(Number(target.dataset.pageNumber) || 1); break;
       case "log-view": state.logView = target.dataset.view; state.logPage = 1; setPage("logs"); break;
       case "log-chip": if (target.dataset.chip === "High") state.logChipHigh = !state.logChipHigh; else state.logChipToday = !state.logChipToday; state.logPage = 1; renderPage(); break;
       case "log-filters": state.logFiltersOpen = !state.logFiltersOpen; renderPage(); break;
