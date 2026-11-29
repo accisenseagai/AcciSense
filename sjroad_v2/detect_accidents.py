@@ -31,6 +31,7 @@ Works best with a FIXED camera (CCTV style). A moving/dashcam view breaks the sp
 """
 import argparse
 import json
+import os
 import queue
 import re
 import shutil
@@ -1043,6 +1044,41 @@ class SoundMonitor:
         return best
 
 
+class LiveReader:
+    """The newest frame of a live stream (RTSP/HTTP), read by cv2 + FFmpeg over TCP in a thread of its own.
+    ultralytics' own stream loader stalled for 40+ s on the gateway's feed ("Waiting for stream 0"); this starts at
+    once, and when the detector is slower than the camera it skips to the newest frame instead of lagging behind.
+    A lost stream is reopened every 2 s (the watchdog in main() exits if nothing comes for STALL_EXIT_S)."""
+
+    def __init__(self, source):
+        os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp")
+        self.source, self.frame, self.seq = source, None, 0
+        self.cond = threading.Condition()
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        while True:
+            cap = cv2.VideoCapture(self.source, cv2.CAP_FFMPEG)
+            while cap.isOpened():
+                ok, frame = cap.read()
+                if not ok:
+                    break
+                with self.cond:
+                    self.frame, self.seq = frame, self.seq + 1
+                    self.cond.notify_all()
+            cap.release()
+            log("camera stream lost: reconnecting")
+            time.sleep(2)
+
+    def frames(self):
+        seen = 0
+        while True:
+            with self.cond:
+                self.cond.wait_for(lambda: self.seq != seen)
+                frame, seen = self.frame, self.seq
+            yield frame
+
+
 class LivePublisher:
     """Sends the AI's view (the drawn frames: boxes, labels, banner) to an RTSP server as a live stream, for the
     dashboard's live "AI vision" switch. H.264 on the GPU (NVENC) when ffmpeg has it, else x264; an IDR frame every
@@ -1085,7 +1121,8 @@ class LivePublisher:
                     self.close_proc()
                     self._start(w, h)
                 self.proc.stdin.write(frame.tobytes())
-            except (BrokenPipeError, OSError):
+            except Exception as error:      # broken pipe, or MemoryError when the PC is short on RAM: keep the thread
+                log(f"AI view stream: {type(error).__name__}, restarting it")
                 self.close_proc()
                 time.sleep(2)
 
@@ -1104,6 +1141,7 @@ class LivePublisher:
 
 
 # ===== CLIPS (25 s of video around each alert, for the human reviewer and the dashboard) =========================
+STALL_EXIT_S = 30.0                    # live source: no frame for this long = the reader died, exit (and be restarted)
 CLIP_PRE_S, CLIP_POST_S = 10.0, 15.0   # seconds kept before / after the moment of the crash (t_event)
 CLIP_BUFFER_S = CLIP_PRE_S + 25.0      # the alert can come many seconds after the crash (verification, damage looks); ~80 MB at 30 fps
 CLIP_WIDTH = 1280                      # clips are scaled down to this width: smaller file, less memory
@@ -1382,7 +1420,23 @@ def main():
     numbered, prev_cond = False, {}
     inc_dir = Path(args.incidents) if args.incidents else None
     src_name = str(clean_source(args.source))
-    for idx, r in enumerate(model.track(source=source, stream=True, **opts)):
+    last_frame = [time.time()]
+    if not is_file:
+        def watchdog():
+            # ultralytics' stream reader can die (e.g. MemoryError) and leave the loop "Waiting for stream" forever:
+            # exit instead, so whatever started the detector (the camera gateway) starts it again
+            while True:
+                time.sleep(5)
+                if time.time() - last_frame[0] > STALL_EXIT_S:
+                    log(f"no frame from the camera for {STALL_EXIT_S:.0f} s: exiting so the scanner restarts")
+                    os._exit(3)
+        threading.Thread(target=watchdog, daemon=True).start()
+    if isinstance(source, str) and not is_file:
+        results = (r for f in LiveReader(source).frames() for r in model.track(f, **opts))   # opts has persist=True: one tracker across frames
+    else:
+        results = model.track(source=source, stream=True, **opts)
+    for idx, r in enumerate(results):
+        last_frame[0] = time.time()
         if t_start is None:
             t_start = time.perf_counter()               # playback clock starts at the first frame
         ts = idx / vid_fps if is_file else time.time()
