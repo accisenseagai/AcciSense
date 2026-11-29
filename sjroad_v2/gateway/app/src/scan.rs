@@ -145,7 +145,7 @@ fn spawn_detector(sj: &Path, python: &Path, cam: &str, stream: &str) -> Result<C
     // starts at 0 again whenever the scanner restarts
     let source = format!("rtsp://127.0.0.1:8554/{stream}?run={}", epoch() as u64);
     Command::new(python)
-        .args(["-u", "detect_accidents.py", &source, "--no-show", "--no-sound", "--incidents"])
+        .args(["-u", "detect_accidents.py", &source, "--no-show", "--no-sound", "--publish", &format!("rtsp://127.0.0.1:8554/{stream}-ai"), "--incidents"])
         .arg(&folder)
         .current_dir(sj)
         .env("PYTHONIOENCODING", "utf-8")

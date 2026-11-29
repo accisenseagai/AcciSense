@@ -31,6 +31,7 @@ Works best with a FIXED camera (CCTV style). A moving/dashcam view breaks the sp
 """
 import argparse
 import json
+import queue
 import re
 import shutil
 import subprocess
@@ -1042,6 +1043,66 @@ class SoundMonitor:
         return best
 
 
+class LivePublisher:
+    """Sends the AI's view (the drawn frames: boxes, labels, banner) to an RTSP server as a live stream, for the
+    dashboard's live "AI vision" switch. H.264 on the GPU (NVENC) when ffmpeg has it, else x264; an IDR frame every
+    20 frames (about a second at camera rates) keeps the delay short and lets a viewer start at once. Frames pass through a 2-frame queue to a thread of their own: a slow network
+    drops AI frames, never slows the detector. ffmpeg is restarted if it stops (server restarted, network blip)."""
+
+    def __init__(self, url):
+        self.url, self.proc, self.size = url, None, None
+        self.frames = queue.Queue(maxsize=2)
+        encoders = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, text=True).stdout
+        self.codec = (["-c:v", "h264_nvenc", "-preset", "p1", "-tune", "ll", "-rc", "cbr", "-b:v", "2M", "-forced-idr", "1"] if "h264_nvenc" in encoders
+                      else ["-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-b:v", "2M"])
+        threading.Thread(target=self._send, daemon=True).start()
+        log(f"publishing the AI view live to {url} ({self.codec[1]})")
+
+    def add(self, frame):
+        try:
+            self.frames.put_nowait(frame)
+        except queue.Full:
+            pass
+
+    def _start(self, w, h):
+        cmd = ["ffmpeg", "-v", "error", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{w}x{h}", "-use_wallclock_as_timestamps", "1",
+               "-i", "-", *self.codec, "-pix_fmt", "yuv420p", "-bf", "0", "-g", "20",
+               "-fps_mode", "passthrough", "-f", "rtsp", "-rtsp_transport", "tcp", self.url]
+        self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.size = (w, h)
+
+    def _send(self):
+        while True:
+            frame = self.frames.get()
+            if frame is None:
+                break
+            h, w = frame.shape[:2]
+            if w > CLIP_WIDTH:
+                frame = cv2.resize(frame, (CLIP_WIDTH, int(h * CLIP_WIDTH / w) // 2 * 2), interpolation=cv2.INTER_AREA)
+                h, w = frame.shape[:2]
+            try:
+                if self.proc is None or self.proc.poll() is not None or self.size != (w, h):
+                    self.close_proc()
+                    self._start(w, h)
+                self.proc.stdin.write(frame.tobytes())
+            except (BrokenPipeError, OSError):
+                self.close_proc()
+                time.sleep(2)
+
+    def close_proc(self):
+        if self.proc:
+            try:
+                self.proc.stdin.close()
+            except OSError:
+                pass
+            self.proc.kill()
+            self.proc = None
+
+    def close(self):
+        self.frames.put(None)
+        self.close_proc()
+
+
 # ===== CLIPS (25 s of video around each alert, for the human reviewer and the dashboard) =========================
 CLIP_PRE_S, CLIP_POST_S = 10.0, 15.0   # seconds kept before / after the moment of the crash (t_event)
 CLIP_BUFFER_S = CLIP_PRE_S + 25.0      # the alert can come many seconds after the crash (verification, damage looks); ~80 MB at 30 fps
@@ -1252,6 +1313,8 @@ def main():
                     help=f"do not save {CLIP_PRE_S + CLIP_POST_S:.0f} s video clips of each alert (needs ffmpeg) in the incidents folder")
     ap.add_argument("--no-sound", action="store_true",
                     help="do not listen to the sound track (for a stream it costs a second connection to the camera)")
+    ap.add_argument("--publish", help="also send the AI's view (boxes drawn) as a live stream to this RTSP address, "
+                                      "e.g. rtsp://127.0.0.1:8554/CAM-009-ai (the camera gateway does this)")
     ap.add_argument("--no-show", action="store_true", help="no video window (batch/headless runs); implies --speed 0")
     ap.add_argument("--debug", action="store_true",
                     help="show pair scores on screen and write debug_pairs.csv (why was/wasn't it flagged?)")
@@ -1304,7 +1367,8 @@ def main():
             log("WARNING: ffmpeg not found on PATH: no alert video clips will be saved (snapshots still are)")
     if isinstance(source, str) and not args.no_sound and shutil.which("ffmpeg"):
         sound = SoundMonitor(source, not is_file)
-    draw = bool(args.save) or not args.no_show or bool(clips and clips.enabled)   # headless runs without clips skip all drawing
+    publisher = LivePublisher(args.publish) if args.publish and shutil.which("ffmpeg") else None
+    draw = bool(args.save) or not args.no_show or bool(clips and clips.enabled) or bool(publisher)   # headless runs without clips skip all drawing
     monitor = None if args.no_conditions else SceneMonitor()
     incident = None
     dbg = None
@@ -1475,6 +1539,8 @@ def main():
                     cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 255, 255), 2)
         if clips:
             clips.add(ts, frame, "ai")                  # the AI's view of the same moment, for the "AI vision" clip
+        if publisher:
+            publisher.add(frame)
 
         if args.save:
             if writer is None:
@@ -1500,6 +1566,8 @@ def main():
         clips.close()
     if writer:
         writer.release()
+    if publisher:
+        publisher.close()
     if dbg:
         dbg.close()
         log("wrote debug_pairs.csv")

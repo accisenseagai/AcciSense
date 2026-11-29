@@ -17,12 +17,13 @@ authInternalUsers:
     ips: []
     permissions:
       - action: read
-  # the API answers this PC only
+  # the API answers this PC only, and only this PC publishes (the scanner's AI view, <stream>-ai)
   - user: any
     pass:
     ips: ["127.0.0.1", "::1"]
     permissions:
       - action: api
+      - action: publish
 
 # Only HLS is needed for browsers. It listens on this PC only; the HTTPS tunnel (Tailscale Funnel or
 # Cloudflare Tunnel) forwards https://<your address>/ to it.

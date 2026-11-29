@@ -521,8 +521,11 @@
     loadHls().then((Hls) => {
       if (!media.isConnected) return;
       if (!Hls?.isSupported()) { failed("This browser cannot play HLS video."); return; }
-      const player = new Hls({ lowLatencyMode: true, backBufferLength: 30 });
+      // maxLiveSyncPlaybackRate: play up to 1.5x while behind the live edge, so a stall over the tunnel does not
+      // leave the picture 20 s late; more than 10 s behind jumps straight back to live
+      const player = new Hls({ lowLatencyMode: true, backBufferLength: 30, maxLiveSyncPlaybackRate: 1.5 });
       hlsPlayers.push(player);
+      player.on(Hls.Events.LEVEL_UPDATED, () => { if (player.latency > 10 && player.liveSyncPosition) media.currentTime = player.liveSyncPosition; });
       player.on(Hls.Events.ERROR, (_, data) => { if (data.fatal) failed(data.type === "networkError" ? "The stream did not answer. Check the gateway, HTTPS and CORS." : "The stream could not be decoded."); });
       player.loadSource(url);
       player.attachMedia(media);

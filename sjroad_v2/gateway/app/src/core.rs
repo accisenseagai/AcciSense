@@ -710,7 +710,7 @@ fn sync(db: &Supabase, http: &ureq::Agent, checker: &ureq::Agent, st: &mut State
     let settings = db.get("alert_settings", "select=stream_gateway_url&id=eq.1")?;
     let gateway = settings.first().and_then(|s| s["stream_gateway_url"].as_str()).unwrap_or("").trim_end_matches('/').to_string();
     let cameras: BTreeMap<String, Value> = db
-        .get("cameras", "select=id,name,stream_url,status&removed_at=is.null")?
+        .get("cameras", "select=id,name,stream_url,stream_ai_url,status&removed_at=is.null")?
         .into_iter()
         .filter_map(|c| Some((c["id"].as_str()?.to_string(), c)))
         .collect();
@@ -743,7 +743,11 @@ fn sync(db: &Supabase, http: &ureq::Agent, checker: &ureq::Agent, st: &mut State
             mtx(http, "PATCH", &format!("/v3/config/paths/patch/{}", path_part(&name)), Some(conf))?;
             log(hub, &format!("updated {name}"));
         }
-        st.applied.insert(name, sent);
+        st.applied.insert(name.clone(), sent);
+        let ai = format!("{name}-ai"); // the scanner publishes the AI view here (see scan.rs)
+        if !configured.contains(&ai) {
+            mtx(http, "POST", &format!("/v3/config/paths/add/{}", path_part(&ai)), Some(json!({ "source": "publisher" })))?;
+        }
     }
     let gone: Vec<String> = st.streams.keys().filter(|c| !sources.contains_key(*c)).cloned().collect();
     for cam in gone {
@@ -752,6 +756,9 @@ fn sync(db: &Supabase, http: &ureq::Agent, checker: &ureq::Agent, st: &mut State
         if configured.contains(&name) {
             mtx(http, "DELETE", &format!("/v3/config/paths/delete/{}", path_part(&name)), None)?;
             log(hub, &format!("removed {name}"));
+        }
+        if configured.contains(&format!("{name}-ai")) {
+            mtx(http, "DELETE", &format!("/v3/config/paths/delete/{}", path_part(&format!("{name}-ai"))), None)?;
         }
     }
 
@@ -770,6 +777,11 @@ fn sync(db: &Supabase, http: &ureq::Agent, checker: &ureq::Agent, st: &mut State
                     change.insert("stream_url".into(), json!(url));
                 }
             }
+            // the AI view only while the scanner is publishing it: the dashboard shows its switch then
+            let ai_url = (!gateway.is_empty() && up.get(&format!("{name}-ai")).copied().unwrap_or(false)).then(|| format!("{gateway}/{name}-ai/index.m3u8"));
+            if camera["stream_ai_url"].as_str() != ai_url.as_deref() && (ai_url.is_some() || camera["stream_ai_url"].as_str().unwrap_or("").starts_with(&format!("{gateway}/"))) {
+                change.insert("stream_ai_url".into(), json!(ai_url));
+            }
             let status = if up.get(name).copied().unwrap_or(false) { "live" } else { "offline" };
             let current = camera["status"].as_str();
             if matches!(current, None | Some("live") | Some("offline")) && current != Some(status) {
@@ -778,6 +790,7 @@ fn sync(db: &Supabase, http: &ureq::Agent, checker: &ureq::Agent, st: &mut State
         } else if !gateway.is_empty() && camera["stream_url"].as_str().unwrap_or("").starts_with(&format!("{gateway}/")) {
             change.insert("stream_url".into(), Value::Null); // its RTSP address was removed: stop pointing at the gateway
             change.insert("link_stats".into(), Value::Null);
+            change.insert("stream_ai_url".into(), Value::Null);
         }
         if !change.is_empty() {
             let change = Value::Object(change);
