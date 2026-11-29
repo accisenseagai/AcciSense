@@ -137,6 +137,23 @@ def link_stats(mtx, name, state):
     return stats
 
 
+def check_public(gateway):
+    """Does the address saved in the dashboard reach this PC's MediaMTX? Every MediaMTX answer carries
+    "Server: mediamtx", so a wrong address (another site, a typo, Funnel off) is caught even when it answers."""
+    result = {"url": gateway, "ok": False, "error": None, "checked_at": now_iso()}
+    try:
+        response = requests.get(gateway + "/", timeout=8, allow_redirects=False)
+        if response.headers.get("Server", "").lower() == "mediamtx":
+            result["ok"] = True
+        else:
+            result["error"] = f"It answers (HTTP {response.status_code}), but not as this gateway. Check the address, or run: tailscale funnel --bg 8888"
+    except requests.exceptions.SSLError:
+        result["error"] = "Its HTTPS certificate is not valid. With Tailscale, turn on HTTPS for the tailnet."
+    except requests.RequestException:
+        result["error"] = "Nothing answers at this address. Check it, and that Tailscale Funnel is on (tailscale funnel --bg 8888)."
+    return result
+
+
 def sync(db, mtx, state, log):
     settings = (db.get("alert_settings", "select=stream_gateway_url&id=eq.1") or [{}])[0]
     gateway = (settings.get("stream_gateway_url") or "").rstrip("/")
@@ -198,7 +215,19 @@ def sync(db, mtx, state, log):
     for cam in [c for c in written if c not in sources]:
         written.pop(cam)
 
-    db.patch("alert_settings", "id=eq.1", {"stream_gateway_seen_at": now_iso()})
+    # 4. the public address, checked when it changes and once a minute
+    checkin = {"stream_gateway_seen_at": now_iso()}
+    last = state.get("public_check") or {}
+    if gateway and (last.get("url") != gateway or time.time() - state.get("public_checked", 0) >= 60):
+        check = check_public(gateway)
+        if check["ok"] != last.get("ok") or check["url"] != last.get("url"):
+            log(f"public address {gateway}: {'reachable' if check['ok'] else check['error']}")
+        state["public_check"], state["public_checked"] = check, time.time()
+        checkin["stream_gateway_check"] = check
+    elif not gateway and last:
+        state.pop("public_check", None)
+        checkin["stream_gateway_check"] = None
+    db.patch("alert_settings", "id=eq.1", checkin)
     save_state(state)
     if not gateway and sources:
         log("no gateway address yet: set it in the dashboard, Settings > Integrations > Camera gateway")

@@ -956,10 +956,17 @@
     ];
     const seen = s?.stream_gateway_seen_at ? new Date(s.stream_gateway_seen_at) : null;
     const fresh = seen && Date.now() - seen.getTime() < 60000;
+    const check = s?.stream_gateway_check;
+    const checked = check && check.url === s?.stream_gateway_url;   // the check is of the address saved now
+    const [gwDot, gwText] = !fresh ? [seen ? "offline" : "maintenance", seen ? `Last seen ${seen.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}` : "Not set up yet"]
+      : !s?.stream_gateway_url ? ["maintenance", "Running, no address yet"]
+      : !checked ? ["maintenance", "Running, checking the address"]
+      : check.ok ? ["online", "Running"] : ["offline", "Address not reachable"];
+    const gwError = fresh && checked && !check.ok && check.error ? `<p class="gateway-error" role="alert">${icon("alert", 14)} ${escapeHtml(check.error)}</p>` : "";
     const rtspCount = Object.keys(state.cameraSources).length;
-    const gatewayCard = can("admin") ? `<section class="panel settings-card gateway-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("camera", 17)}</span><div><h2>Camera gateway</h2><p>Turns each camera's RTSP address into live video for this dashboard. It runs on a PC on the same network as the cameras.</p></div><span class="integration-state"><i class="status-dot ${fresh ? "online" : seen ? "offline" : "maintenance"}"></i>${fresh ? "Running" : seen ? `Last seen ${escapeHtml(seen.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }))}` : "Not set up yet"}</span></div>
+    const gatewayCard = can("admin") ? `<section class="panel settings-card gateway-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("camera", 17)}</span><div><h2>Camera gateway</h2><p>Turns each camera's RTSP address into live video for this dashboard. It runs on a PC on the same network as the cameras.</p></div><span class="integration-state"><i class="status-dot ${gwDot}"></i>${escapeHtml(gwText)}</span></div>
       <ol class="gateway-steps"><li><span>On that PC, double-click <code>sjroad_v2\\gateway\\start_gateway.bat</code>. It downloads MediaMTX once, then keeps it in sync with the RTSP addresses you enter here (passwords may be typed as they are).</span></li><li><span>Publish it over HTTPS once with <a href="https://tailscale.com/kb/1223/funnel" target="_blank" rel="noopener">Tailscale Funnel</a>: <code>tailscale funnel --bg 8888</code>. It prints an address like https://camera-pc.your-tailnet.ts.net.</span></li><li><span>Paste that address below, then give each camera its RTSP address in Footage › camera settings (${rtspCount} ${rtspCount === 1 ? "camera has" : "cameras have"} one).</span></li></ol>
-      <form id="gateway-form" class="gateway-form"><label class="form-field">Gateway address<input name="stream_gateway_url" type="url" value="${escapeHtml(s?.stream_gateway_url || "")}" placeholder="https://camera-pc.your-tailnet.ts.net" autocomplete="off" spellcheck="false"/></label><button class="button button-primary" type="submit">${icon("check", 15)} Save address</button></form></section>` : "";
+      <form id="gateway-form" class="gateway-form"><label class="form-field">Gateway address<input name="stream_gateway_url" type="url" value="${escapeHtml(s?.stream_gateway_url || "")}" placeholder="https://camera-pc.your-tailnet.ts.net" autocomplete="off" spellcheck="false"/></label><button class="button button-primary" type="submit">${icon("check", 15)} Save address</button></form>${gwError}</section>` : "";
     return `${gatewayCard}<div class="integration-intro"><span class="settings-card-icon info-icon">${icon("layers", 17)}</span><div><h2>Connected services</h2><p>What AcciSense uses right now. Each one is changed where it lives: alert settings, camera settings or Supabase.</p></div></div><div class="integration-grid">${services.map(([name, text, glyph, type, [dot, status], button], index) => `<article class="panel integration-card"><div class="integration-card-top"><span class="integration-icon integration-${index % 4}">${icon(glyph, 20)}</span><span class="integration-type">${type}</span></div><h3>${name}</h3><p>${text}</p><div class="integration-card-footer"><span class="integration-state"><i class="status-dot ${dot}"></i>${escapeHtml(status)}</span>${button}</div></article>`).join("")}</div>`;
   }
 
@@ -2631,7 +2638,7 @@ Their current password keeps working until they use the link.`)) staffAction({ a
       event.preventDefault();
       const value = event.target.elements.stream_gateway_url.value.trim().replace(/\/+$/, "");
       if (value && !/^https:\/\/[^\s/]+(\/[^\s]*)?$/i.test(value)) { showToast("Use an https:// address", "The dashboard is served over HTTPS, so the gateway must be too."); return; }
-      opsWrite(() => window.ACCISENSE_DATA.write("PATCH", "alert_settings", "?id=eq.1", { stream_gateway_url: value || null }), "Gateway address saved");
+      opsWrite(() => window.ACCISENSE_DATA.write("PATCH", "alert_settings", "?id=eq.1", { stream_gateway_url: value || null }), value ? "Gateway address saved. The gateway checks it within about 10 seconds." : "Gateway address removed");
       return;
     }
     if (event.target.id === "camera-form") {
