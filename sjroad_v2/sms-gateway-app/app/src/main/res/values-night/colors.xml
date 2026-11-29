@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- AcciSense palette (same as the dashboard) -->
+    <color name="as_page">#FF0C171B</color>
+    <color name="as_surface">#FF132328</color>
+    <color name="as_ink">#FFE8F1EF</color>
+    <color name="as_muted">#FFA1B1AF</color>
+    <color name="as_line">#FF293B40</color>
+    <color name="as_green">#FF3DDC84</color>
+    <color name="as_lime">#FFD9FA57</color>
+    <color name="as_lime_ink">#FF1D2606</color>
+    <color name="as_tile">#FF1F2421</color>
+</resources>

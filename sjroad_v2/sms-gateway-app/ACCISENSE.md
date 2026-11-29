@@ -30,6 +30,14 @@ Phones remove their own call audio from the microphone (echo cancellation), so b
 alarm sound, which the microphone keeps. Settings > Messages > "How calls play the spoken alert" switches between
 alarm sound, alarm + speakerphone, media + speakerphone, and the call's own audio, for phones that behave differently.
 
+## Spoken alerts through an audio cable (voice box)
+
+Phones filter their own speaker out of calls, so the dependable way is a cable: from a Mac's headphone jack into this
+phone's headset microphone (TRRS headset splitter). Turn on "Voice box" in the AcciSense Relay Mac app, then in this
+app set "How calls play the spoken alert" to "Audio cable from a computer" and enter the Mac's address and access code.
+For each call the app sends `POST <address>/speak {"text", "seconds"}` and the Mac reads the alert into the cable; if
+the Mac does not answer, the phone falls back to its own alarm-sound reading.
+
 ## Which SIM
 
 Settings > Messages > "SIM for texts and calls": the phone's default, round robin, random, or always SIM 1, 2 or 3 (each

@@ -34,12 +34,14 @@
         <item>Alarm sound + speakerphone</item>
         <item>Media sound + speakerphone</item>
         <item>Call audio + speakerphone</item>
+        <item>Audio cable from a computer (voice box)</item>
     </string-array>
     <string-array name="call_voice_modes_values" translatable="false">
         <item>Alarm</item>
         <item>AlarmSpeaker</item>
         <item>Media</item>
         <item>CallAudio</item>
+        <item>Computer</item>
     </string-array>
     <string-array name="processing_order_titles">
         <item>LIFO (newer messages first)</item>

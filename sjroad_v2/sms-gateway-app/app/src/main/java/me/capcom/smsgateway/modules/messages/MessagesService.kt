@@ -447,7 +447,7 @@ class MessagesService(
         }
         val telecom = context.getSystemService(TelecomManager::class.java)
         val words = callWords(request) ?: CALL_DEFAULT_WORDS
-        val voice = CallVoice(context, settings.callVoiceMode)
+        val voice = CallVoice(context, settings.callVoiceMode, settings.voiceBoxUrl, settings.voiceBoxToken)
         val callExtras = Bundle()
         callAccount(telecom, selectSimNumber(request.id, request.params))?.let {
             callExtras.putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, it)

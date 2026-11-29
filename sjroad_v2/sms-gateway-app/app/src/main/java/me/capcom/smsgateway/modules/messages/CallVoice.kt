@@ -9,6 +9,9 @@ import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import kotlinx.coroutines.Dispatchers
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -21,10 +24,22 @@ import kotlin.coroutines.resume
  * to the person called. It sounds like someone talking next to the phone, so the gateway phone should sit somewhere
  * quiet. The app cannot tell when the call is answered, so the words repeat until [untilMs].
  */
-internal class CallVoice(private val context: Context, private val mode: MessagesSettings.CallVoiceMode) {
+internal class CallVoice(
+    private val context: Context,
+    private var mode: MessagesSettings.CallVoiceMode,
+    private val boxUrl: String = "",
+    private val boxToken: String = "",
+) {
 
     /** Speaks [text] over and over until SystemClock.elapsedRealtime() reaches [untilMs]; returns then. */
     suspend fun speakUntil(text: String, untilMs: Long) {
+        if (mode == MessagesSettings.CallVoiceMode.Computer) {
+            if (askComputer(text, untilMs)) {   // the computer speaks into the cable; the phone only keeps the call
+                waitUntil(untilMs)
+                return
+            }
+            mode = MessagesSettings.CallVoiceMode.Alarm   // voice box unreachable: try the phone's own speaker
+        }
         val audio = context.getSystemService(AudioManager::class.java)
         val tts = withTimeoutOrNull(INIT_TIMEOUT_MS) { start() }
         if (tts == null) {   // no speech engine on this phone: the call still rings
@@ -35,7 +50,8 @@ internal class CallVoice(private val context: Context, private val mode: Message
             // Sound played on the call's own path is the echo canceller's reference, so the phone removes it from the
             // microphone and the person called hears nothing. An alarm or media sound is not removed.
             val (usage, stream) = when (mode) {
-                MessagesSettings.CallVoiceMode.Alarm, MessagesSettings.CallVoiceMode.AlarmSpeaker ->
+                MessagesSettings.CallVoiceMode.Alarm, MessagesSettings.CallVoiceMode.AlarmSpeaker,
+                MessagesSettings.CallVoiceMode.Computer ->
                     AudioAttributes.USAGE_ALARM to AudioManager.STREAM_ALARM
                 MessagesSettings.CallVoiceMode.Media -> AudioAttributes.USAGE_MEDIA to AudioManager.STREAM_MUSIC
                 MessagesSettings.CallVoiceMode.CallAudio -> AudioAttributes.USAGE_VOICE_COMMUNICATION to AudioManager.STREAM_VOICE_CALL
@@ -63,6 +79,30 @@ internal class CallVoice(private val context: Context, private val mode: Message
     }
 
     private var restoreVolume: () -> Unit = {}
+
+    /**
+     * Asks the voice box (AcciSense Relay on a Mac) to read [text] aloud until the call ends. Its sound goes through an
+     * audio cable into the phone's headset microphone, so it enters the call like a person speaking into a headset.
+     */
+    private suspend fun askComputer(text: String, untilMs: Long): Boolean = withContext(Dispatchers.IO) {
+        if (boxUrl.isBlank()) return@withContext false
+        try {
+            val seconds = ((untilMs - SystemClock.elapsedRealtime()) / 1000).coerceAtLeast(5)
+            val conn = URL(boxUrl.trimEnd('/') + "/speak").openConnection() as HttpURLConnection
+            conn.requestMethod = "POST"
+            conn.connectTimeout = 4_000
+            conn.readTimeout = 4_000
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.setRequestProperty("Authorization", "Bearer $boxToken")
+            conn.outputStream.use { it.write(JSONObject().put("text", text).put("seconds", seconds).toString().toByteArray()) }
+            val ok = conn.responseCode == 200
+            conn.disconnect()
+            ok
+        } catch (_: Throwable) {
+            false
+        }
+    }
 
     private suspend fun waitUntil(untilMs: Long) {
         val left = untilMs - SystemClock.elapsedRealtime()

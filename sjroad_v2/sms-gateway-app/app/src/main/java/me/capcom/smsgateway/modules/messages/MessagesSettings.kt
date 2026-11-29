@@ -33,6 +33,7 @@ class MessagesSettings(
         AlarmSpeaker,   // alarm sound, call on the loudspeaker
         Media,          // media sound, call on the loudspeaker
         CallAudio,      // the call's own audio path, loudspeaker (echo cancellation removes it on most phones)
+        Computer,       // a computer speaks into an audio cable plugged into the phone's headset mic (voice box)
     }
 
     enum class ProcessingOrder {
@@ -70,6 +71,12 @@ class MessagesSettings(
 
     val callVoiceMode: CallVoiceMode
         get() = storage.get<CallVoiceMode>(CALL_VOICE_MODE) ?: CallVoiceMode.Alarm
+
+    // The AcciSense Relay voice box (Mac app): address like http://192.168.1.20:8766 and its access code
+    val voiceBoxUrl: String
+        get() = storage.get<String>(VOICE_BOX_URL)?.trim() ?: ""
+    val voiceBoxToken: String
+        get() = storage.get<String>(VOICE_BOX_TOKEN)?.trim() ?: ""
 
     val logLifetimeDays: Int?
         get() = storage.get<Int?>(LOG_LIFETIME_DAYS)?.takeIf { it > 0 }
@@ -177,6 +184,8 @@ class MessagesSettings(
 
         private const val SIM_SELECTION_MODE = "sim_selection_mode"
         private const val CALL_VOICE_MODE = "call_voice_mode"
+        private const val VOICE_BOX_URL = "voice_box_url"
+        private const val VOICE_BOX_TOKEN = "voice_box_token"
 
         private const val LOG_LIFETIME_DAYS = "log_lifetime_days"
 

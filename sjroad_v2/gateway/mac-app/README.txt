@@ -27,3 +27,7 @@ Keep it running
 
 Settings are kept in ~/Library/Application Support/AcciSense Relay (the camera address and password are in
 camera.txt, readable only by your Mac user).
+
+Voice box (spoken calls): turn it on in the app, run an audio cable from this Mac's headphone jack into the AcciSense
+Gateway phone's headset microphone (TRRS headset splitter), and enter the address and access code it shows in the
+phone app under Settings > Messages. When the phone calls a responder, this Mac reads the alert into the call.

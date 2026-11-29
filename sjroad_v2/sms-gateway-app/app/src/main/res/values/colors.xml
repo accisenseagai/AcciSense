@@ -10,4 +10,14 @@
     <color name="teal_200">#FF03DAC5</color>
     <color name="teal_700">#FF018786</color>
     <color name="white">#FFFFFFFF</color>
+    <!-- AcciSense palette (same as the dashboard) -->
+    <color name="as_page">#FFEDF2EF</color>
+    <color name="as_surface">#FFFFFFFF</color>
+    <color name="as_ink">#FF10201A</color>
+    <color name="as_muted">#FF4F635C</color>
+    <color name="as_line">#FFE2EAE6</color>
+    <color name="as_green">#FF15965F</color>
+    <color name="as_lime">#FFD9FA57</color>
+    <color name="as_lime_ink">#FF1D2606</color>
+    <color name="as_tile">#FF1F2421</color>
 </resources>

@@ -128,6 +128,7 @@ func selfTest() -> Int32 {
     let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     print("mediamtx --version: \(out) (exit \(p.terminationStatus))")
     if p.terminationStatus != 0 { failed += 1 }
+    failed += Int(voiceBoxSelfTest())
     print(failed == 0 ? "selftest OK" : "selftest: \(failed) failed")
     return failed == 0 ? 0 : 1
 }
@@ -469,6 +470,7 @@ struct ContentView: View {
                 statusBanner
                 Card { steps }
                 if relay.state == .connected || relay.running { Card { addressCard } }
+                Card { VoiceBoxCard() }
                 Card {
                     DisclosureGroup(isExpanded: $showLog) {
                         ScrollView {
@@ -606,6 +608,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct RelayApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @StateObject private var relay = Relay()
+    @StateObject private var voiceBox = VoiceBox()
 
     init() {
         if CommandLine.arguments.contains("--selftest") { exit(selfTest()) }
@@ -615,6 +618,7 @@ struct RelayApp: App {
         WindowGroup("AcciSense Camera Relay") {
             ContentView()
                 .environmentObject(relay)
+                .environmentObject(voiceBox)
                 .onAppear {
                     delegate.relay = relay
                     applyTheme(UserDefaults.standard.string(forKey: "theme") ?? "system")
