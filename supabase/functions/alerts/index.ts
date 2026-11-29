@@ -8,6 +8,9 @@
 //   admin                               {action: "invite-staff", email, full_name, role, origin} -> one-time invite link
 //                                       {action: "reset-link", user_id, origin}  -> one-time set-password link
 //                                       {action: "update-staff", user_id, role?, active?}
+//                                       {action: "save-secrets", brevo_api_key?, mail_from?, gmail_user?, gmail_app_password?,
+//                                        smsgate_user?, smsgate_password?}   ("" clears one; values are never sent back)
+//                                       {action: "test-sms", to}               one text through the phone gateway
 //   trigger secret only                 {action: "bootstrap-admin", email, full_name, origin}  first admin, only while none exists
 //
 // Staff roles: viewer (read), operator (+ calls, checks, responders), admin (+ staff, Twilio and alert settings).
@@ -54,16 +57,33 @@ async function twilio(settings: Record<string, any>, token: string, path: "Messa
   return res.ok ? { ok: true, sid: body.sid as string, status: body.status as string } : { ok: false, error: `${body.code ?? res.status}: ${body.message ?? res.statusText}` };
 }
 
-// SMS through an Android phone running "SMS Gateway for Android" (cloud server api.sms-gate.app) when the secrets
-// SMSGATE_USER and SMSGATE_PASSWORD are set (the username and password the app shows under Cloud server). Texts then go
-// out from that phone's SIM; voice calls stay on Twilio. Unset: texts go through Twilio as before.
-const SMSGATE_USER = (Deno.env.get("SMSGATE_USER") ?? "").trim();
-const SMSGATE_PASSWORD = (Deno.env.get("SMSGATE_PASSWORD") ?? "").trim();
-const smsGateway = () => Boolean(SMSGATE_USER && SMSGATE_PASSWORD);
+// Messaging credentials: saved from the dashboard (Settings > Integrations > Messaging keys, stored in
+// private.alert_secrets / alert_settings), else this function's own Supabase secrets of the same name. Loaded at the
+// start of every request (loadCreds), so a key saved in the dashboard works on the next alert.
+const ENV = {
+  brevo: (Deno.env.get("BREVO_API_KEY") ?? "").trim(), mailFrom: (Deno.env.get("MAIL_FROM") ?? "").trim(),
+  gmailUser: (Deno.env.get("GMAIL_USER") ?? "").trim(), gmailPass: (Deno.env.get("GMAIL_APP_PASSWORD") ?? "").replace(/\s+/g, ""),
+  smsUser: (Deno.env.get("SMSGATE_USER") ?? "").trim(), smsPass: (Deno.env.get("SMSGATE_PASSWORD") ?? "").trim(),
+};
+let creds = { ...ENV };
+type Secrets = { twilio_auth_token: string | null; trigger_secret: string; brevo_api_key: string | null; gmail_app_password: string | null;
+                 smsgate_user: string | null; smsgate_password: string | null };
+async function loadCreds(secrets: Secrets | undefined) {
+  const { data } = await db.from("alert_settings").select("mail_from, gmail_user").eq("id", 1).maybeSingle();
+  creds = {
+    brevo: secrets?.brevo_api_key || ENV.brevo, mailFrom: data?.mail_from || ENV.mailFrom,
+    gmailUser: data?.gmail_user || ENV.gmailUser, gmailPass: (secrets?.gmail_app_password || ENV.gmailPass).replace(/\s+/g, ""),
+    smsUser: secrets?.smsgate_user || ENV.smsUser, smsPass: secrets?.smsgate_password || ENV.smsPass,
+  };
+}
+
+// SMS through an Android phone running "SMS Gateway for Android" (cloud server api.sms-gate.app) when its username and
+// password are set. Texts then go out from that phone's SIM; voice calls stay on Twilio. Unset: texts go through Twilio.
+const smsGateway = () => Boolean(creds.smsUser && creds.smsPass);
 async function smsGate(to: string, text: string) {
   const res = await fetch("https://api.sms-gate.app/3rdparty/v1/messages", {
     method: "POST",
-    headers: { Authorization: "Basic " + btoa(`${SMSGATE_USER}:${SMSGATE_PASSWORD}`), "Content-Type": "application/json" },
+    headers: { Authorization: "Basic " + btoa(`${creds.smsUser}:${creds.smsPass}`), "Content-Type": "application/json" },
     body: JSON.stringify({ textMessage: { text }, phoneNumbers: [to] }),
   });
   const body = await res.json().catch(() => ({}));
@@ -207,20 +227,16 @@ const ROLES = ["viewer", "operator", "admin"];
 const roleRank = (r: string | null | undefined) => ROLES.indexOf(r ?? "");
 const NEEDS: Record<string, string> = {
   auto: "operator", voice: "operator", bridge: "operator", checked: "operator", routes: "operator",
-  "save-token": "admin", "invite-staff": "admin", "reset-link": "admin", "update-staff": "admin",
+  "save-token": "admin", "invite-staff": "admin", "reset-link": "admin", "update-staff": "admin", "save-secrets": "admin", "test-sms": "admin",
 };
 const validOrigin = (o: unknown) => typeof o === "string" && /^(https:\/\/[a-z0-9.-]+|http:\/\/(localhost|127\.0\.0\.1)(:\d+)?)$/i.test(o);
 const validEmail = (e: unknown) => typeof e === "string" && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
 
-// ---- account emails: through Brevo when BREVO_API_KEY is set, else a Gmail account ----
-// Brevo: secrets BREVO_API_KEY (Brevo -> SMTP & API -> API keys) and MAIL_FROM (a sender verified in Brevo -> Senders).
-//   Sent with Brevo's HTTPS API, so no mail port is needed.
-// Gmail: secrets GMAIL_USER and GMAIL_APP_PASSWORD (Google account -> Security -> 2-Step Verification -> App passwords).
-//   Port 465 (TLS): Supabase Edge Functions block outbound 25 and 587.
-const BREVO_API_KEY = (Deno.env.get("BREVO_API_KEY") ?? "").trim();
-const MAIL_FROM = (Deno.env.get("MAIL_FROM") ?? "").trim();
-const GMAIL_USER = Deno.env.get("GMAIL_USER") ?? "";
-const GMAIL_APP_PASSWORD = (Deno.env.get("GMAIL_APP_PASSWORD") ?? "").replace(/\s+/g, "");
+// ---- account emails: through Brevo when a Brevo API key is set, else a Gmail account (see creds above) ----
+// Brevo: API key (Brevo -> SMTP & API -> API keys) and sender address (a sender verified in Brevo -> Senders), sent with
+//   Brevo's HTTPS API, so no mail port is needed.
+// Gmail: address and app password (Google account -> Security -> 2-Step Verification -> App passwords), port 465 (TLS):
+//   Supabase Edge Functions block outbound 25 and 587.
 const esc = (v: string) => v.replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c]!));
 
 // The invite / password email: the dashboard's look (logo tile, white card, lime button). Tables and inline styles,
@@ -271,8 +287,8 @@ function emailHtml(m: { kind: "invite" | "reset"; name: string; intro: string; l
 }
 
 async function sendAccountEmail(to: string, name: string, link: string, kind: "invite" | "reset", role: string, invitedBy: string | null) {
-  if (!BREVO_API_KEY && (!GMAIL_USER || !GMAIL_APP_PASSWORD)) return { sent: false, error: "email is not set up (BREVO_API_KEY + MAIL_FROM, or GMAIL_USER + GMAIL_APP_PASSWORD secrets)" };
-  if (BREVO_API_KEY && !validEmail(MAIL_FROM)) return { sent: false, error: "MAIL_FROM secret missing: the sender address verified in Brevo" };
+  if (!creds.brevo && (!creds.gmailUser || !creds.gmailPass)) return { sent: false, error: "email is not set up: add a Brevo key or a Gmail app password in Settings > Integrations > Messaging keys" };
+  if (creds.brevo && !validEmail(creds.mailFrom)) return { sent: false, error: "the Brevo sender address is missing: add the address verified in Brevo in Settings > Integrations > Messaging keys" };
   const subject = kind === "invite" ? "Your AcciSense staff account" : "Set a new AcciSense password";
   const intro = kind === "invite"
     ? `${invitedBy ? `${invitedBy} added you` : "You were added"} to AcciSense, the traffic incident dashboard, as ${role}.`
@@ -280,17 +296,17 @@ async function sendAccountEmail(to: string, name: string, link: string, kind: "i
   const text = `Hello ${name},\n\n${intro}\n\nOpen this link and choose your password:\n${link}\n\nThe link works once and expires in about an hour. If you did not expect this email, ignore it.\n\nAcciSense`;
   const html = emailHtml({ kind, name, intro, link, role });
   try {
-    if (BREVO_API_KEY) {
+    if (creds.brevo) {
       const response = await fetch("https://api.brevo.com/v3/smtp/email", {
         method: "POST",
-        headers: { "api-key": BREVO_API_KEY, "content-type": "application/json", accept: "application/json" },
-        body: JSON.stringify({ sender: { name: "AcciSense", email: MAIL_FROM }, to: [{ email: to, name }], subject, textContent: text, htmlContent: html }),
+        headers: { "api-key": creds.brevo, "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify({ sender: { name: "AcciSense", email: creds.mailFrom }, to: [{ email: to, name }], subject, textContent: text, htmlContent: html }),
       });
       if (!response.ok) return { sent: false, error: `Brevo: HTTP ${response.status} ${(await response.text()).slice(0, 200)}` };
       return { sent: true, error: null };
     }
-    const mailer = nodemailer.createTransport({ host: "smtp.gmail.com", port: 465, secure: true, auth: { user: GMAIL_USER, pass: GMAIL_APP_PASSWORD } });
-    await mailer.sendMail({ from: `AcciSense <${GMAIL_USER}>`, to, subject, text, html });
+    const mailer = nodemailer.createTransport({ host: "smtp.gmail.com", port: 465, secure: true, auth: { user: creds.gmailUser, pass: creds.gmailPass } });
+    await mailer.sendMail({ from: `AcciSense <${creds.gmailUser}>`, to, subject, text, html });
     return { sent: true, error: null };
   } catch (error) {
     return { sent: false, error: String((error as Error)?.message ?? error) };
@@ -372,7 +388,8 @@ async function handle(req: Request): Promise<Response> {
   // ---- who is calling ----
   // private.alert_secrets, through service-role-only SQL functions (the private schema is not on the API)
   const { data: rows } = await db.rpc("alert_secrets_get");
-  const secrets = (rows ?? [])[0] as { twilio_auth_token: string | null; trigger_secret: string } | undefined;
+  const secrets = (rows ?? [])[0] as Secrets | undefined;
+  await loadCreds(secrets);
   let userId: string | null = null;
   const fromTrigger = !!secrets?.trigger_secret && req.headers.get("x-alerts-secret") === secrets.trigger_secret;
   if (!fromTrigger) {
@@ -425,6 +442,49 @@ async function handle(req: Request): Promise<Response> {
   if (payload.action === "routes") {
     const { data: settings } = await db.from("alert_settings").select("*").eq("id", 1).single();
     return json({ ok: true, cameras: await computeRoutes(settings ?? {}, payload.camera_ids) });
+  }
+
+  if (payload.action === "save-secrets") {
+    // only the fields sent change; "" clears one. Checked here so a typo fails now, not at the next alert.
+    const has = (k: string) => typeof payload[k] === "string";
+    const val = (k: string) => String(payload[k]).trim();
+    const checks: [string, RegExp, string][] = [
+      ["brevo_api_key", /^xkeysib-[A-Za-z0-9-]{20,}$/, "a Brevo API key starts with xkeysib-"],
+      ["mail_from", /^[^\s@]+@[^\s@]+\.[^\s@]+$/, "enter the sender email address verified in Brevo"],
+      ["gmail_user", /^[^\s@]+@[^\s@]+\.[^\s@]+$/, "enter the Gmail address"],
+      ["gmail_app_password", /^[a-z]{4}( ?[a-z]{4}){3}$/i, "a Gmail app password is 16 letters"],
+      ["smsgate_user", /^[A-Za-z0-9_-]{3,64}$/, "the gateway username is the short code the app shows"],
+      ["smsgate_password", /^\S{4,128}$/, "the gateway password is the code the app shows"],
+    ];
+    for (const [k, re, why] of checks) if (has(k) && val(k) && !re.test(val(k))) return json({ error: why }, 400);
+    const secretKeys = ["brevo_api_key", "gmail_app_password", "smsgate_user", "smsgate_password"];
+    const secretValues = Object.fromEntries(secretKeys.filter(has).map((k) => [k, val(k)]));
+    if (Object.keys(secretValues).length) {
+      const { error } = await db.rpc("alert_secrets_set_messaging", { p_values: secretValues });
+      if (error) return json({ error: error.message }, 500);
+    }
+    const { data: after } = await db.rpc("alert_secrets_get");
+    const now = (after ?? [])[0] as Secrets | undefined;
+    const update: Record<string, unknown> = {
+      brevo_key_set: !!now?.brevo_api_key, gmail_password_set: !!now?.gmail_app_password,
+      smsgate_set: !!(now?.smsgate_user && now?.smsgate_password), updated_at: new Date().toISOString(),
+    };
+    if (has("mail_from")) update.mail_from = val("mail_from") || null;
+    if (has("gmail_user")) update.gmail_user = val("gmail_user") || null;
+    const { error } = await db.from("alert_settings").update(update).eq("id", 1);
+    if (error) return json({ error: error.message }, 500);
+    const changed = [...secretKeys, "mail_from", "gmail_user"].filter(has);
+    await audit(userId, "messaging keys", changed.join(", "), { changed });   // names only, never values
+    return json({ ok: true, brevo: update.brevo_key_set, gmail: update.gmail_password_set, sms: update.smsgate_set });
+  }
+
+  if (payload.action === "test-sms") {
+    const to = e164(payload.to);
+    if (!to) return json({ error: "enter the number in international format, like +639171234567" }, 400);
+    if (!smsGateway()) return json({ error: "the SMS gateway is not set up: save its username and password first" }, 400);
+    const r = await smsGate(to, "AcciSense test: texts from the dashboard reach this number through the SMS gateway phone.");
+    await audit(userId, "test SMS", to, { ok: r.ok, error: r.ok ? null : r.error });
+    return json(r, r.ok ? 200 : 502);
   }
 
   if (payload.action === "save-token") {

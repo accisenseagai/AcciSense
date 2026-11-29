@@ -1070,10 +1070,29 @@
     const gatewayCard = can("admin") ? `<section class="panel settings-card gateway-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("camera", 17)}</span><div><h2>Camera gateway</h2><p>Turns each camera's RTSP address into live video for this dashboard. It runs on a PC on the same network as the cameras.</p></div><span class="integration-state"><i class="status-dot ${gwDot}"></i>${escapeHtml(gwText)}</span></div>
       <ol class="gateway-steps"><li><span>On the PC that runs the accident detector, put <code>accisense-gateway.exe</code> in <code>sjroad_v2\\gateway</code> and double-click it. The window walks through the Supabase key, MediaMTX and <a href="https://tailscale.com/kb/1223/funnel" target="_blank" rel="noopener">Tailscale Funnel</a>, fills in the address below by itself, then streams and scans every camera.</span></li><li><span>Give each camera its RTSP address in Footage › camera settings (${rtspCount} ${rtspCount === 1 ? "camera has" : "cameras have"} one). Passwords may be typed as they are.</span></li><li><span>Camera somewhere else? Invite that person to your tailnet and send them the relay app for their Mac or Windows PC. It gives them an address like <code>rtsp://100.x.x.x:8554/camera-…</code>: use it as that camera's RTSP address.</span></li></ol><div class="gateway-downloads"><a class="button button-secondary" href="downloads/AcciSense-Gateway-Windows.zip" download>${icon("download", 15)} Gateway for Windows</a><a class="button button-secondary" href="https://github.com/accisenseagai/Accisense/releases/download/mac-relay-latest/AcciSense-Relay.dmg">${icon("download", 15)} Camera relay for Mac (.dmg)</a><a class="button button-secondary" href="downloads/AcciSense-Relay-Windows.zip" download>${icon("download", 15)} Camera relay for Windows</a></div>
       <form id="gateway-form" class="gateway-form"><label class="form-field">Gateway address<input name="stream_gateway_url" type="url" value="${escapeHtml(s?.stream_gateway_url || "")}" placeholder="https://camera-pc.your-tailnet.ts.net" autocomplete="off" spellcheck="false"/></label><button class="button button-primary" type="submit">${icon("check", 15)} Save address</button></form>${gwError}</section>` : "";
+    // Email and SMS keys, saved through the alerts function into a private table: never sent back to the page, only
+    // whether each one is saved. Blank fields keep what is saved.
+    const keyGroup = (title, glyph, ready, readyText, note, fields, extra = "") => `<div class="msgkey-group"><div class="msgkey-head"><span class="msgkey-icon">${icon(glyph, 16)}</span><strong>${title}</strong><span class="pill ${ready ? "pill-ok" : "pill-warn"}">${ready ? readyText : "Not set up"}</span></div><p>${note}</p><div class="msgkey-fields">${fields}</div>${extra}</div>`;
+    const secretField = (name, label, saved, placeholder) => `<label class="form-field"><span class="field-label">${label}</span><input name="${name}" type="password" autocomplete="new-password" spellcheck="false" placeholder="${saved ? "Saved · type a new one to replace it" : escapeHtml(placeholder)}"/></label>`;
+    const plainField = (name, label, value, placeholder) => `<label class="form-field"><span class="field-label">${label}</span><input name="${name}" type="email" autocomplete="off" spellcheck="false" value="${escapeHtml(value || "")}" placeholder="${escapeHtml(placeholder)}"/></label>`;
+    const brevoReady = Boolean(s?.brevo_key_set && s?.mail_from), gmailReady = Boolean(s?.gmail_password_set && s?.gmail_user), smsReady = Boolean(s?.smsgate_set);
+    const messagingCard = can("admin") ? `<section class="panel settings-card gateway-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("shield", 17)}</span><div><h2>Messaging keys</h2><p>Where staff invites and alert texts are sent from. Keys are stored privately: this page only shows whether each one is saved. Leave a field blank to keep what is saved.</p></div><span class="integration-state"><i class="status-dot ${(brevoReady || gmailReady) && smsReady ? "online" : brevoReady || gmailReady || smsReady ? "maintenance" : "offline"}"></i>${[brevoReady || gmailReady ? "Email" : "", smsReady ? "SMS" : ""].filter(Boolean).join(" and ") || "Nothing"} ready</span></div>
+      <form id="messaging-form" class="msgkey-form">
+        ${keyGroup("Email through Brevo", "bell", brevoReady, "Ready · used first", `Brevo › SMTP & API › API keys (starts with <code>xkeysib-</code>), and the sender address verified under Senders.`,
+          secretField("brevo_api_key", "API key", s?.brevo_key_set, "xkeysib-…") + plainField("mail_from", "Sender address", s?.mail_from, "alerts@example.com"),
+          s?.brevo_key_set ? `<button type="button" class="text-button" data-action="messaging-clear" data-group="brevo">${icon("trash", 14)} Remove Brevo key</button>` : "")}
+        ${keyGroup("Email through Gmail", "bell", gmailReady, brevoReady ? "Ready · backup" : "Ready", `Used when no Brevo key is saved. Google account › Security › 2-Step Verification › App passwords (16 letters).`,
+          plainField("gmail_user", "Gmail address", s?.gmail_user, "name@gmail.com") + secretField("gmail_app_password", "App password", s?.gmail_password_set, "abcd efgh ijkl mnop"),
+          s?.gmail_password_set ? `<button type="button" class="text-button" data-action="messaging-clear" data-group="gmail">${icon("trash", 14)} Remove Gmail password</button>` : "")}
+        ${keyGroup("Texts through an Android phone", "broadcast", smsReady, "Ready", `The SMS Gateway app › Cloud server shows the username and password. Without them, texts go through Twilio.`,
+          secretField("smsgate_user", "Username", s?.smsgate_set, "1ABC2D") + secretField("smsgate_password", "Password", s?.smsgate_set, "the code the app shows"),
+          `<div class="msgkey-test"><input id="test-sms-to" type="tel" inputmode="tel" placeholder="+639171234567" aria-label="Number for a test text"/><button type="button" class="button button-secondary" data-action="test-sms">${icon("broadcast", 15)} Send test text</button>${smsReady ? `<button type="button" class="text-button" data-action="messaging-clear" data-group="sms">${icon("trash", 14)} Remove</button>` : ""}</div>`)}
+        <div class="msgkey-actions"><button class="button button-primary" type="submit">${icon("check", 15)} Save keys</button></div>
+      </form></section>` : "";
     const mapsCard = can("admin") ? `<section class="panel settings-card gateway-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("pin", 17)}</span><div><h2>Google Maps</h2><p>Optional: lets the Maps page show Google's map, satellite and hybrid styles next to OpenStreetMap.</p></div><span class="integration-state"><i class="status-dot ${s?.google_maps_key ? "online" : "maintenance"}"></i>${s?.google_maps_key ? "Key saved" : "Not set up"}</span></div>
       <ol class="gateway-steps"><li><span>In <a href="https://console.cloud.google.com/google/maps-apis/start" target="_blank" rel="noopener">Google Cloud</a>, create a project, turn on billing (Google gives a monthly free allowance) and enable <b>Maps JavaScript API</b>.</span></li><li><span>Under Keys and credentials, create an API key. Restrict it: application restriction <b>Websites</b> with <code>https://accisense.vercel.app/*</code>, API restriction <b>Maps JavaScript API</b>. Every visitor's browser receives this key, so the restriction is what keeps others from using it.</span></li><li><span>Paste it below. Then choose a Google style in the map's style menu.</span></li></ol>
       <form id="gmaps-form" class="gateway-form"><label class="form-field">API key<input name="google_maps_key" value="${escapeHtml(s?.google_maps_key || "")}" placeholder="AIza..." autocomplete="off" spellcheck="false" maxlength="39"/></label><button class="button button-primary" type="submit">${icon("check", 15)} Save key</button></form></section>` : "";
-    return `${gatewayCard}${mapsCard}<div class="integration-intro"><span class="settings-card-icon info-icon">${icon("layers", 17)}</span><div><h2>Connected services</h2><p>What AcciSense uses right now. Each one is changed where it lives: alert settings, camera settings or Supabase.</p></div></div><div class="integration-grid">${services.map(([name, text, glyph, type, [dot, status], button], index) => `<article class="panel integration-card"><div class="integration-card-top"><span class="integration-icon integration-${index % 4}">${icon(glyph, 20)}</span><span class="integration-type">${type}</span></div><h3>${name}</h3><p>${text}</p><div class="integration-card-footer"><span class="integration-state"><i class="status-dot ${dot}"></i>${escapeHtml(status)}</span>${button}</div></article>`).join("")}</div>`;
+    return `${gatewayCard}${messagingCard}${mapsCard}<div class="integration-intro"><span class="settings-card-icon info-icon">${icon("layers", 17)}</span><div><h2>Connected services</h2><p>What AcciSense uses right now. Each one is changed where it lives: alert settings, camera settings or Supabase.</p></div></div><div class="integration-grid">${services.map(([name, text, glyph, type, [dot, status], button], index) => `<article class="panel integration-card"><div class="integration-card-top"><span class="integration-icon integration-${index % 4}">${icon(glyph, 20)}</span><span class="integration-type">${type}</span></div><h3>${name}</h3><p>${text}</p><div class="integration-card-footer"><span class="integration-state"><i class="status-dot ${dot}"></i>${escapeHtml(status)}</span>${button}</div></article>`).join("")}</div>`;
   }
 
   function dataSourceStatus() {
@@ -1897,6 +1916,19 @@
         if (f.twilio_auth_token.value.trim()) await window.ACCISENSE_DATA.alerts({ action: "save-token", token: f.twilio_auth_token.value.trim() });
       }, "Alert settings saved");
     }
+    if (form.id === "messaging-form") {
+      const payload = { action: "save-secrets" };
+      for (const name of ["brevo_api_key", "gmail_app_password", "smsgate_user", "smsgate_password"]) {
+        const v = f[name].value.trim();
+        if (v) payload[name] = v;
+      }
+      payload.mail_from = f.mail_from.value.trim();
+      payload.gmail_user = f.gmail_user.value.trim();
+      // a saved key never stays on screen: the fields empty again (the page redraws only when the data changed)
+      return opsWrite(() => window.ACCISENSE_DATA.alerts(payload), "Messaging keys saved").then((ok) => {
+        if (ok) for (const name of ["brevo_api_key", "gmail_app_password", "smsgate_user", "smsgate_password"]) if (form.isConnected && f[name]) f[name].value = "";
+      });
+    }
     if (form.id === "camera-locations-form") {
       return opsWrite(async () => {
         for (const camera of state.cameras) {
@@ -2635,6 +2667,23 @@ Their current password keeps working until they use the link.`)) staffAction({ a
       case "user-menu": { const user = state.users.find((item) => item.email === target.dataset.user); if (user?.role === "Administrator") showToast("Administrator account", "The workspace owner cannot be removed."); else if (user) { const confirmed = window.confirm(`Remove ${user.name} from this local demo workspace?`); if (confirmed) { state.users = state.users.filter((item) => item.email !== user.email); safeStore.set("users", state.users); renderPage(); showToast("Teammate removed", "The local demo list has been updated."); } } break; }
       case "preview-notification": { if (state.settings.soundAlerts) playAlertTone(); if (isLive()) { showToast("Test alert", state.settings.soundAlerts ? "This is how a new high severity incident sounds and looks." : "This is how a new incident looks. Turn on sound alerts to hear a tone."); break; } state.notifications.unshift({ id: `N-${Date.now()}`, title: "Test notification", text: "Your notification preferences are working.", time: "Just now", unread: true, icon: "check" }); state.modal = "notifications"; renderApp(); break; }
       case "save-quiet-hours": safeStore.set("settings", state.settings); showToast("Quiet hours saved", `${state.settings.quietHoursStart || "22:00"} to ${state.settings.quietHoursEnd || "07:00"} · saved in this browser.`); break;
+      case "messaging-clear": {
+        const group = target.dataset.group;
+        const fields = { brevo: { brevo_api_key: "" }, gmail: { gmail_app_password: "" }, sms: { smsgate_user: "", smsgate_password: "" } }[group];
+        const label = { brevo: "the Brevo key", gmail: "the Gmail app password", sms: "the SMS gateway login" }[group];
+        if (fields && window.confirm(`Remove ${label}? Messages that need it stop until a new one is saved.`)) opsWrite(() => window.ACCISENSE_DATA.alerts({ action: "save-secrets", ...fields }), "Removed");
+        break;
+      }
+      case "test-sms": {
+        const to = ($("#test-sms-to")?.value || "").replace(/[\s()-]/g, "");
+        if (!/^\+\d{8,15}$/.test(to)) { showToast("Enter a number", "In international format, like +639171234567."); break; }
+        target.disabled = true;
+        window.ACCISENSE_DATA.alerts({ action: "test-sms", to })
+          .then(() => showToast("Test text sent", `The gateway phone is sending it to ${to}.`))
+          .catch((error) => showToast("Test text failed", error.message))
+          .finally(() => { target.disabled = false; });
+        break;
+      }
       case "activity-details": state.modal = "activity"; state.activityPage = 1; renderApp(); break;
       case "activity-filter": state.activityFilter = target.dataset.filter; state.activityPage = 1; renderApp(); break;
       case "activity-page": state.activityPage = Number(target.dataset.pageNumber) || 1; renderApp(); break;
@@ -2739,7 +2788,7 @@ Their current password keeps working until they use the link.`)) staffAction({ a
       staffAction({ action: "invite-staff", full_name: f.full_name.value.trim(), email: f.email.value.trim(), role: f.role.value, origin: location.origin }, "Account created");
       return;
     }
-    if (event.target.matches("#signin-form, #alert-settings-form, #camera-locations-form, #responder-add-form, #demo-upload-form, form[data-responder-id]")) {
+    if (event.target.matches("#signin-form, #alert-settings-form, #messaging-form, #camera-locations-form, #responder-add-form, #demo-upload-form, form[data-responder-id]")) {
       event.preventDefault();
       handleOpsSubmit(event.target);
       return;

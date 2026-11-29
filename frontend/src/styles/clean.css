@@ -3282,3 +3282,16 @@ body.reduce-motion :is(.skeleton, .log-thumb) { animation: none; }
 /* Maps: the map style menu sits with the other map tools */
 .map-base-select select { min-width: 150px; }
 .map-base-select option:disabled { color: var(--muted); }
+
+/* Settings > Integrations > Messaging keys */
+.msgkey-form { display: grid; gap: 14px; }
+.msgkey-group { display: grid; gap: 10px; padding: 16px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface-2); }
+.msgkey-head { display: flex; align-items: center; gap: 10px; }
+.msgkey-head strong { flex: 1; color: var(--text); font-size: 14px; }
+.msgkey-icon { display: grid; place-items: center; width: 30px; height: 30px; color: var(--accent-text); border-radius: 10px; background: color-mix(in srgb, var(--accent) 22%, transparent); }
+.msgkey-group > p { margin: 0; color: var(--text-2); font-size: 12.5px; line-height: 1.5; }
+.msgkey-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+.msgkey-test { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.msgkey-test input { flex: 1 1 180px; min-height: 40px; padding: 0 12px; color: var(--text); border: 1px solid var(--line); border-radius: 12px; background: var(--surface); font: inherit; font-size: 13px; }
+.msgkey-group .text-button { justify-self: start; display: inline-flex; align-items: center; gap: 6px; color: var(--red); }
+.msgkey-actions { display: flex; justify-content: flex-end; }
