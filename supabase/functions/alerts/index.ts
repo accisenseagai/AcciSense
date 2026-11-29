@@ -205,6 +205,53 @@ const GMAIL_USER = Deno.env.get("GMAIL_USER") ?? "";
 const GMAIL_APP_PASSWORD = (Deno.env.get("GMAIL_APP_PASSWORD") ?? "").replace(/\s+/g, "");
 const esc = (v: string) => v.replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c]!));
 
+// The invite / password email: the dashboard's look (logo tile, white card, lime button). Tables and inline styles,
+// because that is what Gmail, Outlook and phone mail apps all render the same way.
+const LOGO_URL = "https://accisense.vercel.app/src/assets/apple-touch-icon.png";
+function emailHtml(m: { kind: "invite" | "reset"; name: string; intro: string; link: string; role: string }) {
+  const heading = m.kind === "invite" ? "You're invited to AcciSense" : "Set a new password";
+  const button = m.kind === "invite" ? "Accept invite &amp; set password" : "Choose a new password";
+  const preheader = m.kind === "invite" ? "Your AcciSense staff account is ready. Choose a password to sign in." : "Use this one-time link to choose a new AcciSense password.";
+  const roleRow = m.kind === "invite"
+    ? `<tr><td style="padding:0 0 22px"><span style="display:inline-block;padding:5px 12px;border-radius:999px;background:#e3f4eb;color:#15965f;font-size:13px;font-weight:700">Role: ${esc(m.role)}</span></td></tr>`
+    : "";
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>${esc(heading)}</title></head>
+<body style="margin:0;padding:0;background:#edf2ef">
+<div style="display:none;max-height:0;overflow:hidden;opacity:0">${esc(preheader)}</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#edf2ef;padding:32px 12px;font-family:'Segoe UI',Roboto,Helvetica,Arial,sans-serif">
+<tr><td align="center">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px">
+    <tr><td style="padding:0 4px 18px">
+      <table role="presentation" cellpadding="0" cellspacing="0"><tr>
+        <td style="padding-right:12px"><img src="${LOGO_URL}" width="44" height="44" alt="AcciSense" style="display:block;border:0;border-radius:12px"></td>
+        <td><div style="font-size:19px;font-weight:700;color:#10201a;line-height:1.2">AcciSense</div>
+            <div style="font-size:12px;color:#4f635c;line-height:1.4">Every second seen, every life matters.</div></td>
+      </tr></table>
+    </td></tr>
+    <tr><td style="background:#ffffff;border:1px solid #e2eae6;border-radius:20px;padding:32px 30px">
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+        <tr><td style="font-size:24px;font-weight:700;color:#10201a;padding:0 0 14px;line-height:1.25">${esc(heading)}</td></tr>
+        <tr><td style="font-size:15px;color:#10201a;line-height:1.6;padding:0 0 6px">Hello ${esc(m.name)},</td></tr>
+        <tr><td style="font-size:15px;color:#4f635c;line-height:1.6;padding:0 0 18px">${esc(m.intro)}</td></tr>
+        ${roleRow}
+        <tr><td style="padding:0 0 24px">
+          <table role="presentation" cellpadding="0" cellspacing="0"><tr><td style="border-radius:999px;background:#d9fa57">
+            <a href="${esc(m.link)}" style="display:inline-block;padding:14px 26px;border-radius:999px;color:#1d2606;font-size:15px;font-weight:700;text-decoration:none">${button}</a>
+          </td></tr></table>
+        </td></tr>
+        <tr><td style="font-size:13px;color:#4f635c;line-height:1.55;padding:0 0 8px">The link works once and expires in about an hour. If the button does not open, copy this address into your browser:</td></tr>
+        <tr><td style="font-size:12px;line-height:1.5;padding:10px 12px;background:#f4f8f6;border-radius:10px;word-break:break-all"><a href="${esc(m.link)}" style="color:#15965f;text-decoration:none">${esc(m.link)}</a></td></tr>
+      </table>
+    </td></tr>
+    <tr><td style="padding:18px 8px 0;font-size:12px;color:#8b9b95;line-height:1.55;text-align:center">
+      You received this because an AcciSense admin added this address. If you did not expect it, ignore this email: nothing happens until the link is used.<br>
+      <a href="https://accisense.vercel.app" style="color:#4f635c;text-decoration:none;font-weight:600">accisense.vercel.app</a>
+    </td></tr>
+  </table>
+</td></tr></table>
+</body></html>`;
+}
+
 async function sendAccountEmail(to: string, name: string, link: string, kind: "invite" | "reset", role: string, invitedBy: string | null) {
   if (!BREVO_API_KEY && (!GMAIL_USER || !GMAIL_APP_PASSWORD)) return { sent: false, error: "email is not set up (BREVO_API_KEY + MAIL_FROM, or GMAIL_USER + GMAIL_APP_PASSWORD secrets)" };
   if (BREVO_API_KEY && !validEmail(MAIL_FROM)) return { sent: false, error: "MAIL_FROM secret missing: the sender address verified in Brevo" };
@@ -213,10 +260,7 @@ async function sendAccountEmail(to: string, name: string, link: string, kind: "i
     ? `${invitedBy ? `${invitedBy} added you` : "You were added"} to AcciSense, the traffic incident dashboard, as ${role}.`
     : "An admin created a link for you to set a new AcciSense password.";
   const text = `Hello ${name},\n\n${intro}\n\nOpen this link and choose your password:\n${link}\n\nThe link works once and expires in about an hour. If you did not expect this email, ignore it.\n\nAcciSense`;
-  const html = `<div style="font-family:Segoe UI,Arial,sans-serif;font-size:15px;color:#202124;max-width:520px">
-    <p>Hello ${esc(name)},</p><p>${esc(intro)}</p>
-    <p><a href="${esc(link)}" style="display:inline-block;padding:12px 20px;border-radius:12px;background:#d9fa57;color:#1d2606;text-decoration:none;font-weight:600">Choose your password</a></p>
-    <p style="color:#5f6368;font-size:13px">The link works once and expires in about an hour. If you did not expect this email, ignore it.</p></div>`;
+  const html = emailHtml({ kind, name, intro, link, role });
   try {
     if (BREVO_API_KEY) {
       const response = await fetch("https://api.brevo.com/v3/smtp/email", {
