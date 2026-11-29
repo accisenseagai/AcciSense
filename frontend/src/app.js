@@ -2082,7 +2082,9 @@
       case "sign-out": signOutToGate(); break;
       case "osm-import": importOsmResponders(); break;
       case "staff-active": { const row = state.staffList?.find((r) => r.user_id === target.dataset.user); if (row && (row.active ? window.confirm(`Remove ${row.full_name}'s access now?`) : true)) staffAction({ action: "update-staff", user_id: row.user_id, active: !row.active }, row.active ? "Access removed" : "Access restored"); break; }
-      case "staff-reset": { const row = state.staffList?.find((r) => r.user_id === target.dataset.user); if (row) staffAction({ action: "reset-link", user_id: row.user_id, origin: location.origin }, "Password link created"); break; }
+      case "staff-reset": { const row = state.staffList?.find((r) => r.user_id === target.dataset.user); if (row && window.confirm(`Send ${row.full_name || row.email} a link to set a new password?
+
+Their current password keeps working until they use the link.`)) staffAction({ action: "reset-link", user_id: row.user_id, origin: location.origin }, "Password link created"); break; }
       case "copy-invite": navigator.clipboard?.writeText(state.staffInvite?.link || "").then(() => showToast("Link copied"), () => showToast("Copy it from the box")); break;
       case "recompute-routes": showToast("Computing road distances…", "About 1 second per camera."); recomputeRoutes().then(() => { lastDataSignature = ""; loadLiveData(); }); break;
       case "responder-delete": { const r = state.responders.find((x) => x.id === Number(target.dataset.responderId)); if (r && window.confirm(`Delete ${r.name} from the responder list?`)) opsWrite(() => window.ACCISENSE_DATA.write("DELETE", "responders", `?id=eq.${r.id}`), "Responder deleted"); break; }

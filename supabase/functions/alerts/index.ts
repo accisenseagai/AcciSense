@@ -234,8 +234,13 @@ async function accountLink(email: string, origin: string) {
   if (res.error && /already|registered|exists/i.test(res.error.message)) {   // existing account: a set-password link instead
     res = await db.auth.admin.generateLink({ type: "recovery", email });
     type = "recovery";
-    // wipe whatever password the account had (someone may have registered this email first), so only the link works
-    if (res.data?.user?.id) {
+    // An account that is not staff yet may have been registered by someone else first: wipe its password so only
+    // the link works. A staff member keeps their password until they set a new one through the link, so a reset
+    // or re-invite clicked by mistake never locks them out.
+    const { data: staffRow } = res.data?.user?.id
+      ? await db.from("staff").select("user_id").eq("user_id", res.data.user.id).maybeSingle()
+      : { data: null };
+    if (res.data?.user?.id && !staffRow) {
       const random = Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, "0")).join("");
       await db.auth.admin.updateUserById(res.data.user.id, { password: random });
     }
