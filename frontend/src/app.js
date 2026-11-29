@@ -185,7 +185,7 @@
       ["dashboard", "grid", "Dashboard"], ["footage", "camera", "Footage"], ["maps", "pin", "Maps"], ["logs", "list", "Incident logs"], ["settings", "settings", "Settings"]
     ];
     return `<aside class="sidebar" id="sidebar">
-      <button class="brand" data-page="dashboard" aria-label="AcciSense dashboard"><img class="brand-logo" src="src/assets/accisense-logo-cropped.png" alt=""/><span class="brand-name">Acci<span>Sense</span></span><span class="brand-caption">Every second seen, every life matters</span></button>
+      <button class="brand" data-page="dashboard" aria-label="AcciSense dashboard"><img class="brand-logo" src="src/assets/accisense-logo-cropped.png" alt=""/><span class="brand-name">Acci<span>Sense</span></span><span class="brand-caption">Every second seen, every life matters.</span></button>
       <div class="workspace-label">Workspace <button class="icon-button tiny" data-action="workspace-menu" aria-label="Workspace options">${icon("chevron", 13)}</button></div>
       <nav class="primary-nav" aria-label="Main navigation"><span class="nav-indicator" aria-hidden="true"></span>${items.map(([page, glyph, label]) => `<button class="nav-link ${state.page === page ? "active" : ""}" data-page="${page}" ${state.page === page ? 'aria-current="page"' : ""}>${icon(glyph, 18)}<span>${label}</span>${page === "logs" ? `<span class="nav-count">${state.incidents.length}</span>` : ""}</button>`).join("")}</nav>
       <div class="sidebar-bottom">

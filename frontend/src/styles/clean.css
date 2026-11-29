@@ -3065,3 +3065,32 @@ body[data-theme="dark"] .chip-camera svg { color: #b09ce6; }
 }
 .logs-table td.log-what { display: table-cell; }
 .logs-table td.log-what .group-badge { margin-top: 10px; }
+
+/* ===== Tester fixes (Mac) ===== */
+
+/* Footage: on narrower screens the selected camera row was wider than its panel and got cut off */
+.footage-layout { grid-template-columns: minmax(250px, .8fr) minmax(0, 2fr); }
+.camera-list { grid-template-columns: minmax(0, 1fr); }
+.camera-list-row, .camera-list-item { min-width: 0; }
+.camera-row-copy strong { flex-wrap: wrap; row-gap: 2px; }
+.camera-row-copy small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Incident logs: the severity mark is a rounded bar inside each row, so no gap shows above the first one */
+.compact-logs .log-row td:first-child { position: relative; border-left: 0; padding-left: 22px; }
+.compact-logs .log-row td:first-child::before { content: ""; position: absolute; top: 14px; bottom: 14px; left: 7px; width: 4px; border-radius: 4px; background: var(--muted); }
+.compact-logs .log-row.sev-high td:first-child::before { background: var(--red); }
+.compact-logs .log-row.sev-moderate td:first-child::before { background: var(--amber); }
+.compact-logs .log-row.sev-low td:first-child::before { background: var(--green); }
+
+/* Page headings: a little more room above, less between the title and what follows */
+#page-content { padding-top: 40px; }
+.page-heading { margin-bottom: 12px; }
+
+/* Settings: the tab row clipped hover and shadow effects; it only needs to scroll on small screens */
+@media (min-width: 900px) { .settings-tabs.pill-tabs { overflow: visible; } }
+.switch:hover > span { box-shadow: 0 1px 3px rgba(16, 24, 40, .28), 0 0 0 3px color-mix(in srgb, var(--accent-text) 14%, transparent); }
+
+/* No text caret on labels and headings (caret browsing, or a click on text, drew one as if typing) */
+body { caret-color: transparent; }
+:is(input, textarea, select, [contenteditable="true"]) { caret-color: auto; }
+:is(h1, h2, h3, .breadcrumb, .brand, .nav-link, .button, button, .pill-tabs, .metric-card, .page-heading) { -webkit-user-select: none; user-select: none; }
