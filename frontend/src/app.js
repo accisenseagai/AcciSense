@@ -17,18 +17,20 @@
     quietHoursStart: "22:00", quietHoursEnd: "07:00"
   };
 
+  // Sample data (mock-data.js) only runs the dashboard when no Supabase project is configured, as a local demo.
+  const SAMPLE = !window.ACCISENSE_DATA?.enabled;
   const state = {
     page: "dashboard",
     themePref: safeStore.get("themeMode", "system"),   // "light" | "dark" | "system"
     theme: "light",                                // what is shown: themePref, or the system's choice
     settingsTab: "General",
-    incidents: MOCKS.incidents.map((incident) => ({ ...incident })),
-    notifications: MOCKS.notifications.filter((notice) => !safeStore.get("dismissedNotices", []).includes(notice.id)).map((notice) => ({ ...notice })),
+    incidents: SAMPLE ? MOCKS.incidents.map((incident) => ({ ...incident })) : [],
+    notifications: SAMPLE ? MOCKS.notifications.filter((notice) => !safeStore.get("dismissedNotices", []).includes(notice.id)).map((notice) => ({ ...notice })) : [],
     locations: MOCKS.locations.map((location) => ({ ...location })),
-    cameras: MOCKS.cameras.map((camera) => ({ ...camera })),
-    facilities: MOCKS.facilities.map((facility) => ({ ...facility })),
-    runs: MOCKS.detectorRuns || [],
-    events: MOCKS.detectorEvents || [],
+    cameras: SAMPLE ? MOCKS.cameras.map((camera) => ({ ...camera })) : [],
+    facilities: SAMPLE ? MOCKS.facilities.map((facility) => ({ ...facility })) : [],
+    runs: SAMPLE ? MOCKS.detectorRuns || [] : [],
+    events: SAMPLE ? MOCKS.detectorEvents || [] : [],
     dataMode: "fixture",
     dataError: "",
     dataLoadedAt: null,
@@ -162,13 +164,15 @@
   const getCamera = (id) => state.cameras.find((camera) => camera.id === id);
 
   const cameraState = (camera) => (isLive() ? titleCase(camera.status) : `Fixture · ${camera.status}`);
+  const streamFor = (camera) => (state.clipView === "ai" && camera.streamAiUrl ? camera.streamAiUrl : camera.streamUrl);
+  const isDemoFeed = (url) => /\/assets\/demo\//.test(url || "");
   function streamSurface(camera, compact = false) {
-    const url = isLive() ? camera.streamUrl : "";
+    const url = isLive() ? streamFor(camera) : "";
     const reason = url ? "Connecting…" : camera.status === "offline" ? "Camera offline" : camera.status === "maintenance" ? "Maintenance in progress"
       : isLive() ? "No stream address yet" : "Stream source not configured";
     const hint = compact || url ? "" : isLive() ? (can("admin") ? "Add the camera's HLS or MJPEG address in its camera settings." : "An admin adds the stream address in camera settings.")
       : "Video sources can be attached through the frontend stream adapter.";
-    return `<div class="stream-surface ${compact ? "compact-stream" : ""}" data-camera-id="${escapeHtml(camera.id)}"${url ? ` data-stream="${escapeHtml(url)}"` : ""}><video ${compact ? "" : 'id="camera-video"'} class="stream-video" data-camera-id="${escapeHtml(camera.id)}" muted playsinline crossorigin="anonymous"></video><div class="stream-empty">${icon("camera", compact ? 18 : 24)}<strong>${reason}</strong>${hint ? `<small>${hint}</small>` : ""}</div><span class="stream-status ${camera.status}"><i></i>${escapeHtml(cameraState(camera))}</span></div>`;
+    return `<div class="stream-surface ${compact ? "compact-stream" : ""}" data-camera-id="${escapeHtml(camera.id)}"${url ? ` data-stream="${escapeHtml(url)}"` : ""}${url && camera.streamAiUrl ? ` data-stream-raw="${escapeHtml(camera.streamUrl)}" data-stream-ai="${escapeHtml(camera.streamAiUrl)}"` : ""}><video ${compact ? "" : 'id="camera-video"'} class="stream-video" data-camera-id="${escapeHtml(camera.id)}" muted playsinline crossorigin="anonymous"></video><div class="stream-empty">${icon("camera", compact ? 18 : 24)}<strong>${reason}</strong>${hint ? `<small>${hint}</small>` : ""}</div><span class="stream-status ${camera.status}"><i></i>${escapeHtml(cameraState(camera))}</span>${url && isDemoFeed(url) ? `<span class="stream-demo" title="This camera plays a recorded test clip on a loop">Test clip</span>` : ""}${url && camera.streamAiUrl && !compact ? viewSwitch(true) : ""}</div>`;
   }
 
   const THEMES = [["light", "sun", "Light"], ["system", "monitor", "System"], ["dark", "moon", "Dark"]];
@@ -512,6 +516,7 @@
     media.addEventListener("playing", playing);
     media.addEventListener("error", () => failed("The browser could not play this address."));
     const start = () => media.play().catch(() => {});
+    if (kind === "file") media.loop = true;   // a recorded clip standing in for a camera keeps playing
     if (kind === "file" || media.canPlayType("application/vnd.apple.mpegurl")) { media.src = url; start(); return; }
     loadHls().then((Hls) => {
       if (!media.isConnected) return;
@@ -707,7 +712,8 @@
       <div class="map-toolbar"><div class="map-status-line"><span>${escapeHtml(datasetLabel())}</span><i></i><span>${visibleIncidents.length} incidents</span><i></i><span>${state.cameras.length} cameras</span><i></i><span>${responders.length} responders</span></div><div class="map-toolbar-actions tool-group"><div class="segmented pill-tabs compact" data-seg="map-type" role="radiogroup" aria-label="Map layer"><span class="seg-indicator" aria-hidden="true"></span><span class="seg-hover" aria-hidden="true"></span><button role="radio" aria-checked="${state.mapType === "Traffic"}" class="${state.mapType === "Traffic" ? "selected" : ""}" data-action="map-type" data-map-type="Traffic">${icon("camera", 15)} Cameras</button><button role="radio" aria-checked="${state.mapType === "Incident density"}" class="${state.mapType === "Incident density" ? "selected" : ""}" data-action="map-type" data-map-type="Incident density">${icon("layers", 15)} Incident density</button></div><span class="tool-sep" aria-hidden="true"></span><button class="tool-chip ${state.mapShowResponders ? "on" : ""}" data-action="map-responders" aria-pressed="${state.mapShowResponders}">${icon("plus", 15)} Responders</button><button class="tool-chip ${state.myLocation ? "on" : ""}" data-action="map-locate" title="Show where you are">${PERSON_SVG.replace('width="15" height="15"', 'width="15" height="15"')} My location</button><div class="map-filter-wrap"><button class="tool-chip ${state.mapSeverities.size < 3 ? "on" : ""}" data-action="map-filter" aria-expanded="${state.modal === "map-filters"}" aria-haspopup="true" title="Filter incidents by severity">${icon("filter", 15)} Severity${state.mapSeverities.size < 3 ? `<span class="chip-count">${state.mapSeverities.size}</span>` : ""}</button>
       ${state.modal === "map-filters" ? `<div class="map-filter-popover" role="group" aria-label="Show incidents by severity"><div class="map-filter-head"><strong>Show severities</strong><button type="button" class="text-button" data-action="map-severity-all">Show all</button></div>${["High", "Moderate", "Low"].map((severity) => { const n = state.incidents.filter((i) => i.severity === severity).length; return `<label class="map-filter-option sev-${severity.toLowerCase()}"><input type="checkbox" data-action="map-severity" data-severity="${severity}" ${state.mapSeverities.has(severity) ? "checked" : ""}/><span class="map-filter-check" aria-hidden="true">${icon("check", 12)}</span><i class="severity-dot ${severity.toLowerCase()}"></i><span>${severity}</span><em>${n}</em></label>`; }).join("")}</div>` : ""}</div></div></div>
       <section class="panel map-panel"><div id="leaflet-map" class="leaflet-host" aria-label="Incident map"></div><div class="map-footer"><div class="map-legend"><span><i class="severity-dot high"></i> High</span><span><i class="severity-dot moderate"></i> Moderate</span><span><i class="severity-dot low"></i> Low</span><span><i class="camera-legend-dot"></i> Camera, no incidents</span><span><i class="facility-legend-dot"></i> Responder</span></div><span class="map-updated">Each camera marker shows how many incidents it recorded</span></div></section>
-      <section class="panel map-locations-panel"><div class="panel-header"><div><h2>Monitoring areas</h2><p>Barangays covered by this workspace</p></div><span class="fixture-label">${state.locations.length} areas</span></div><div class="map-location-grid">${state.locations.map((location) => `<article class="map-location-card"><strong>${escapeHtml(location.name)}</strong><small>${escapeHtml(location.description)}</small></article>`).join("")}</div></section>`;
+      ${(() => { const areas = SAMPLE ? state.locations : [...new Set(state.cameras.map((c) => c.location).filter(Boolean))].map((name) => ({ name, description: state.locations.find((l) => l.name === name)?.description || `${state.cameras.filter((c) => c.location === name).length} camera(s)` }));
+        return areas.length ? `<section class="panel map-locations-panel"><div class="panel-header"><div><h2>Monitoring areas</h2><p>${SAMPLE ? "Barangays covered by this workspace" : "Barangays the cameras cover"}</p></div><span class="fixture-label">${areas.length} ${areas.length === 1 ? "area" : "areas"}</span></div><div class="map-location-grid">${areas.map((location) => `<article class="map-location-card"><strong>${escapeHtml(location.name)}</strong><small>${escapeHtml(location.description)}</small></article>`).join("")}</div></section>` : ""; })()}`;
   }
 
   // ===== Incident logs: a "Needs action" queue first, repeat alerts merged, one-glance rows =====
@@ -1359,8 +1365,9 @@
   // Crash clips come as the plain camera picture and, for newer alerts, as the AI saw it (boxes, labels, banner).
   const clipSrc = (incident) => (state.clipView === "ai" && incident.clipAiUrl ? incident.clipAiUrl : incident.clipUrl);
   const clipData = (incident) => `data-clip-raw="${escapeHtml(incident.clipUrl)}" data-clip-ai="${escapeHtml(incident.clipAiUrl || "")}"`;
-  function clipViewSwitch(incident) {
-    const ai = Boolean(incident.clipAiUrl), view = ai ? state.clipView : "raw";
+  const clipViewSwitch = (incident) => viewSwitch(Boolean(incident.clipAiUrl));
+  function viewSwitch(ai) {
+    const view = ai ? state.clipView : "raw";
     return `<div class="clip-view-switch" role="group" aria-label="Video view"><button type="button" class="${view === "raw" ? "on" : ""}" data-action="clip-view" data-view="raw" aria-pressed="${view === "raw"}">${icon("camera", 13)} Camera</button><button type="button" class="${view === "ai" ? "on" : ""}" data-action="clip-view" data-view="ai" aria-pressed="${view === "ai"}" ${ai ? "" : 'disabled title="No AI-vision video for this alert: it was recorded before the detector saved one"'}>${icon("spark", 13)} AI vision</button></div>`;
   }
   // Swap every clip on screen to the chosen view, at the same moment and play state.
@@ -1371,6 +1378,16 @@
       const at = video.currentTime, playing = !video.paused;
       video.setAttribute("src", next);
       video.addEventListener("loadedmetadata", () => { try { video.currentTime = Math.min(at, video.duration || at); } catch {} if (playing) video.play().catch(() => {}); }, { once: true });
+    });
+    $$(".stream-surface[data-stream-ai]").forEach((surface) => {
+      const next = state.clipView === "ai" ? surface.dataset.streamAi : surface.dataset.streamRaw;
+      if (!next || surface.dataset.stream === next) return;
+      const old = $("video.stream-video", surface), at = old?.currentTime || 0;
+      hlsPlayers = hlsPlayers.filter((player) => { if (player.media === old) { player.destroy(); return false; } return true; });
+      surface.dataset.stream = next;
+      playStream(surface, next);
+      const media = $("video.stream-video", surface);
+      if (media && streamKind(next) === "file") media.addEventListener("loadedmetadata", () => { try { media.currentTime = Math.min(at, media.duration || at); } catch {} }, { once: true });
     });
     $$(".clip-view-switch").forEach((group) => {
       const shown = $('[data-view="ai"]', group)?.disabled ? "raw" : state.clipView;   // no AI clip: the camera clip stays
@@ -1848,7 +1865,8 @@
         <label class="form-field">Status<select name="status">${["live", "maintenance", "offline"].map((v) => `<option value="${v}" ${v === status ? "selected" : ""}>${titleCase(v)}</option>`).join("")}</select>${icon("chevron", 13)}</label></div>
         <label class="form-field">Camera RTSP address<input name="rtsp_url" maxlength="500" value="${escapeHtml(state.cameraSources[camera?.id]?.rtsp_url || "")}" placeholder="rtsp://user:password@192.168.1.64:554/Streaming/Channels/101" autocomplete="off" spellcheck="false"/><small class="field-hint">${state.alertSettings?.stream_gateway_url ? "The camera gateway picks it up within about 10 seconds and fills in the stream address below." : "Needs the camera gateway running next to the cameras: see Settings › Integrations › Camera gateway."} Only admins can see this address.</small><small class="field-error" data-error="rtsp_url" role="alert"></small></label>
         <details class="form-more" ${camera?.streamUrl && !state.cameraSources[camera?.id] ? "open" : ""}><summary>Stream address (filled in by the gateway)</summary>
-        <label class="form-field">Stream address<input name="stream_url" type="url" maxlength="500" value="${escapeHtml(camera?.streamUrl || "")}" placeholder="https://cams.example.org/cam9/index.m3u8" autocomplete="off"/><small class="field-hint">Only for cameras that already have an HTTPS address of their own (HLS .m3u8, MP4/WebM or MJPEG). With an RTSP address above, leave this to the gateway.</small><small class="field-error" data-error="stream_url" role="alert"></small></label></details>
+        <label class="form-field">Stream address<input name="stream_url" type="url" maxlength="500" value="${escapeHtml(camera?.streamUrl || "")}" placeholder="https://cams.example.org/cam9/index.m3u8" autocomplete="off"/><small class="field-hint">Only for cameras that already have an HTTPS address of their own (HLS .m3u8, MP4/WebM or MJPEG). With an RTSP address above, leave this to the gateway.</small><small class="field-error" data-error="stream_url" role="alert"></small></label>
+        <label class="form-field">AI vision address <span class="muted">(optional)</span><input name="stream_ai_url" type="url" maxlength="500" value="${escapeHtml(camera?.streamAiUrl || "")}" placeholder="https://cams.example.org/cam9-ai/index.m3u8" autocomplete="off"/><small class="field-hint">The same feed with the detector's boxes drawn on it. When set, Footage shows a Camera / AI vision switch.</small><small class="field-error" data-error="stream_ai_url" role="alert"></small></label></details>
         ${camera ? "" : `<div class="form-pair"><label class="form-field">Latitude<input name="lat" type="number" step="any" min="-90" max="90" placeholder="13.7565"/></label><label class="form-field">Longitude<input name="lng" type="number" step="any" min="-180" max="180" placeholder="121.0583"/></label></div>`}
         <div class="modal-actions">${camera ? `<button type="button" class="button button-danger-quiet" data-action="ask-delete-camera" data-camera="${escapeHtml(camera.id)}">${icon("trash", 15)} Delete</button><span class="modal-actions-gap"></span>` : ""}<button type="button" class="button button-secondary" data-action="close-modal">Cancel</button><button type="submit" class="button button-primary">${camera ? "Save camera" : `Add camera ${icon("arrow", 14)}`}</button></div>
       </form></section></div>`;
@@ -1871,14 +1889,16 @@
   async function saveCamera(form) {
     const f = form.elements;
     const editing = state.cameraEditId;
-    const row = { name: f.name.value.trim(), location: f.location.value, status: f.status.value, stream_url: f.stream_url.value.trim() || null };
+    const row = { name: f.name.value.trim(), location: f.location.value, status: f.status.value, stream_url: f.stream_url.value.trim() || null,
+      ...(f.stream_ai_url ? { stream_ai_url: f.stream_ai_url.value.trim() || null } : {}) };
     const rtsp = f.rtsp_url.value.trim();
     const hadRtsp = Boolean(editing && state.cameraSources[editing]);
     const errors = {
       name: row.name ? "" : "Enter a camera name.",
       rtsp_url: !rtsp || /^rtsps?:\/\/\S+$/i.test(rtsp) ? "" : "An RTSP address starts with rtsp:// (for example rtsp://user:password@192.168.1.64:554/stream1).",
       stream_url: !row.stream_url ? "" : /^rtsps?:/i.test(row.stream_url) ? "Browsers cannot play RTSP. Put a gateway (MediaMTX or go2rtc) in front and use its HTTPS HLS address."
-        : /^https:\/\/\S+$/i.test(row.stream_url) ? "" : "Use an https:// address: the dashboard is served over HTTPS, so browsers block plain http video."
+        : /^https:\/\/\S+$/i.test(row.stream_url) ? "" : "Use an https:// address: the dashboard is served over HTTPS, so browsers block plain http video.",
+      stream_ai_url: !row.stream_ai_url ? "" : /^https:\/\/\S+$/i.test(row.stream_ai_url) ? "" : "Use an https:// address, like the stream address."
     };
     // the area's description and map position travel with it (also when an existing camera moves to another area)
     const area = state.locations.find((l) => l.name === row.location);

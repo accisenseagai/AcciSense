@@ -3201,3 +3201,7 @@ body.reduce-motion :is(.skeleton, .log-thumb) { animation: none; }
 .clip-view-switch button[data-view="ai"].on { color: #ffffff; background: #e5484d; }
 .clip-view-switch button:disabled { opacity: .45; cursor: not-allowed; }
 .incident-clip .clip-frame video { display: block; width: 100%; }
+
+/* a camera playing a recorded test clip says so */
+.stream-demo { position: absolute; left: 10px; bottom: 10px; z-index: 2; padding: 3px 9px; color: #1d2606; border-radius: 999px; background: rgba(217, 250, 87, .92); font-size: 11px; font-weight: 700; letter-spacing: .01em; }
+.compact-stream .stream-demo { left: auto; right: 8px; top: 8px; bottom: auto; font-size: 10px; }
