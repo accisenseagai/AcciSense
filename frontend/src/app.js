@@ -56,6 +56,7 @@
     mapView: null,
     mapCameraId: null,
     mapShowResponders: true,
+    mapBase: safeStore.get("mapBase", "osm"),   // "osm" | "roadmap" | "satellite" | "hybrid" (the last three are Google)
     myLocation: null,     // { lat, lng, accuracy } from this browser; never stored or sent
     flyToMe: false,       // "My location" was pressed before the first position arrived
     searchText: "",
@@ -662,6 +663,43 @@
     leafletMap.eachLayer((layer) => { if (layer.isPopupOpen?.() && mapGroups.has(layer.options.groupKey)) layer.setPopupContent(groupPopup(mapGroups.get(layer.options.groupKey))); });
   }
 
+  const MAP_BASES = [["osm", "OpenStreetMap"], ["roadmap", "Google map"], ["satellite", "Google satellite"], ["hybrid", "Google hybrid"]];
+  function mapBasePicker() {
+    const hasKey = Boolean(state.alertSettings?.google_maps_key);
+    const hint = hasKey ? "" : ` title="Add a Google Maps API key in Settings › Integrations to use Google styles"`;
+    return `<label class="toolbar-select map-base-select"${hint}>${icon("pin", 15)}<select id="map-base" aria-label="Map style">${MAP_BASES.map(([value, label]) =>
+      `<option value="${value}" ${state.mapBase === value ? "selected" : ""} ${value !== "osm" && !hasKey ? "disabled" : ""}>${label}${value !== "osm" && !hasKey ? " (needs a key)" : ""}</option>`).join("")}</select>${icon("chevron", 13)}</label>`;
+  }
+
+  // Google Maps JavaScript API + the GoogleMutant Leaflet layer, loaded once and only when a Google style is chosen.
+  // Google calls gm_authFailure when the key is wrong, not enabled for "Maps JavaScript API", or not allowed on this site.
+  let googleMapsLoading = null;
+  function loadGoogleMaps(key) {
+    googleMapsLoading ??= new Promise((resolve, reject) => {
+      window.gm_authFailure = () => {
+        state.mapBase = "osm"; safeStore.set("mapBase", "osm");
+        if (state.page === "maps") renderPage();   // the style menu and the map, back on OpenStreetMap
+        // after the map's own location notice, so this one stays on screen
+        setTimeout(() => showToast("Google Maps refused the key", "Check it in Settings › Integrations: Maps JavaScript API enabled, billing on, and this site allowed. Showing OpenStreetMap."), 900);
+      };
+      window.__accisenseGoogleReady = () => {
+        const mutant = Object.assign(document.createElement("script"), {
+          src: "https://unpkg.com/leaflet.gridlayer.googlemutant@0.16.0/dist/Leaflet.GoogleMutant.js",
+          integrity: "sha384-NVeApJLhFaaKalRqZ2xBNeRECGMKMkF5VMTDJtXWk2g0Tq+5Jo1N7CZjhL3gQSFW", crossOrigin: "anonymous"
+        });
+        mutant.onload = resolve;
+        mutant.onerror = () => reject(new Error("The Google layer for the map could not load."));
+        document.head.append(mutant);
+      };
+      const api = Object.assign(document.createElement("script"), {
+        src: `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(key)}&loading=async&callback=__accisenseGoogleReady`, async: true
+      });
+      api.onerror = () => reject(new Error("Google Maps did not answer."));
+      document.head.append(api);
+    }).catch((error) => { googleMapsLoading = null; throw error; });
+    return googleMapsLoading;
+  }
+
   function initMap() {
     if (leafletMap) { leafletMap.remove(); leafletMap = null; nearestLine = null; }
     const host = $("#leaflet-map");
@@ -669,9 +707,17 @@
     const L = window.L;
     if (!L) { host.innerHTML = `<div class="empty-state"><strong>The map could not load</strong><small>Leaflet and the map tiles come from the internet: check the connection.</small></div>`; return; }
     const map = L.map(host, { zoomControl: true, scrollWheelZoom: true });
-    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    const osm = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
       maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors'
     }).addTo(map);
+    const googleKey = state.alertSettings?.google_maps_key;
+    if (state.mapBase !== "osm" && googleKey) {
+      loadGoogleMaps(googleKey).then(() => {
+        if (leafletMap !== map || !L.gridLayer.googleMutant) return;   // the map was rebuilt meanwhile
+        osm.remove();
+        L.gridLayer.googleMutant({ type: state.mapBase, maxZoom: 21 }).addTo(map);
+      }).catch((error) => showToast("Google Maps could not load", `${error.message} Showing OpenStreetMap instead.`));
+    }
 
     if (state.mapShowResponders) {
       for (const r of mapResponders()) {
@@ -766,7 +812,7 @@
     const visibleIncidents = state.incidents.filter((incident) => state.mapSeverities.has(incident.severity));
     const responders = mapResponders();
     return `${pageHeading("Incident map", `<button class="button button-secondary" data-action="map-center">${icon("location", 15)} Show all cameras</button>`)}
-      <div class="map-toolbar"><div class="map-status-line"><span>${escapeHtml(datasetLabel())}</span><i></i><span>${visibleIncidents.length} incidents</span><i></i><span>${state.cameras.length} cameras</span><i></i><span>${responders.length} responders</span></div><div class="map-toolbar-actions tool-group"><div class="segmented pill-tabs compact" data-seg="map-type" role="radiogroup" aria-label="Map layer"><span class="seg-indicator" aria-hidden="true"></span><span class="seg-hover" aria-hidden="true"></span><button role="radio" aria-checked="${state.mapType === "Traffic"}" class="${state.mapType === "Traffic" ? "selected" : ""}" data-action="map-type" data-map-type="Traffic">${icon("camera", 15)} Cameras</button><button role="radio" aria-checked="${state.mapType === "Incident density"}" class="${state.mapType === "Incident density" ? "selected" : ""}" data-action="map-type" data-map-type="Incident density">${icon("layers", 15)} Incident density</button></div><span class="tool-sep" aria-hidden="true"></span><button class="tool-chip ${state.mapShowResponders ? "on" : ""}" data-action="map-responders" aria-pressed="${state.mapShowResponders}">${icon("plus", 15)} Responders</button><button class="tool-chip ${state.myLocation ? "on" : ""}" data-action="map-locate" title="Show where you are">${PERSON_SVG.replace('width="15" height="15"', 'width="15" height="15"')} My location</button><div class="map-filter-wrap"><button class="tool-chip ${state.mapSeverities.size < 3 ? "on" : ""}" data-action="map-filter" aria-expanded="${state.modal === "map-filters"}" aria-haspopup="true" title="Filter incidents by severity">${icon("filter", 15)} Severity${state.mapSeverities.size < 3 ? `<span class="chip-count">${state.mapSeverities.size}</span>` : ""}</button>
+      <div class="map-toolbar"><div class="map-status-line"><span>${escapeHtml(datasetLabel())}</span><i></i><span>${visibleIncidents.length} incidents</span><i></i><span>${state.cameras.length} cameras</span><i></i><span>${responders.length} responders</span></div><div class="map-toolbar-actions tool-group"><div class="segmented pill-tabs compact" data-seg="map-type" role="radiogroup" aria-label="Map layer"><span class="seg-indicator" aria-hidden="true"></span><span class="seg-hover" aria-hidden="true"></span><button role="radio" aria-checked="${state.mapType === "Traffic"}" class="${state.mapType === "Traffic" ? "selected" : ""}" data-action="map-type" data-map-type="Traffic">${icon("camera", 15)} Cameras</button><button role="radio" aria-checked="${state.mapType === "Incident density"}" class="${state.mapType === "Incident density" ? "selected" : ""}" data-action="map-type" data-map-type="Incident density">${icon("layers", 15)} Incident density</button></div><span class="tool-sep" aria-hidden="true"></span>${mapBasePicker()}<span class="tool-sep" aria-hidden="true"></span><button class="tool-chip ${state.mapShowResponders ? "on" : ""}" data-action="map-responders" aria-pressed="${state.mapShowResponders}">${icon("plus", 15)} Responders</button><button class="tool-chip ${state.myLocation ? "on" : ""}" data-action="map-locate" title="Show where you are">${PERSON_SVG.replace('width="15" height="15"', 'width="15" height="15"')} My location</button><div class="map-filter-wrap"><button class="tool-chip ${state.mapSeverities.size < 3 ? "on" : ""}" data-action="map-filter" aria-expanded="${state.modal === "map-filters"}" aria-haspopup="true" title="Filter incidents by severity">${icon("filter", 15)} Severity${state.mapSeverities.size < 3 ? `<span class="chip-count">${state.mapSeverities.size}</span>` : ""}</button>
       ${state.modal === "map-filters" ? `<div class="map-filter-popover" role="group" aria-label="Show incidents by severity"><div class="map-filter-head"><strong>Show severities</strong><button type="button" class="text-button" data-action="map-severity-all">Show all</button></div>${["High", "Moderate", "Low"].map((severity) => { const n = state.incidents.filter((i) => i.severity === severity).length; return `<label class="map-filter-option sev-${severity.toLowerCase()}"><input type="checkbox" data-action="map-severity" data-severity="${severity}" ${state.mapSeverities.has(severity) ? "checked" : ""}/><span class="map-filter-check" aria-hidden="true">${icon("check", 12)}</span><i class="severity-dot ${severity.toLowerCase()}"></i><span>${severity}</span><em>${n}</em></label>`; }).join("")}</div>` : ""}</div></div></div>
       <section class="panel map-panel"><div id="leaflet-map" class="leaflet-host" aria-label="Incident map"></div><div class="map-footer"><div class="map-legend"><span><i class="severity-dot high"></i> High</span><span><i class="severity-dot moderate"></i> Moderate</span><span><i class="severity-dot low"></i> Low</span><span><i class="camera-legend-dot"></i> Camera, no incidents</span><span><i class="facility-legend-dot"></i> Responder</span></div><span class="map-updated">Each camera marker shows how many incidents it recorded</span></div></section>
       ${(() => { const areas = SAMPLE ? state.locations : [...new Set(state.cameras.map((c) => c.location).filter(Boolean))].map((name) => ({ name, description: state.locations.find((l) => l.name === name)?.description || `${state.cameras.filter((c) => c.location === name).length} camera(s)` }));
@@ -1024,7 +1070,10 @@
     const gatewayCard = can("admin") ? `<section class="panel settings-card gateway-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("camera", 17)}</span><div><h2>Camera gateway</h2><p>Turns each camera's RTSP address into live video for this dashboard. It runs on a PC on the same network as the cameras.</p></div><span class="integration-state"><i class="status-dot ${gwDot}"></i>${escapeHtml(gwText)}</span></div>
       <ol class="gateway-steps"><li><span>On the PC that runs the accident detector, put <code>accisense-gateway.exe</code> in <code>sjroad_v2\\gateway</code> and double-click it. The window walks through the Supabase key, MediaMTX and <a href="https://tailscale.com/kb/1223/funnel" target="_blank" rel="noopener">Tailscale Funnel</a>, fills in the address below by itself, then streams and scans every camera.</span></li><li><span>Give each camera its RTSP address in Footage › camera settings (${rtspCount} ${rtspCount === 1 ? "camera has" : "cameras have"} one). Passwords may be typed as they are.</span></li><li><span>Camera somewhere else? Invite that person to your tailnet and send them the relay app for their Mac or Windows PC. It gives them an address like <code>rtsp://100.x.x.x:8554/camera-…</code>: use it as that camera's RTSP address.</span></li></ol><div class="gateway-downloads"><a class="button button-secondary" href="downloads/AcciSense-Gateway-Windows.zip" download>${icon("download", 15)} Gateway for Windows</a><a class="button button-secondary" href="https://github.com/accisenseagai/Accisense/releases/download/mac-relay-latest/AcciSense-Relay.dmg">${icon("download", 15)} Camera relay for Mac (.dmg)</a><a class="button button-secondary" href="downloads/AcciSense-Relay-Windows.zip" download>${icon("download", 15)} Camera relay for Windows</a></div>
       <form id="gateway-form" class="gateway-form"><label class="form-field">Gateway address<input name="stream_gateway_url" type="url" value="${escapeHtml(s?.stream_gateway_url || "")}" placeholder="https://camera-pc.your-tailnet.ts.net" autocomplete="off" spellcheck="false"/></label><button class="button button-primary" type="submit">${icon("check", 15)} Save address</button></form>${gwError}</section>` : "";
-    return `${gatewayCard}<div class="integration-intro"><span class="settings-card-icon info-icon">${icon("layers", 17)}</span><div><h2>Connected services</h2><p>What AcciSense uses right now. Each one is changed where it lives: alert settings, camera settings or Supabase.</p></div></div><div class="integration-grid">${services.map(([name, text, glyph, type, [dot, status], button], index) => `<article class="panel integration-card"><div class="integration-card-top"><span class="integration-icon integration-${index % 4}">${icon(glyph, 20)}</span><span class="integration-type">${type}</span></div><h3>${name}</h3><p>${text}</p><div class="integration-card-footer"><span class="integration-state"><i class="status-dot ${dot}"></i>${escapeHtml(status)}</span>${button}</div></article>`).join("")}</div>`;
+    const mapsCard = can("admin") ? `<section class="panel settings-card gateway-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("pin", 17)}</span><div><h2>Google Maps</h2><p>Optional: lets the Maps page show Google's map, satellite and hybrid styles next to OpenStreetMap.</p></div><span class="integration-state"><i class="status-dot ${s?.google_maps_key ? "online" : "maintenance"}"></i>${s?.google_maps_key ? "Key saved" : "Not set up"}</span></div>
+      <ol class="gateway-steps"><li><span>In <a href="https://console.cloud.google.com/google/maps-apis/start" target="_blank" rel="noopener">Google Cloud</a>, create a project, turn on billing (Google gives a monthly free allowance) and enable <b>Maps JavaScript API</b>.</span></li><li><span>Under Keys and credentials, create an API key. Restrict it: application restriction <b>Websites</b> with <code>https://accisense.vercel.app/*</code>, API restriction <b>Maps JavaScript API</b>. Every visitor's browser receives this key, so the restriction is what keeps others from using it.</span></li><li><span>Paste it below. Then choose a Google style in the map's style menu.</span></li></ol>
+      <form id="gmaps-form" class="gateway-form"><label class="form-field">API key<input name="google_maps_key" value="${escapeHtml(s?.google_maps_key || "")}" placeholder="AIza..." autocomplete="off" spellcheck="false" maxlength="39"/></label><button class="button button-primary" type="submit">${icon("check", 15)} Save key</button></form></section>` : "";
+    return `${gatewayCard}${mapsCard}<div class="integration-intro"><span class="settings-card-icon info-icon">${icon("layers", 17)}</span><div><h2>Connected services</h2><p>What AcciSense uses right now. Each one is changed where it lives: alert settings, camera settings or Supabase.</p></div></div><div class="integration-grid">${services.map(([name, text, glyph, type, [dot, status], button], index) => `<article class="panel integration-card"><div class="integration-card-top"><span class="integration-icon integration-${index % 4}">${icon(glyph, 20)}</span><span class="integration-type">${type}</span></div><h3>${name}</h3><p>${text}</p><div class="integration-card-footer"><span class="integration-state"><i class="status-dot ${dot}"></i>${escapeHtml(status)}</span>${button}</div></article>`).join("")}</div>`;
   }
 
   function dataSourceStatus() {
@@ -2636,6 +2685,7 @@ Their current password keeps working until they use the link.`)) staffAction({ a
     else if (target.id === "log-range") { state.logRange = target.value; state.logDate = ""; state.logPage = 1; renderPage(); }
     // BACKEND INTEGRATION: Use this ISO date value to request one day's records; keep returned rows in the shared incident shape.
     else if (target.id === "log-date") { state.logDate = target.value; state.logRange = target.value ? "All dates" : "Last 30 days"; state.logPage = 1; renderPage(); }
+    else if (target.id === "map-base") { state.mapBase = target.value; safeStore.set("mapBase", target.value); initMap(); }
     else if (target.id === "footage-range") { state.footageRange = target.value; state.recordingClipId = null; streamCommand("range", { range: target.value }); renderPage(); }
     else if (target.id === "footage-seek") {
       const video = $("#camera-video");
@@ -2695,6 +2745,15 @@ Their current password keeps working until they use the link.`)) staffAction({ a
       return;
     }
     if (event.target.id === "camera-edit-form") { event.preventDefault(); saveCamera(event.target); return; }
+    if (event.target.id === "gmaps-form") {
+      event.preventDefault();
+      const value = event.target.elements.google_maps_key.value.trim();
+      if (value && !/^AIza[0-9A-Za-z_-]{35}$/.test(value)) { showToast("That is not a Google Maps API key", "It starts with AIza and is 39 characters long."); return; }
+      googleMapsLoading = null;
+      if (!value) { state.mapBase = "osm"; safeStore.set("mapBase", "osm"); }
+      opsWrite(() => window.ACCISENSE_DATA.write("PATCH", "alert_settings", "?id=eq.1", { google_maps_key: value || null }), value ? "Google Maps key saved. Pick a Google style on the Maps page." : "Google Maps key removed");
+      return;
+    }
     if (event.target.id === "gateway-form") {
       event.preventDefault();
       const value = event.target.elements.stream_gateway_url.value.trim().replace(/\/+$/, "");

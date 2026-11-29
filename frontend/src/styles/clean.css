@@ -3278,3 +3278,7 @@ body.reduce-motion :is(.skeleton, .log-thumb) { animation: none; }
 .activity-pager .page-number { color: var(--text-2); border: 0; background: transparent; }
 .activity-pager .page-number.current { color: var(--accent-ink); background: var(--accent); font-weight: 800; }
 @media (prefers-reduced-motion: reduce) { .activity-row { animation: none; } }
+
+/* Maps: the map style menu sits with the other map tools */
+.map-base-select select { min-width: 150px; }
+.map-base-select option:disabled { color: var(--muted); }
