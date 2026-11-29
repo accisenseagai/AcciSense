@@ -819,7 +819,7 @@
     const status = needsAction(incident) ? statusPill(incident.dispatchStatus) : `<span class="status-quiet">${escapeHtml(incident.dispatchStatus)}</span>`;
     return `<tr class="log-row sev-${incident.severity.toLowerCase()} ${child ? "group-child" : ""} ${state.pendingActions.has(incident.id) ? "is-pending" : ""}">
       <td class="log-media"><button class="log-thumb sev-${incident.severity.toLowerCase()}" data-action="open-incident" data-id="${escapeHtml(incident.id)}" aria-label="Photo of ${escapeHtml(incident.id)}">${thumb}</button></td>
-      <td class="log-what"><button class="log-open" data-action="open-incident" data-id="${escapeHtml(incident.id)}"><span class="log-text"><strong>${escapeHtml(titleCase(incident.type))}</strong>${meta}</span></button>${badge}</td>
+      <td class="log-what"><button class="log-open" data-action="open-incident" data-id="${escapeHtml(incident.id)}"><span class="log-text"><strong>${incident.isTest ? `<em class="test-tag">Test</em>` : ""}${escapeHtml(titleCase(incident.type))}</strong>${meta}</span></button>${badge}</td>
       <td class="log-when" title="${escapeHtml(`${incident.date} ${incident.time} · ${incident.id}`)}">${escapeHtml(relativeTime(incident))}</td>
       <td class="log-status">${status}</td>
       <td class="log-actions">${rowActions(incident)}</td></tr>`;
@@ -930,6 +930,7 @@
     if (state.settingsTab === "Notifications") return `<div class="settings-grid"><section class="panel settings-card"><div class="settings-card-heading"><span class="settings-card-icon amber-icon">${icon("bell", 17)}</span><div><h2>Notification preferences</h2><p>Choose which events should reach your team.</p></div></div>${toggleControl("Critical incident alerts", "realTimeAlerts", "Pop-up in this browser when a new incident arrives.")}${toggleControl("Sound alerts", "soundAlerts", "Play a short tone when a high severity incident arrives.")}${toggleControl("Quiet hours", "quietHours", "Pause pop-ups for low and moderate incidents overnight.")}<div class="settings-card-footer"><span>${isLive() ? "These alerts show while the dashboard is open. SMS and calls are set in Emergency alerts." : "Notification delivery is simulated in this demo."}</span><button class="button button-secondary" data-action="preview-notification">${icon("bell", 15)} Preview notification</button></div></section><section class="panel system-information-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("clock", 17)}</span><div><h2>Quiet hours</h2><p>Set when routine alerts are paused.</p></div></div><div class="quiet-hours-fields"><label>Start time<input type="time" data-quiet-hours="quietHoursStart" value="${escapeHtml(state.settings.quietHoursStart || "22:00")}" aria-label="Quiet hours start time"/></label><label>End time<input type="time" data-quiet-hours="quietHoursEnd" value="${escapeHtml(state.settings.quietHoursEnd || "07:00")}" aria-label="Quiet hours end time"/></label></div><div class="quiet-note">${icon("alert", 15)} Critical incident alerts remain active during quiet hours.</div><button class="button button-primary full-button" data-action="save-quiet-hours">${icon("check", 15)} Save quiet hours</button></section></div>`;
     if (state.settingsTab === "Users" && window.ACCISENSE_DATA?.enabled) return staffPanel();
     if (state.settingsTab === "Users") return `<div class="panel users-panel"><div class="users-panel-header"><div><h2>Team members</h2><p>Manage who can access this monitoring workspace.</p></div><button class="button button-primary" data-action="invite-user">${icon("plus", 15)} Invite teammate</button></div><div class="users-table"><div class="user-table-head"><span>Name</span><span>Role</span><span>Access</span><span></span></div>${state.users.map((user, index) => `<div class="user-table-row"><span class="user-ident"><span class="avatar ${index % 2 ? "avatar-alt" : ""}">${escapeHtml(user.initials)}</span><span><strong>${escapeHtml(user.name)}</strong><small>${escapeHtml(user.email)}</small></span></span><span class="user-role">${escapeHtml(user.role)}</span><span class="user-access"><i class="status-dot online"></i> Active</span><button class="icon-button" data-action="user-menu" data-user="${escapeHtml(user.email)}" aria-label="Manage ${escapeHtml(user.name)}">${icon("more", 16)}</button></div>`).join("")}</div><div class="users-panel-footer"><span>${state.users.length} team members <i>·</i> Demo workspace</span><span>${icon("shield", 14)} User management is simulated locally</span></div></div>`;
+    if (state.settingsTab === "Hackathon" && isLive() && can("admin")) return hackathonPanel();
     if (state.settingsTab === "Integrations" && isLive()) return liveIntegrations();
     if (state.settingsTab === "Integrations") return `<div class="integration-intro"><span class="settings-card-icon info-icon">${icon("layers", 17)}</span><div><h2>Connected services</h2><p>Connect tools to enhance your traffic monitoring workflow. Connections are visual demo states only.</p></div></div><div class="integration-grid">${[
       ["City emergency services", "Share incident summaries with response teams.", "shield", "Emergency"], ["Map data provider", "Traffic and road context for the incident map.", "pin", "Mapping"], ["Email notifications", "Send incident alerts and scheduled summaries.", "bell", "Notifications"], ["Video storage", "Organize and retain relevant footage clips.", "camera", "Storage"]
@@ -1212,9 +1213,103 @@
   }
 
   let shownSettingsTab = null;
+  // ===== Settings > Hackathon: test clips for demoing the dashboard (admins only) =====
+  // Upload a camera clip (and, if you have it, the same clip with the detector's drawing), then play it as a camera's
+  // feed and/or add it as a test incident. Test incidents are marked Test, send no SMS or call, and can be removed.
+  async function loadDemoClips() {
+    try { state.demoClips = await window.ACCISENSE_DATA.listDemo(); } catch (error) { state.demoClips = []; showToast("Could not list test clips", error.message); }
+    if (state.page === "settings" && state.settingsTab === "Hackathon") renderPage();
+  }
+  // demo bucket files: "<base>.mp4", "<base>-ai.mp4", "<base>.jpg" -> one entry per base
+  function demoGroups() {
+    const byBase = new Map();
+    for (const f of state.demoClips || []) {
+      const m = /^(.*?)(-ai)?\.(mp4|webm|jpg)$/i.exec(f.name);
+      if (!m) continue;
+      const g = byBase.get(m[1]) || { base: m[1], at: f.at };
+      if (m[3].toLowerCase() === "jpg") g.poster = f.url; else if (m[2]) g.ai = f.url; else g.raw = f.url;
+      byBase.set(m[1], g);
+    }
+    return [...byBase.values()].filter((g) => g.raw);
+  }
+  function hackathonPanel() {
+    if (!state.demoClips) { loadDemoClips(); return `<div class="panel settings-card"><p class="muted">Loading test clips…</p></div>`; }
+    const cams = state.cameras;
+    const camOptions = cams.map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.id)} · ${escapeHtml(c.name)}</option>`).join("");
+    const sevOptions = ["High", "Moderate", "Low"].map((v) => `<option ${v === "Moderate" ? "selected" : ""}>${v}</option>`).join("");
+    const groups = demoGroups();
+    const tests = state.incidents.filter((i) => i.isTest);
+    const feeds = cams.filter((c) => /\/storage\/v1\/object\/public\/demo\/|\/assets\/demo\//.test(c.streamUrl || ""));
+    const busy = state.demoBusy ? "disabled" : "";
+    const upload = `<section class="panel settings-card hack-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("play", 17)}</span><div><h2>Add a test clip</h2><p>For demos: upload a short crash video. Optionally add the same video with the detector's boxes (AI vision), then play it as a camera's feed or add it as a test incident.</p></div></div>
+      <form id="demo-upload-form" class="ops-form">
+        <div class="form-columns">
+          <label class="form-field"><span class="field-label">Camera clip</span><input name="raw" type="file" accept="video/mp4,video/webm" required/><small class="field-hint">MP4 or WebM, up to 100 MB. Browsers play H.264 MP4 best.</small></label>
+          <label class="form-field"><span class="field-label">AI vision clip <em>optional</em></span><input name="ai" type="file" accept="video/mp4,video/webm"/><small class="field-hint">The same clip as the detector draws it. Make one with <code>detect_accidents.py clip.mp4 --no-show --save out.mp4</code>.</small></label>
+          <label class="form-field"><span class="field-label">Name</span><input name="title" maxlength="60" placeholder="e.g. Night collision" required/></label>
+        </div>
+        <div class="hack-options">
+          <label class="toggle-field"><input type="checkbox" name="feed" checked/><span class="toggle" aria-hidden="true"></span><span class="toggle-text">Play it as the feed of</span></label>
+          <select name="camera" aria-label="Camera">${camOptions}</select>
+          <label class="toggle-field"><input type="checkbox" name="incident" checked/><span class="toggle" aria-hidden="true"></span><span class="toggle-text">Add a test incident, severity</span></label>
+          <select name="severity" aria-label="Severity">${sevOptions}</select>
+        </div>
+        <div class="save-bar hack-save"><span class="muted save-note">${state.demoBusy ? escapeHtml(state.demoBusy) : "Test incidents are labelled Test and never send an SMS or call."}</span><button class="button button-primary" type="submit" ${busy}>${icon("plus", 15)} Upload test clip</button></div>
+      </form></section>`;
+    const library = `<section class="panel settings-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("layers", 17)}</span><div><h2>Test clips</h2><p>${groups.length} uploaded. Reuse one on any camera or as another incident.</p></div></div>
+      ${groups.length ? `<div class="hack-library">${groups.map((g) => `<article class="hack-clip"><video src="${escapeHtml(g.raw)}" ${g.poster ? `poster="${escapeHtml(g.poster)}"` : ""} muted playsinline preload="metadata" loop onmouseenter="this.play().catch(()=>{})" onmouseleave="this.pause()"></video>
+          <div class="hack-clip-body"><strong>${escapeHtml(g.base.replace(/-\d{8,}$/, "").replace(/-/g, " "))}</strong><small>${g.ai ? "Camera + AI vision" : "Camera only"}</small>
+          <div class="hack-clip-actions"><select aria-label="Camera for ${escapeHtml(g.base)}" data-demo-camera="${escapeHtml(g.base)}">${camOptions}</select><button class="button button-table" data-action="demo-feed" data-base="${escapeHtml(g.base)}" ${busy}>Play on camera</button><button class="button button-table" data-action="demo-incident" data-base="${escapeHtml(g.base)}" ${busy}>Add incident</button><button class="icon-button" data-action="demo-delete" data-base="${escapeHtml(g.base)}" aria-label="Delete ${escapeHtml(g.base)}" title="Delete" ${busy}>${icon("trash", 15)}</button></div></div></article>`).join("")}</div>` : `<p class="muted">No test clips yet. Upload one above.</p>`}</section>`;
+    const cleanup = `<section class="panel settings-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("refresh", 17)}</span><div><h2>Reset the demo</h2><p>Undo what this tab added.</p></div></div>
+      <div class="hack-reset">
+        <div><strong>${tests.length} test incident${tests.length === 1 ? "" : "s"}</strong><small>Shown in Incident logs with a Test label.</small></div><button class="button button-secondary" data-action="demo-clear-incidents" ${tests.length ? busy : "disabled"}>${icon("trash", 14)} Remove test incidents</button>
+        <div><strong>${feeds.length} camera${feeds.length === 1 ? "" : "s"} playing a test clip</strong><small>${feeds.map((c) => escapeHtml(c.id)).join(", ") || "None"}</small></div><button class="button button-secondary" data-action="demo-clear-feeds" ${feeds.length ? busy : "disabled"}>${icon("close", 14)} Stop test feeds</button>
+      </div></section>`;
+    return `<div class="settings-grid hack-settings">${upload}${library}${cleanup}</div>`;
+  }
+
+  // The first frame worth showing, as a JPEG, for the incident's snapshot and the clip's poster.
+  function posterFrom(file) {
+    return new Promise((resolve) => {
+      const video = Object.assign(document.createElement("video"), { muted: true, playsInline: true, preload: "auto", src: URL.createObjectURL(file) });
+      const done = (blob) => { URL.revokeObjectURL(video.src); resolve(blob); };
+      video.addEventListener("loadeddata", () => { video.currentTime = Math.min(1, (video.duration || 2) / 2); }, { once: true });
+      video.addEventListener("seeked", () => {
+        const canvas = Object.assign(document.createElement("canvas"), { width: video.videoWidth, height: video.videoHeight });
+        canvas.getContext("2d").drawImage(video, 0, 0);
+        canvas.toBlob((blob) => done(blob), "image/jpeg", 0.85);
+      }, { once: true });
+      video.addEventListener("error", () => done(null), { once: true });
+      setTimeout(() => done(null), 8000);
+    });
+  }
+  async function demoTask(label, work, okTitle) {
+    state.demoBusy = label; renderPage();
+    let failure = null;
+    try { await work(); } catch (error) { failure = error; }
+    state.demoBusy = null;
+    lastDataSignature = "";
+    await Promise.all([loadLiveData(), loadDemoClips()]);
+    showToast(failure ? "Not done" : okTitle, failure?.message || "");
+  }
+  async function playDemoOnCamera(group, cameraId) {
+    await window.ACCISENSE_DATA.write("PATCH", "cameras", `?id=eq.${encodeURIComponent(cameraId)}`, { stream_url: group.raw, stream_ai_url: group.ai || null, status: "live" });
+  }
+  async function addDemoIncident(group, cameraId, severity, title) {
+    const camera = getCamera(cameraId) || {};
+    const now = new Date(), pad = (n) => String(n).padStart(2, "0");
+    const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+    await window.ACCISENSE_DATA.write("POST", "incidents", "", {
+      id: `TEST-${stamp}`, is_test: true, date: localDateKey(now), time: `${pad(now.getHours() % 12 || 12)}:${pad(now.getMinutes())} ${now.getHours() < 12 ? "AM" : "PM"}`,
+      severity, type: title || "Test clip", description: "Test clip added in Settings › Hackathon for a demo.",
+      camera_id: cameraId, location: camera.location || null, location_description: camera.locationDescription || null,
+      footage_ref: group.poster || null, clip_ref: group.raw, clip_ai_ref: group.ai || null, source: `hackathon:${group.base}:${stamp}`, t_event: 0
+    }, "return=minimal");
+  }
+
   function settingsPage() {
-    const tabs = ["General", "Emergency alerts", "Notifications", "Users", "Integrations", "Appearance"];
-    const glyphs = { General: "settings", "Emergency alerts": "alert", Notifications: "bell", Users: "users", Integrations: "layers", Appearance: "sun" };
+    const tabs = ["General", "Emergency alerts", "Notifications", "Users", "Integrations", "Appearance", ...(isLive() && can("admin") ? ["Hackathon"] : [])];
+    const glyphs = { General: "settings", "Emergency alerts": "alert", Notifications: "bell", Users: "users", Integrations: "layers", Appearance: "sun", Hackathon: "play" };
     const changed = shownSettingsTab !== state.settingsTab;
     shownSettingsTab = state.settingsTab;
     return `${pageHeading("Settings")}<div class="settings-tabs segmented pill-tabs" data-seg="settings-tab" role="tablist" aria-label="Settings sections"><span class="seg-indicator" aria-hidden="true"></span><span class="seg-hover" aria-hidden="true"></span>${tabs.map((tab) => `<button role="tab" aria-selected="${state.settingsTab === tab}" class="${state.settingsTab === tab ? "selected" : ""}" data-action="settings-tab" data-tab="${tab}">${icon(glyphs[tab], 15)}${tab}</button>`).join("")}</div><div class="settings-content ${changed ? "tab-in" : ""}">${settingsContent()}</div>`;
@@ -1658,6 +1753,21 @@
       lastDataSignature = "";
       await loadLiveData();
       return;
+    }
+    if (form.id === "demo-upload-form") {
+      const raw = f.raw.files[0], ai = f.ai.files[0], title = f.title.value.trim();
+      if (!raw) return showToast("Choose a camera clip first");
+      if ([raw, ai].some((file) => file && file.size > 100 * 1024 * 1024)) return showToast("Clip too large", "Keep each clip under 100 MB.");
+      const base = `${title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "clip"}-${Date.now()}`;
+      const ext = (file) => (/webm/.test(file.type) ? "webm" : "mp4");
+      return demoTask("Uploading…", async () => {
+        const group = { base, raw: await window.ACCISENSE_DATA.uploadDemo(raw, `${base}.${ext(raw)}`) };
+        if (ai) group.ai = await window.ACCISENSE_DATA.uploadDemo(ai, `${base}-ai.${ext(ai)}`);
+        const poster = await posterFrom(raw);
+        if (poster) group.poster = await window.ACCISENSE_DATA.uploadDemo(new File([poster], `${base}.jpg`, { type: "image/jpeg" }), `${base}.jpg`);
+        if (f.feed.checked) await playDemoOnCamera(group, f.camera.value);
+        if (f.incident.checked) await addDemoIncident(group, f.camera.value, f.severity.value, title);
+      }, "Test clip uploaded");
     }
     if (form.id === "alert-settings-form") {
       return opsWrite(async () => {
@@ -2373,6 +2483,28 @@ Their current password keeps working until they use the link.`)) staffAction({ a
       case "download-report": downloadCsv(); break;
       case "print-report": window.print(); break;
       case "responder-type": state.responderFilter.type = target.dataset.type; applyResponderFilter(); break;
+      case "demo-feed": case "demo-incident": {
+        const group = demoGroups().find((g) => g.base === target.dataset.base); if (!group) break;
+        const cameraId = $(`[data-demo-camera="${CSS.escape(group.base)}"]`)?.value || state.cameras[0]?.id;
+        if (action === "demo-feed") demoTask("Switching the feed…", () => playDemoOnCamera(group, cameraId), `${cameraId} is playing the test clip`);
+        else demoTask("Adding the incident…", () => addDemoIncident(group, cameraId, "Moderate", group.base.replace(/-\d{8,}$/, "").replace(/-/g, " ")), "Test incident added");
+        break;
+      }
+      case "demo-delete": {
+        const group = demoGroups().find((g) => g.base === target.dataset.base); if (!group) break;
+        if (!window.confirm("Delete this test clip? Cameras or test incidents using it will stop playing it.")) break;
+        const names = (state.demoClips || []).filter((f) => f.name.startsWith(`${group.base}.`) || f.name.startsWith(`${group.base}-ai.`)).map((f) => f.name);
+        demoTask("Deleting…", () => window.ACCISENSE_DATA.removeDemo(names), "Test clip deleted");
+        break;
+      }
+      case "demo-clear-incidents":
+        if (window.confirm("Remove every test incident? Real incidents are not touched.")) demoTask("Removing test incidents…", () => window.ACCISENSE_DATA.write("DELETE", "incidents", "?is_test=eq.true", null, "return=minimal"), "Test incidents removed");
+        break;
+      case "demo-clear-feeds": {
+        const ids = state.cameras.filter((c) => /\/storage\/v1\/object\/public\/demo\/|\/assets\/demo\//.test(c.streamUrl || "")).map((c) => c.id);
+        if (window.confirm(`Stop the test clip on ${ids.join(", ")}? Their stream address is cleared.`)) demoTask("Stopping test feeds…", async () => { for (const id of ids) await window.ACCISENSE_DATA.write("PATCH", "cameras", `?id=eq.${encodeURIComponent(id)}`, { stream_url: null, stream_ai_url: null }); }, "Test feeds stopped");
+        break;
+      }
       case "settings-tab": state.settingsTab = target.dataset.tab; rememberVisit({ kind: "setting", id: target.dataset.tab }); renderPage(); break;
       case "clear-recent": safeStore.set("recentVisits", []); searchSuggestions($("#search-results")); break;
       case "toggle-setting": {
@@ -2489,7 +2621,7 @@ Their current password keeps working until they use the link.`)) staffAction({ a
       staffAction({ action: "invite-staff", full_name: f.full_name.value.trim(), email: f.email.value.trim(), role: f.role.value, origin: location.origin }, "Account created");
       return;
     }
-    if (event.target.matches("#signin-form, #alert-settings-form, #camera-locations-form, #responder-add-form, form[data-responder-id]")) {
+    if (event.target.matches("#signin-form, #alert-settings-form, #camera-locations-form, #responder-add-form, #demo-upload-form, form[data-responder-id]")) {
       event.preventDefault();
       handleOpsSubmit(event.target);
       return;

@@ -177,19 +177,29 @@ class Supabase:
             raise SystemExit(f"{table}: HTTP {r.status_code} {r.text}")
         return r.json()
 
+    def retry(self, send):
+        """One more try on a dropped connection (an idle keep-alive closed by the server during a long render)."""
+        try:
+            return send()
+        except requests.ConnectionError:
+            self.s.close()
+            return send()
+
     def upload_file(self, bucket, path, content_type):
         if self.dry_run:
             return
-        with open(path, "rb") as fh:
-            r = self.s.post(f"{self.url}/storage/v1/object/{bucket}/{quote(path.name)}", data=fh, timeout=600,
-                            headers={"Content-Type": content_type, "x-upsert": "true"})
+        def send():
+            with open(path, "rb") as fh:
+                return self.s.post(f"{self.url}/storage/v1/object/{bucket}/{quote(path.name)}", data=fh, timeout=600,
+                                   headers={"Content-Type": content_type, "x-upsert": "true"})
+        r = self.retry(send)
         if not r.ok:
             raise SystemExit(f"{bucket}/{path.name}: HTTP {r.status_code} {r.text}")
 
     def update(self, table, match, values):
         if self.dry_run:
             return
-        r = self.s.patch(f"{self.url}/rest/v1/{table}?{match}", json=values, timeout=30)
+        r = self.retry(lambda: self.s.patch(f"{self.url}/rest/v1/{table}?{match}", json=values, timeout=30))
         if not r.ok:
             raise SystemExit(f"{table}: HTTP {r.status_code} {r.text}")
 
@@ -248,6 +258,52 @@ def backfill_clips(db, folder):
     print(f"\n{'[dry run] ' if db.dry_run else ''}clips added to {done} of {len(rows)} incidents without one")
 
 
+def ai_full_video(video, cache):
+    """The whole source video as the detector sees it (boxes, labels, banner), rendered once per video into cache.
+    Runs detect_accidents.py headless on the file; None if that fails."""
+    out = cache / f"{video.stem}_ai_full.mp4"
+    if out.exists():
+        return out
+    cache.mkdir(parents=True, exist_ok=True)
+    print(f"  rendering the AI view of {video.name} (runs the detector once over the whole video)...", flush=True)
+    cmd = [sys.executable, str(HERE / "detect_accidents.py"), str(video), "--no-show", "--no-sound", "--no-clips",
+           "--incidents", str(cache / "runs"), "--save", str(out)]
+    proc = subprocess.run(cmd, capture_output=True, cwd=HERE)
+    if proc.returncode or not out.exists():
+        print(f"  ! the detector could not render {video.name}: {proc.stderr.decode(errors='replace')[-300:]}")
+        return None
+    return out
+
+
+def backfill_ai_clips(db, folder):
+    """Incidents that have a camera clip but no AI-vision clip: cut the same window from the AI view of their
+    source video, upload it and set clip_ai_ref. Needs the source videos on this PC."""
+    rows = db.get("incidents", "select=id,source,t_event,clip_ref&clip_ai_ref=is.null&clip_ref=not.is.null&source=not.is.null&archived_at=is.null&order=id.asc")
+    cache, done, rendered = folder / "ai_full", 0, {}
+    for row in rows:
+        video = local_video(row["source"])
+        if not video:
+            print(f"  {row['id']}: source {row['source']} is not on this PC")
+            continue
+        if video not in rendered:
+            rendered[video] = ai_full_video(video, cache)
+        if not rendered[video]:
+            continue
+        out = folder / ai_clip_name(row["clip_ref"].split("/")[-1])
+        if not out.exists() and not cut_clip(rendered[video], row["t_event"], out):
+            continue
+        db.upload_file("clips", out, "video/mp4")
+        db.update("incidents", f"id=eq.{quote(row['id'])}", {"clip_ai_ref": f"clips/{out.name}"})
+        print(f"  {row['id']}: AI clip {out.name} ({out.stat().st_size / 1e6:.1f} MB)")
+        done += 1
+    print(f"\n{'[dry run] ' if db.dry_run else ''}AI-vision clips added to {done} of {len(rows)} incidents without one")
+
+
+def ai_clip_name(name):
+    """'x.mp4' -> 'x_ai.mp4', the name detect_accidents.py gives the AI-vision clip."""
+    return name[:-4] + "_ai.mp4"
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--folder", default="incidents", help="the --incidents folder detect_accidents.py wrote to")
@@ -255,6 +311,8 @@ def main():
     ap.add_argument("--dry-run", action="store_true", help="print what would be uploaded, send nothing")
     ap.add_argument("--backfill-clips", action="store_true",
                     help="only add clips to incidents already in Supabase without one (cut from their source videos)")
+    ap.add_argument("--backfill-ai-clips", action="store_true",
+                    help="only add AI-vision clips (the detector's boxes drawn on) to incidents without one, from their source videos")
     args = ap.parse_args()
     folder = Path(args.folder)
     if not folder.is_absolute():
@@ -265,6 +323,8 @@ def main():
     db = Supabase(*load_env(), args.dry_run)
     if args.backfill_clips:
         return backfill_clips(db, folder)
+    if args.backfill_ai_clips:
+        return backfill_ai_clips(db, folder)
     cameras = db.get("cameras", "select=*&order=id.asc")
     if not cameras:
         raise SystemExit("The cameras table is empty: add the cameras in Supabase first.")

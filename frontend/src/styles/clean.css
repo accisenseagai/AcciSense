@@ -3205,3 +3205,23 @@ body.reduce-motion :is(.skeleton, .log-thumb) { animation: none; }
 /* a camera playing a recorded test clip says so */
 .stream-demo { position: absolute; left: 10px; bottom: 10px; z-index: 2; padding: 3px 9px; color: #1d2606; border-radius: 999px; background: rgba(217, 250, 87, .92); font-size: 11px; font-weight: 700; letter-spacing: .01em; }
 .compact-stream .stream-demo { left: auto; right: 8px; top: 8px; bottom: auto; font-size: 10px; }
+
+/* ===== Settings › Hackathon: test clips for demos ===== */
+.hack-settings { grid-template-columns: minmax(0, 1fr); }
+.hack-card .ops-form input[type="file"] { padding: 7px 10px; background: var(--surface-2); cursor: pointer; }
+.hack-card code { padding: 1px 5px; border-radius: 5px; background: var(--surface-3); font-size: 11px; }
+.hack-options { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
+.hack-options select { min-height: 38px; padding: 6px 10px; color: var(--text); border: 1px solid var(--line); border-radius: 11px; background: var(--surface-2); font: inherit; font-size: 13px; }
+.hack-save { margin-top: 4px; }
+.hack-library { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }
+.hack-clip { overflow: hidden; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); }
+.hack-clip video { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; background: #0d1512; }
+.hack-clip-body { display: grid; gap: 4px; padding: 12px; }
+.hack-clip-body strong { text-transform: capitalize; }
+.hack-clip-body small { color: var(--text-2); font-size: 12px; }
+.hack-clip-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+.hack-clip-actions select { flex: 1 1 120px; min-width: 0; min-height: 34px; padding: 4px 8px; color: var(--text); border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); font: inherit; font-size: 12px; }
+.hack-reset { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 14px 16px; }
+.hack-reset > div { display: grid; gap: 2px; }
+.hack-reset small { color: var(--text-2); font-size: 12px; }
+.test-tag { margin-right: 6px; padding: 2px 7px; color: #6b4e00; border-radius: 6px; background: #ffe28a; font-size: 10.5px; font-style: normal; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; vertical-align: 2px; }

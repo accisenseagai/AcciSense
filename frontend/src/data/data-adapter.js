@@ -58,6 +58,7 @@
       snapshotUrl: /^https?:\/\//.test(snapshot) ? snapshot : "",   // set by signMedia() for bucket paths
       clipUrl: "",
       clipAiUrl: "",
+      isTest: pick(row, "isTest") === true,       // added by hand in Settings > Hackathon
       time: pick(row, "time") || stamp.time || "",
       date: String(pick(row, "date") || stamp.date || "").slice(0, 10),
       location,
@@ -261,7 +262,7 @@
           }
         } catch (error) { console.warn("[accisense] signing media failed:", error.message); }
       }
-      for (const i of incidents) if (i[refKey] && !i[urlKey]) i[urlKey] = signed.get(`${bucket}/${bucketPath(i[refKey], bucket)}`)?.url || "";
+      for (const i of incidents) if (i[refKey] && !i[urlKey]) i[urlKey] = /^https?:\/\//.test(i[refKey]) ? i[refKey] : signed.get(`${bucket}/${bucketPath(i[refKey], bucket)}`)?.url || "";
     }
     return incidents;
   }
@@ -300,7 +301,7 @@
     if (!enabled) return null;
     const t = CONFIG.tables;
     const [incidents, cameras, runs, events] = await Promise.all([
-      select(t.incidents, "&order=id.desc&limit=500"),
+      select(t.incidents, "&archived_at=is.null&order=id.desc&limit=500"),   // archived: kept in the table, not shown
       select(t.cameras, "&removed_at=is.null&order=id.asc"),   // deleted cameras stay in the table for incident history
       optional(select(t.runs, "&order=finished.desc&limit=50")),
       optional(select(t.events, "&limit=1000"))
@@ -313,6 +314,31 @@
     };
   }
 
+  // Settings > Hackathon: test clips in the public "demo" bucket (admins upload and remove; anyone with the address can play).
+  const DEMO_BUCKET = "demo";
+  const demoUrl = (name) => `${BASE}/storage/v1/object/public/${DEMO_BUCKET}/${encodeURIComponent(name)}`;
+  async function uploadDemo(file, name) {
+    const response = await fetch(`${BASE}/storage/v1/object/${DEMO_BUCKET}/${encodeURIComponent(name)}`, {
+      method: "POST", headers: await headers({ "Content-Type": file.type || "application/octet-stream", "x-upsert": "true", "cache-control": "3600" }), body: file
+    });
+    if (!response.ok) throw new Error(`Upload failed: HTTP ${response.status} ${(await response.text()).slice(0, 160)}`);
+    return demoUrl(name);
+  }
+  async function listDemo() {
+    const response = await fetch(`${BASE}/storage/v1/object/list/${DEMO_BUCKET}`, {
+      method: "POST", headers: await headers({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ prefix: "", limit: 200, sortBy: { column: "created_at", order: "desc" } })
+    });
+    if (!response.ok) throw new Error(`Listing test clips failed: HTTP ${response.status}`);
+    return (await response.json()).filter((item) => item.id).map((item) => ({ name: item.name, url: demoUrl(item.name), size: item.metadata?.size || 0, at: item.created_at }));
+  }
+  async function removeDemo(names) {
+    const response = await fetch(`${BASE}/storage/v1/object/${DEMO_BUCKET}`, {
+      method: "DELETE", headers: await headers({ "Content-Type": "application/json" }), body: JSON.stringify({ prefixes: names })
+    });
+    if (!response.ok) throw new Error(`Removing test clips failed: HTTP ${response.status}`);
+  }
+
   window.ACCISENSE_DATA = { enabled, load, loadOps, normalizeIncident, normalizeCamera, normalizeRun, normalizeEvent,
-    signIn, signOut, currentUser, onSessionChange, write, rpc, alerts, nearestResponders, verifyAuthLink, setPassword, loadMe, loadStaff, loadAudit };
+    signIn, signOut, currentUser, onSessionChange, write, rpc, alerts, nearestResponders, verifyAuthLink, setPassword, loadMe, loadStaff, loadAudit, uploadDemo, listDemo, removeDemo };
 })();
