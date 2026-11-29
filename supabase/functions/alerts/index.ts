@@ -221,6 +221,11 @@ async function sendAccountEmail(to: string, name: string, link: string, kind: "i
   }
 }
 
+// admin_audit: who did what to which account (the table is append-only; only this function and triggers write it)
+async function audit(actor: string | null, action: string, target: string, detail: Record<string, unknown> = {}) {
+  await db.from("admin_audit").insert({ actor, actor_name: await staffName(actor), action, target, detail });
+}
+
 async function staffName(userId: string | null) {
   if (!userId) return null;
   const { data } = await db.from("staff").select("full_name").eq("user_id", userId).maybeSingle();
@@ -260,6 +265,7 @@ async function inviteStaff(payload: Record<string, any>, createdBy: string | nul
   const { error } = await db.from("staff").upsert({ user_id: userId, email, full_name: fullName,
                                                     role, active: true, created_by: createdBy }, { onConflict: "user_id" });
   if (error) return json({ error: error.message }, 500);
+  await audit(createdBy, "invite staff", email, { role, full_name: fullName });
   const mail = await sendAccountEmail(email, fullName, link, "invite", role, await staffName(createdBy));
   // the one-time link leaves the server only when it could not be emailed, so the admin can pass it on by hand
   return json({ ok: true, user_id: userId, emailed: mail.sent, email_error: mail.error, link: mail.sent ? undefined : link });
@@ -314,6 +320,7 @@ async function handle(req: Request): Promise<Response> {
     const { data: target } = await db.from("staff").select("email, full_name, role").eq("user_id", payload.user_id).maybeSingle();
     if (!target) return json({ error: "no such staff member" }, 404);
     const { link } = await accountLink(target.email, payload.origin);
+    await audit(userId, "password link", target.email);
     const mail = await sendAccountEmail(target.email, target.full_name, link, "reset", target.role, null);
     return json({ ok: true, emailed: mail.sent, email_error: mail.error, link: mail.sent ? undefined : link });
   }
@@ -321,13 +328,21 @@ async function handle(req: Request): Promise<Response> {
     const changes: Record<string, unknown> = {};
     if (payload.role !== undefined) { if (!ROLES.includes(payload.role)) return json({ error: "invalid role" }, 400); changes.role = payload.role; }
     if (payload.active !== undefined) changes.active = Boolean(payload.active);
-    const { data: target } = await db.from("staff").select("role, active").eq("user_id", payload.user_id).maybeSingle();
+    const { data: target } = await db.from("staff").select("role, active, email").eq("user_id", payload.user_id).maybeSingle();
     if (!target) return json({ error: "no such staff member" }, 404);
     const losesAdmin = target.role === "admin" && target.active && (changes.role !== undefined && changes.role !== "admin" || changes.active === false);
     if (losesAdmin && payload.user_id === userId) return json({ error: "you cannot remove your own admin access" }, 400);
     if (losesAdmin && await activeAdmins() <= 1) return json({ error: "keep at least one active admin" }, 400);
     const { error } = await db.from("staff").update({ ...changes, updated_at: new Date().toISOString() }).eq("user_id", payload.user_id);
     if (error) return json({ error: error.message }, 500);
+    // a deactivated account cannot sign in or refresh its session either (data access already stops at once: RLS
+    // checks staff.active on every request); reactivating lifts the block
+    if (changes.active !== undefined && changes.active !== target.active)
+      await db.auth.admin.updateUserById(payload.user_id, { ban_duration: changes.active ? "none" : "876000h" });
+    const detail: Record<string, unknown> = {};
+    if (changes.role !== undefined && changes.role !== target.role) detail.role = { from: target.role, to: changes.role };
+    if (changes.active !== undefined && changes.active !== target.active) detail.active = { from: target.active, to: changes.active };
+    if (Object.keys(detail).length) await audit(userId, detail.active ? (changes.active ? "restore access" : "remove access") : "change role", target.email, detail);
     return json({ ok: true });
   }
 

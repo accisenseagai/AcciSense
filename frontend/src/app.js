@@ -40,7 +40,8 @@
     nearestCache: {},
     alertResponderId: null,
     alertBusy: false,
-    pendingActions: new Map(),   // incident id -> action running for it (checked, bridge, voice, auto)
+    pendingActions: new Map(),
+    responderFilter: { q: "", type: "all", inUse: false },   // incident id -> action running for it (checked, bridge, voice, auto)
     staff: null,          // the signed-in person's staff record: { full_name, email, role, active }
     staffList: null,
     staffInvite: null,    // { email, link } after an invite or reset, shown once to the admin
@@ -938,27 +939,87 @@
   }
 
   // ===== Staff accounts (admins only; the database and the alerts function check the role again) =====
+  // Staff rows, plus each account's last sign-in (staff_overview) and the admin activity log: both admin-only.
   async function loadStaffList() {
-    try { state.staffList = await window.ACCISENSE_DATA.loadStaff(); }
-    catch (error) { state.staffList = []; showToast("Could not load staff", error.message); }
+    try {
+      const [list, overview, audit] = await Promise.all([window.ACCISENSE_DATA.loadStaff(),
+        window.ACCISENSE_DATA.rpc("staff_overview", {}).catch(() => []), window.ACCISENSE_DATA.loadAudit().catch(() => [])]);
+      const seen = Object.fromEntries(overview.map((o) => [o.user_id, o]));
+      state.staffList = list.map((row) => ({ ...row, ...(seen[row.user_id] ? { lastSignIn: seen[row.user_id].last_sign_in_at, confirmed: seen[row.user_id].confirmed } : {}) }));
+      state.staffAudit = audit;
+    } catch (error) { state.staffList = []; state.staffAudit = []; showToast("Could not load staff", error.message); }
     if (state.page === "settings") renderPage();
   }
+
+  const ROLE_INFO = {
+    viewer: ["Viewer", "Sees incidents, footage and maps. Cannot call or change anything."],
+    operator: ["Operator", "Also calls responders, marks incidents checked and edits responders."],
+    admin: ["Admin", "Also manages staff, alert settings, Twilio and cameras."]
+  };
+  const ago = (iso) => {
+    if (!iso) return "Never";
+    const min = Math.round((Date.now() - new Date(iso)) / 60000);
+    if (min < 2) return "Just now";
+    if (min < 60) return `${min} min ago`;
+    if (min < 48 * 60) return `${Math.round(min / 60)} h ago`;
+    return `${Math.round(min / 1440)} days ago`;
+  };
+  const activeAdmins = () => (state.staffList || []).filter((r) => r.active && r.role === "admin");
 
   function staffPanel() {
     if (!can("admin")) return `<div class="panel users-panel"><h2>Staff</h2><p class="muted">Only admins add staff or change roles. Ask an admin if you need a different role.</p></div>`;
     if (!state.staffList) { loadStaffList(); return `<div class="panel users-panel"><p class="muted">Loading staff…</p></div>`; }
-    const roleSelect = (row) => `<select data-staff-role="${escapeHtml(row.user_id)}" aria-label="Role of ${escapeHtml(row.full_name)}">${["viewer", "operator", "admin"].map((r) => `<option value="${r}" ${row.role === r ? "selected" : ""}>${r.replace(/^./, (c) => c.toUpperCase())}</option>`).join("")}</select>`;
-    const rows = state.staffList.map((row) => `<div class="staff-row ${row.active ? "" : "inactive"}">
-        <span class="staff-ident"><strong>${escapeHtml(row.full_name)}${row.user_id === state.staff?.user_id ? " (you)" : ""}</strong><small>${escapeHtml(row.email)}</small></span>
-        ${roleSelect(row)}
-        <button class="switch ${row.active ? "on" : ""}" role="switch" aria-checked="${row.active}" data-action="staff-active" data-user="${escapeHtml(row.user_id)}" aria-label="${escapeHtml(row.full_name)} has access"><span></span></button>
-        <button class="button button-table" data-action="staff-reset" data-user="${escapeHtml(row.user_id)}" title="Emails a one-time link to set a new password">${icon("refresh", 13)} Send password link</button></div>`).join("");
+    const me = state.staff?.user_id;
+    const admins = activeAdmins();
+    const status = (row) => !row.active ? ["off", "Deactivated"] : row.lastSignIn === undefined ? ["on", "Active"] : !row.lastSignIn ? ["invited", "Invite pending"]
+      : Date.now() - new Date(row.lastSignIn) > 30 * 86400000 ? ["idle", "Inactive 30+ days"] : ["on", "Active"];
+    const rows = [...state.staffList].sort((a, b) => Number(b.active) - Number(a.active) || a.full_name.localeCompare(b.full_name)).map((row) => {
+      const self = row.user_id === me;
+      const lastAdmin = row.role === "admin" && row.active && admins.length <= 1;
+      const lock = self ? "You cannot change your own role or access. Ask another admin." : lastAdmin ? "Keep at least one active admin." : "";
+      const [tone, label] = status(row);
+      const initials = (row.full_name || row.email).split(/[\s@._-]+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("");
+      return `<div class="staff-row ${row.active ? "" : "inactive"}">
+        <span class="staff-ident"><span class="avatar avatar-small role-${escapeHtml(row.role)}">${escapeHtml(initials)}</span><span><strong>${escapeHtml(row.full_name)}${self ? ` <em class="you-tag">You</em>` : ""}</strong><small>${escapeHtml(row.email)}</small></span></span>
+        <span class="staff-status status-${tone}">${label}</span>
+        <span class="staff-seen" title="Last sign-in">${row.lastSignIn === undefined ? "—" : escapeHtml(ago(row.lastSignIn))}</span>
+        <select data-staff-role="${escapeHtml(row.user_id)}" aria-label="Role of ${escapeHtml(row.full_name)}" ${lock ? `disabled title="${escapeHtml(lock)}"` : ""}>${Object.entries(ROLE_INFO).map(([r, [name]]) => `<option value="${r}" ${row.role === r ? "selected" : ""}>${name}</option>`).join("")}</select>
+        <button class="switch ${row.active ? "on" : ""}" role="switch" aria-checked="${row.active}" data-action="staff-active" data-user="${escapeHtml(row.user_id)}" aria-label="${escapeHtml(row.full_name)} has access" ${lock ? `disabled title="${escapeHtml(lock)}"` : `title="${row.active ? "Remove access" : "Restore access"}"`}><span></span></button>
+        <button class="button button-table" data-action="staff-reset" data-user="${escapeHtml(row.user_id)}" title="Email a one-time link to set a new password" ${row.active ? "" : "disabled"}>${icon("refresh", 13)} Password link</button></div>`;
+    }).join("");
     const invite = state.staffInvite ? `<div class="invite-link"><span><strong>Link for ${escapeHtml(state.staffInvite.email)}</strong><small>${state.staffInvite.error ? `The email was not sent (${escapeHtml(state.staffInvite.error)}). ` : ""}Send it privately, for example in a direct message. It works once and expires in about an hour. They open it and choose their own password.</small></span><input readonly value="${escapeHtml(state.staffInvite.link)}" aria-label="One-time link" onfocus="this.select()"/><button class="button button-primary" data-action="copy-invite">${icon("download", 14)} Copy</button></div>` : "";
-    return `<div class="settings-grid"><section class="panel settings-card runs-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("users", 17)}</span><div><h2>Staff accounts</h2><p>Viewer: sees incidents. Operator: also calls responders, marks incidents checked and edits responders. Admin: also manages staff, Twilio and camera locations.</p></div></div>
-      <form id="staff-invite-form" class="staff-row add-row"><input name="full_name" placeholder="Full name" required aria-label="Full name" maxlength="80"/><input name="email" type="email" placeholder="Email" required aria-label="Email" maxlength="120"/><select name="role" aria-label="Role"><option value="viewer">Viewer</option><option value="operator" selected>Operator</option><option value="admin">Admin</option></select><button class="button button-primary" type="submit">${icon("plus", 14)} Create and email invite</button></form>
+    const warn = admins.length < 2 ? `<div class="admin-warning">${icon("alert", 16)}<span><strong>Only ${admins.length} active admin</strong><small>Add a second admin so a lost password or a sick day never locks everyone out of staff and alert settings.</small></span></div>` : "";
+    const counts = { active: state.staffList.filter((r) => r.active).length, pending: state.staffList.filter((r) => r.active && r.lastSignIn === null).length };
+    return `<div class="settings-grid users-settings"><section class="panel settings-card runs-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("users", 17)}</span><div><h2>Staff accounts</h2><p>${counts.active} with access · ${admins.length} admin${admins.length === 1 ? "" : "s"}${counts.pending ? ` · ${counts.pending} invite${counts.pending === 1 ? "" : "s"} not yet accepted` : ""}</p></div></div>
+      ${warn}
+      <details class="form-details" ${state.staffInvite ? "" : ""}><summary><span>${icon("plus", 15)} Invite someone</span></summary>
+        <form id="staff-invite-form" class="invite-form"><input name="full_name" placeholder="Full name" required aria-label="Full name" maxlength="80"/><input name="email" type="email" placeholder="Email" required aria-label="Email" maxlength="120"/><select name="role" aria-label="Role">${Object.entries(ROLE_INFO).map(([r, [name]]) => `<option value="${r}" ${r === "viewer" ? "selected" : ""}>${name}</option>`).join("")}</select><button class="button button-primary" type="submit">${icon("plus", 14)} Send invite</button></form>
+        <p class="local-note">Start people as Viewer and raise the role when they need it. The invite link works once and expires in about an hour.</p></details>
       ${invite}
+      <div class="staff-head" aria-hidden="true"><span>Person</span><span>Status</span><span>Last sign-in</span><span>Role</span><span>Access</span><span></span></div>
       <div class="staff-list">${rows}</div>
-      <p class="local-note">Deactivating someone removes their access at once. Accounts are never deleted here, so incident history keeps who did what.</p></section></div>`;
+      <ul class="role-legend">${Object.values(ROLE_INFO).map(([name, text]) => `<li><strong>${name}</strong><small>${text}</small></li>`).join("")}</ul>
+      <p class="local-note">Removing access takes effect at once and blocks sign-in. Accounts are never deleted, so incident history keeps who did what.</p></section>
+      ${auditCard()}</div>`;
+  }
+
+  // Who changed staff, alert settings, cameras and responders, newest first.
+  function auditCard() {
+    const rows = state.staffAudit || [];
+    const say = (entry) => {
+      const d = entry.detail || {}, target = escapeHtml(entry.target || "");
+      if (entry.action === "change role") return `changed ${target}'s role from ${escapeHtml(ROLE_INFO[d.role?.from]?.[0] || d.role?.from)} to <b>${escapeHtml(ROLE_INFO[d.role?.to]?.[0] || d.role?.to)}</b>`;
+      if (entry.action === "remove access") return `removed access for <b>${target}</b>`;
+      if (entry.action === "restore access") return `restored access for <b>${target}</b>`;
+      if (entry.action === "invite staff") return `invited <b>${target}</b> as ${escapeHtml(ROLE_INFO[d.role]?.[0] || d.role || "")}`;
+      if (entry.action === "password link") return `sent a password link to <b>${target}</b>`;
+      const [op, table] = entry.action.split(" ");
+      const what = { alert_settings: "alert settings", cameras: "camera", camera_sources: "camera RTSP address", responders: "responder" }[table] || table;
+      const fields = Object.keys(d).map((k) => k.replace(/_/g, " ")).slice(0, 4).join(", ");
+      return `${{ insert: "added", update: "changed", delete: "deleted" }[op] || op} ${what}${table === "alert_settings" ? "" : ` <b>${target}</b>`}${op === "update" && fields ? ` (${escapeHtml(fields)})` : ""}`;
+    };
+    return `<section class="panel settings-card audit-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("history", 17)}</span><div><h2>Admin activity</h2><p>Every staff, alert-setting, camera and responder change, with who made it. It cannot be edited or deleted.</p></div></div>
+      ${rows.length ? `<ol class="audit-list">${rows.map((e) => `<li><span class="audit-when" title="${escapeHtml(new Date(e.at).toLocaleString())}">${escapeHtml(ago(e.at))}</span><span><strong>${escapeHtml(e.actor_name || "Someone")}</strong> ${say(e)}</span></li>`).join("")}</ol>` : `<p class="muted">Nothing recorded yet. Changes from now on show up here.</p>`}</section>`;
   }
 
   async function staffAction(payload, okTitle) {
@@ -1136,6 +1197,7 @@
     }
     if (isLive()) attachStreams();
     if (state.page === "footage") startPings(); else stopPings();
+    if (state.page === "settings") applyResponderFilter();
     placeSegments();
     document.body.dataset.theme = state.theme;
     document.body.classList.toggle("compact-mode", state.settings.compactMode);
@@ -1315,7 +1377,7 @@
       showToast("Road distances not updated", error.message);
     }
   }
-  const RESPONDER_TYPES = ["hospital", "clinic", "police", "fire", "rescue", "other"];
+  const RESPONDER_TYPES = ["hospital", "police", "clinic", "fire", "rescue", "other"];
 
   async function loadNearest(cameraId) {
     if (!cameraId || !window.ACCISENSE_DATA?.enabled || !isLive() || state.nearestCache[cameraId]) return;
@@ -1387,42 +1449,115 @@
     showToast(...toast);
   }
 
+  const RESPONDER_LABEL = { hospital: "Hospital", clinic: "Clinic", police: "Police", fire: "Fire station", rescue: "Rescue", other: "Other" };
+  const byName = (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true });
+
   function emergencySettings() {
     if (!window.ACCISENSE_DATA?.enabled) return `<div class="panel settings-card"><h2>Emergency alerts</h2><p class="muted">Connect Supabase in src/data/supabase-config.js first.</p></div>`;
+    if (!can("operator")) return `<div class="panel settings-card"><h2>Emergency alerts</h2><p class="muted">Alert settings and responders are managed by operators and admins.</p></div>`;
+    return `<div class="settings-grid alerts-settings">${can("admin") ? alertModeCard() + cameraLocationsCard() : ""}${respondersCard()}</div>`;
+  }
+
+  // Off / Test / Live as one choice, a readiness checklist, then who gets what. Twilio keys and routing are tucked away.
+  function alertModeCard() {
     const s = state.alertSettings || {};
-    const checked = (v) => (v ? "checked" : "");
-    const twilio = `<section class="panel settings-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("bell", 17)}</span><div><h2>Twilio alerts</h2><p>Minor and Moderate: SMS with the clip link, then an operator decides. Severe and Critical: automated call to the nearest hotline plus SMS.</p></div></div>
-      <form id="alert-settings-form" class="ops-form">
-        <label class="check-field"><input type="checkbox" name="enabled" ${checked(s.enabled)}/> <span><strong>Send alerts</strong><small>Off: nothing is sent; attempts are logged as skipped.</small></span></label>
-        <label class="check-field"><input type="checkbox" name="test_mode" ${checked(s.test_mode !== false)}/> <span><strong>Test mode</strong><small>Every SMS and call goes to the test numbers below instead of responders.</small></span></label>
-        <label class="form-field">Test numbers<textarea name="test_numbers" rows="2" placeholder="+639171234567">${escapeHtml((s.test_numbers || []).join("\n"))}</textarea></label>
-        <label class="form-field">Team SMS numbers (get every alert)<textarea name="team_sms_numbers" rows="2" placeholder="+639171234567">${escapeHtml((s.team_sms_numbers || []).join("\n"))}</textarea></label>
-        <label class="form-field">Operator phone (rung first for "Call hotline")<input name="operator_phone" value="${escapeHtml(s.operator_phone || "")}" placeholder="+639171234567"/></label>
-        <label class="form-field">Twilio Account SID<input name="twilio_account_sid" value="${escapeHtml(s.twilio_account_sid || "")}" placeholder="AC…" autocomplete="off"/></label>
-        <label class="form-field">Twilio Auth Token<input name="twilio_auth_token" type="password" autocomplete="new-password" placeholder="${s.twilio_token_set ? "Saved · type a new one to replace it" : "Not set"}"/></label>
-        <label class="form-field">Twilio phone number (sender)<input name="twilio_from_number" value="${escapeHtml(s.twilio_from_number || "")}" placeholder="+1…"/></label>
-        <label class="form-field">Responder search radius (km by road)<input name="responder_radius_km" type="number" min="1" max="100" step="1" value="${escapeHtml(s.responder_radius_km ?? 15)}"/></label>
-        <label class="form-field">Road routing server (OSRM)<input name="routing_url" value="${escapeHtml(s.routing_url || DEFAULT_ROUTER)}" placeholder="${DEFAULT_ROUTER}"/></label>
-        <div class="ops-actions"><button class="button button-primary" type="submit">${icon("check", 15)} Save alert settings</button><span class="muted">Signed in as ${escapeHtml(state.auth.email || "")}</span><button class="button button-quiet" type="button" data-action="sign-out">Sign out</button></div>
-      </form><p class="local-note">The Auth Token is stored server-side and never sent back to the browser. Philippine numbers cannot receive MMS, so the video goes as a link.</p></section>`;
-    const cams = `<section class="panel settings-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("camera", 17)}</span><div><h2>Camera locations</h2><p>Used to find the nearest responder. In Google Maps, right-click a spot to copy its latitude and longitude.</p></div></div>
-      <form id="camera-locations-form" class="ops-form">${state.cameras.map((c) => `<div class="camera-coords"><span><strong>${escapeHtml(c.id)}</strong><small>${escapeHtml(c.name)}</small></span><input name="lat-${escapeHtml(c.id)}" type="number" step="any" min="-90" max="90" value="${c.lat ?? ""}" placeholder="lat" aria-label="${escapeHtml(c.id)} latitude"/><input name="lng-${escapeHtml(c.id)}" type="number" step="any" min="-180" max="180" value="${c.lng ?? ""}" placeholder="lng" aria-label="${escapeHtml(c.id)} longitude"/></div>`).join("")}
-      <div class="ops-actions"><button class="button button-primary" type="submit">${icon("check", 15)} Save camera locations</button><button class="button button-secondary" type="button" data-action="recompute-routes">${icon("refresh", 15)} Recompute road distances</button></div></form><p class="local-note">Nearest responders are ranked by road distance from the routing server (OSRM). It is recomputed after you save camera locations or responders.</p></section>`;
-    const typeOptions = (value) => RESPONDER_TYPES.map((t) => `<option ${t === value ? "selected" : ""}>${t}</option>`).join("");
-    const rows = [...state.responders].sort((a, b) => Number(b.active) - Number(a.active) || a.type.localeCompare(b.type) || a.name.localeCompare(b.name)).map((r) => `<form class="responder-row ${r.active ? "" : "inactive"}" data-responder-id="${r.id}">
-        <span class="responder-name"><strong>${escapeHtml(r.name)}</strong><small>${escapeHtml(r.type)} · ${escapeHtml(r.source)}${r.address ? ` · ${escapeHtml(r.address)}` : ""}</small></span>
-        <input name="hotline" value="${escapeHtml(r.hotline || "")}" placeholder="hotline" aria-label="${escapeHtml(r.name)} hotline"/><input name="sms_number" value="${escapeHtml(r.sms_number || "")}" placeholder="SMS mobile" aria-label="${escapeHtml(r.name)} SMS mobile"/>
-        <label class="check-field compact"><input type="checkbox" name="active" ${checked(r.active)}/> use</label>
-        <button class="button button-table" type="submit">Save</button><button class="icon-button" type="button" data-action="responder-delete" data-responder-id="${r.id}" aria-label="Delete ${escapeHtml(r.name)}">${icon("close", 15)}</button></form>`).join("");
-    const responders = `<section class="panel settings-card runs-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("plus", 17)}</span><div><h2>Emergency responders</h2><p>${state.responders.filter((r) => r.active).length} in use of ${state.responders.length}. Only responders marked "use" with a phone number are called or texted. OpenStreetMap often lacks hotlines: check them and fill them in.</p></div><button class="button button-secondary" type="button" data-action="osm-import">${icon("download", 15)} Import from OpenStreetMap</button></div>
-      <form id="responder-add-form" class="responder-row add-row"><input name="name" placeholder="Name" required aria-label="New responder name"/><select name="type" aria-label="New responder type">${typeOptions("hospital")}</select><input name="hotline" placeholder="hotline" aria-label="New responder hotline"/><input name="sms_number" placeholder="SMS mobile" aria-label="New responder SMS mobile"/><input name="lat" type="number" step="any" placeholder="lat" required aria-label="New responder latitude"/><input name="lng" type="number" step="any" placeholder="lng" required aria-label="New responder longitude"/><button class="button button-primary" type="submit">Add</button></form>
-      <div class="responder-list">${rows}</div></section>`;
-    return `<div class="settings-grid">${can("admin") ? twilio + cams : ""}${can("operator") ? responders : `<div class="panel settings-card"><h2>Emergency alerts</h2><p class="muted">Alert settings and responders are managed by operators and admins.</p></div>`}</div>`;
+    const mode = !s.enabled ? "off" : s.test_mode !== false ? "test" : "live";
+    const tests = s.test_numbers || [], team = s.team_sms_numbers || [];
+    const twilioReady = Boolean(s.twilio_account_sid && s.twilio_token_set && s.twilio_from_number);
+    const reachable = state.responders.filter((r) => r.active && (r.hotline || r.sms_number)).length;
+    const status = {
+      off: ["Alerts are off", "Nothing is sent. Each attempt is logged as skipped, so you can see what would have gone out."],
+      test: ["Test mode", `Every SMS and call goes to your ${tests.length || "—"} test number${tests.length === 1 ? "" : "s"}, never to responders.`],
+      live: ["Live", "Real responders are texted and called. Use this only when the numbers below are checked."]
+    }[mode];
+    const checks = [
+      [twilioReady, "Twilio connected", twilioReady ? s.twilio_from_number : "Add the Account SID, Auth Token and sender number"],
+      [mode !== "test" || tests.length > 0, "Test numbers", tests.length ? `${tests.length} set` : "Needed while in test mode"],
+      [team.length > 0, "Team SMS", team.length ? `${team.length} number${team.length === 1 ? "" : "s"} get every alert` : "Nobody on the team gets alert texts"],
+      [Boolean(s.operator_phone), "Operator phone", s.operator_phone || "Needed for “Call hotline”"],
+      [reachable > 0, "Responders reachable", `${reachable} in use with a phone number`]
+    ];
+    const ready = checks.filter(([ok]) => ok).length;
+    const modeOption = (value, title, text, glyph) => `<label class="mode-option mode-${value}"><input type="radio" name="mode" value="${value}" ${mode === value ? "checked" : ""}/><span class="mode-icon">${icon(glyph, 16)}</span><span><strong>${title}</strong><small>${text}</small></span></label>`;
+    const numbers = (name, label, hint, list, rows = 2) => `<label class="form-field"><span class="field-label">${label}<em>${list.length ? `${list.length} saved` : "none"}</em></span><textarea name="${name}" rows="${rows}" placeholder="+639171234567" spellcheck="false">${escapeHtml(list.join("\n"))}</textarea><small class="field-hint">${hint}</small></label>`;
+    return `<section class="panel settings-card alert-card">
+      <form id="alert-settings-form" class="ops-form alert-form">
+        <div class="alert-status status-${mode}"><span class="alert-status-dot" aria-hidden="true"></span><div><span class="eyebrow">Emergency alerts</span><h2>${status[0]}</h2><p>${status[1]}</p></div><span class="alert-ready" title="Setup checks passed">${ready}/${checks.length} ready</span></div>
+        <fieldset class="mode-picker"><legend>Sending mode</legend>
+          ${modeOption("off", "Off", "Send nothing", "pause")}${modeOption("test", "Test", "Only to test numbers", "shield")}${modeOption("live", "Live", "Real responders", "broadcast")}
+        </fieldset>
+        <ul class="readiness">${checks.map(([ok, title, note]) => `<li class="${ok ? "ok" : "todo"}"><span class="readiness-icon">${icon(ok ? "check" : "alert", 13)}</span><span><strong>${title}</strong><small>${escapeHtml(note)}</small></span></li>`).join("")}</ul>
+        <div class="alert-flow"><div><span class="flow-tag tag-moderate">Minor · Moderate</span><p>SMS with the video link to the team and the nearest responder's mobile. An operator decides whether to call.</p></div><div><span class="flow-tag tag-severe">Severe · Critical</span><p>Automatic voice call to the nearest hotline, plus the same SMS.</p></div></div>
+        <h3 class="form-section-title">Who gets alerted</h3>
+        <div class="form-columns">
+          ${numbers("team_sms_numbers", "Team SMS numbers", "One per line. They get every alert.", team)}
+          ${numbers("test_numbers", "Test numbers", "One per line. In test mode every SMS and call goes here instead.", tests)}
+          <label class="form-field"><span class="field-label">Operator phone</span><input name="operator_phone" value="${escapeHtml(s.operator_phone || "")}" placeholder="+639171234567" inputmode="tel"/><small class="field-hint">Rung first when someone presses “Call hotline”, then connected to the responder.</small></label>
+        </div>
+        <details class="form-details" ${twilioReady ? "" : "open"}><summary><span>${icon("settings", 15)} Twilio connection</span><span class="pill ${twilioReady ? "pill-ok" : "pill-warn"}">${twilioReady ? "Connected" : "Not set up"}</span></summary>
+          <div class="form-columns">
+            <label class="form-field"><span class="field-label">Account SID</span><input name="twilio_account_sid" value="${escapeHtml(s.twilio_account_sid || "")}" placeholder="AC…" autocomplete="off" spellcheck="false"/></label>
+            <label class="form-field"><span class="field-label">Auth Token</span><input name="twilio_auth_token" type="password" autocomplete="new-password" placeholder="${s.twilio_token_set ? "Saved · type a new one to replace it" : "Not set"}"/><small class="field-hint">Stored on the server, never sent back to the browser.</small></label>
+            <label class="form-field"><span class="field-label">Sender number</span><input name="twilio_from_number" value="${escapeHtml(s.twilio_from_number || "")}" placeholder="+1…" inputmode="tel"/></label>
+          </div></details>
+        <details class="form-details"><summary><span>${icon("layers", 15)} Advanced</span><span class="muted">${escapeHtml(s.responder_radius_km ?? 15)} km radius</span></summary>
+          <div class="form-columns">
+            <label class="form-field"><span class="field-label">Responder search radius (km by road)</span><input name="responder_radius_km" type="number" min="1" max="100" step="1" value="${escapeHtml(s.responder_radius_km ?? 15)}"/></label>
+            <label class="form-field"><span class="field-label">Road routing server (OSRM)</span><input name="routing_url" value="${escapeHtml(s.routing_url || DEFAULT_ROUTER)}" placeholder="${DEFAULT_ROUTER}" spellcheck="false"/></label>
+          </div><p class="local-note">Philippine numbers cannot receive MMS, so the video goes as a link.</p></details>
+        <div class="save-bar"><span class="muted save-note">Changes apply as soon as you save.</span><button class="button button-primary" type="submit">${icon("check", 15)} Save alert settings</button></div>
+      </form></section>`;
+  }
+
+  function cameraLocationsCard() {
+    return `<section class="panel settings-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("camera", 17)}</span><div><h2>Camera locations</h2><p>Used to find the nearest responder. In Google Maps, right-click a spot to copy its latitude and longitude.</p></div></div>
+      <form id="camera-locations-form" class="ops-form">${[...state.cameras].sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true })).map((c) => `<div class="camera-coords"><span><strong>${escapeHtml(c.id)}</strong><small>${escapeHtml(c.name)}</small></span><input name="lat-${escapeHtml(c.id)}" type="number" step="any" min="-90" max="90" value="${c.lat ?? ""}" placeholder="lat" aria-label="${escapeHtml(c.id)} latitude"/><input name="lng-${escapeHtml(c.id)}" type="number" step="any" min="-180" max="180" value="${c.lng ?? ""}" placeholder="lng" aria-label="${escapeHtml(c.id)} longitude"/></div>`).join("") || `<p class="muted">No cameras yet.</p>`}
+      <div class="ops-actions"><button class="button button-primary" type="submit">${icon("check", 15)} Save camera locations</button><button class="button button-secondary" type="button" data-action="recompute-routes">${icon("refresh", 15)} Recompute road distances</button></div></form><p class="local-note">Nearest responders are ranked by road distance from the routing server (OSRM), recomputed after you save camera locations or responders.</p></section>`;
+  }
+
+  // A–Z list with a search box and type chips. Filtering only hides rows, so typing never redraws the page.
+  function respondersCard() {
+    const f = state.responderFilter;
+    const typeOptions = (value) => RESPONDER_TYPES.map((t) => `<option value="${t}" ${t === value ? "selected" : ""}>${RESPONDER_LABEL[t]}</option>`).join("");
+    const counts = Object.fromEntries(RESPONDER_TYPES.map((t) => [t, state.responders.filter((r) => r.type === t).length]));
+    const chipTypes = RESPONDER_TYPES.filter((t) => ["hospital", "police", "clinic"].includes(t) || counts[t]);
+    const chip = (type, label, n) => `<button type="button" class="filter-chip ${f.type === type ? "on" : ""}" data-action="responder-type" data-type="${type}" aria-pressed="${f.type === type}">${label}<span>${n}</span></button>`;
+    const inUse = state.responders.filter((r) => r.active).length;
+    const reachable = state.responders.filter((r) => r.active && (r.hotline || r.sms_number)).length;
+    const rows = [...state.responders].sort(byName).map((r) => `<form class="responder-row ${r.active ? "" : "inactive"}" data-responder-id="${r.id}" data-type="${escapeHtml(r.type)}" data-active="${r.active}" data-search="${escapeHtml(`${r.name} ${r.address || ""} ${RESPONDER_LABEL[r.type] || r.type} ${r.hotline || ""} ${r.sms_number || ""}`.toLowerCase())}">
+        <span class="responder-name"><span class="responder-badge type-${escapeHtml(r.type)}" aria-hidden="true">${icon(RESPONDER_GLYPH[r.type] || "pin", 14)}</span><span><strong>${escapeHtml(r.name)}</strong><small>${r.address ? escapeHtml(r.address) : r.source === "osm" ? "From OpenStreetMap" : "Added by hand"}${r.active && !r.hotline && !r.sms_number ? ` · <b class="warn-text">no phone number</b>` : ""}</small></span></span>
+        <select name="type" aria-label="${escapeHtml(r.name)} type">${typeOptions(r.type)}</select>
+        <input name="hotline" value="${escapeHtml(r.hotline || "")}" placeholder="Hotline" inputmode="tel" aria-label="${escapeHtml(r.name)} hotline"/><input name="sms_number" value="${escapeHtml(r.sms_number || "")}" placeholder="SMS mobile" inputmode="tel" aria-label="${escapeHtml(r.name)} SMS mobile"/>
+        <label class="toggle-field" title="Use this responder for alerts"><input type="checkbox" name="active" ${r.active ? "checked" : ""}/><span class="toggle" aria-hidden="true"></span><span class="toggle-text">In use</span></label>
+        <span class="row-buttons"><button class="button button-table" type="submit">Save</button><button class="icon-button" type="button" data-action="responder-delete" data-responder-id="${r.id}" aria-label="Delete ${escapeHtml(r.name)}" title="Delete">${icon("trash", 15)}</button></span></form>`).join("");
+    return `<section class="panel settings-card runs-card responders-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("users", 17)}</span><div><h2>Emergency responders</h2><p>${inUse} in use of ${state.responders.length} · ${reachable} reachable by phone. Only responders that are in use and have a number are called or texted.</p></div>
+        <div class="heading-actions"><button class="button button-secondary" type="button" data-action="osm-import">${icon("download", 15)} Import from OpenStreetMap</button></div></div>
+      <details class="form-details add-responder"><summary><span>${icon("plus", 15)} Add a responder</span></summary>
+        <form id="responder-add-form" class="add-responder-form"><input name="name" placeholder="Name" required aria-label="New responder name"/><select name="type" aria-label="New responder type">${typeOptions("hospital")}</select><input name="hotline" placeholder="Hotline" inputmode="tel" aria-label="New responder hotline"/><input name="sms_number" placeholder="SMS mobile" inputmode="tel" aria-label="New responder SMS mobile"/><input name="lat" type="number" step="any" placeholder="Latitude" required aria-label="New responder latitude"/><input name="lng" type="number" step="any" placeholder="Longitude" required aria-label="New responder longitude"/><button class="button button-primary" type="submit">${icon("plus", 14)} Add</button></form></details>
+      <div class="responder-toolbar"><label class="search-field">${icon("search", 15)}<input id="responder-filter" type="search" placeholder="Search name, address or number" value="${escapeHtml(f.q)}" aria-label="Search responders"/></label>
+        <div class="chip-row" role="group" aria-label="Responder type">${chip("all", "All", state.responders.length)}${chipTypes.map((t) => chip(t, RESPONDER_LABEL[t], counts[t])).join("")}</div>
+        <label class="toggle-field"><input type="checkbox" id="responder-in-use" ${f.inUse ? "checked" : ""}/><span class="toggle" aria-hidden="true"></span><span class="toggle-text">In use only</span></label></div>
+      <div class="responder-head" aria-hidden="true"><span>Name</span><span>Type</span><span>Hotline</span><span>SMS mobile</span><span></span><span></span></div>
+      <div class="responder-list">${rows}<p class="responder-empty muted" hidden>No responders match.</p></div></section>`;
+  }
+
+  function applyResponderFilter() {
+    const f = state.responderFilter, q = f.q.trim().toLowerCase();
+    let shown = 0;
+    $$(".responders-card form[data-responder-id]").forEach((row) => {
+      const visible = (f.type === "all" || row.dataset.type === f.type) && (!f.inUse || row.dataset.active === "true") && (!q || row.dataset.search.includes(q));
+      row.hidden = !visible;
+      if (visible) shown += 1;
+    });
+    const empty = $(".responder-empty");
+    if (empty) empty.hidden = shown > 0;
+    $$(".responders-card [data-action='responder-type']").forEach((b) => { b.classList.toggle("on", b.dataset.type === f.type); b.setAttribute("aria-pressed", b.dataset.type === f.type); });
   }
 
   async function opsWrite(work, okTitle) {
     let failure = null;
     try { await work(); } catch (error) { failure = error; }
+    document.activeElement?.blur?.();   // the save is done: redraw with what was saved, even if focus is still in the form
     lastDataSignature = "";
     await loadLiveData();
     showToast(failure ? "Could not save" : okTitle, failure?.message || "");
@@ -1446,7 +1581,7 @@
     if (form.id === "alert-settings-form") {
       return opsWrite(async () => {
         const values = {
-          enabled: f.enabled.checked, test_mode: f.test_mode.checked,
+          enabled: f.mode.value !== "off", test_mode: f.mode.value !== "live",
           test_numbers: phonesOrThrow(f.test_numbers.value, "Test numbers"), team_sms_numbers: phonesOrThrow(f.team_sms_numbers.value, "Team SMS numbers"),
           operator_phone: f.operator_phone.value.trim() ? phonesOrThrow(f.operator_phone.value, "Operator phone")[0] : null,
           twilio_account_sid: f.twilio_account_sid.value.trim() || null, twilio_from_number: f.twilio_from_number.value.trim() ? phonesOrThrow(f.twilio_from_number.value, "Twilio number")[0] : null,
@@ -1485,6 +1620,7 @@
         await window.ACCISENSE_DATA.write("PATCH", "responders", `?id=eq.${Number(form.dataset.responderId)}`, {
           hotline: f.hotline.value.trim() ? phonesOrThrow(f.hotline.value, "Hotline")[0] : null,
           sms_number: f.sms_number.value.trim() ? phonesOrThrow(f.sms_number.value, "SMS mobile")[0] : null,
+          type: RESPONDER_TYPES.includes(f.type.value) ? f.type.value : "other",
           active: f.active.checked, updated_at: new Date().toISOString()
         });
         state.nearestCache = {};
@@ -1792,7 +1928,7 @@
       state.dataError = error.message;
     }
     // On Footage a stream or clip may be playing: refresh only the bars around it unless the cameras changed.
-    const typing = document.activeElement?.matches?.("input, textarea, select") && document.activeElement.closest("form, #page-content, #overlay-root");
+    const typing = document.activeElement?.matches?.("input:not([type=radio], [type=checkbox]), textarea, select") && document.activeElement.closest("form, #page-content, #overlay-root");
     if (typing) { lastDataSignature = ""; refreshChrome(); }
     else if (state.page === "footage" && !camerasChanged && state.dataMode === "live" && !state.modal && $("#page-content")) refreshChrome();
     else renderApp();
@@ -2081,7 +2217,7 @@
     switch (action) {
       case "sign-out": signOutToGate(); break;
       case "osm-import": importOsmResponders(); break;
-      case "staff-active": { const row = state.staffList?.find((r) => r.user_id === target.dataset.user); if (row && (row.active ? window.confirm(`Remove ${row.full_name}'s access now?`) : true)) staffAction({ action: "update-staff", user_id: row.user_id, active: !row.active }, row.active ? "Access removed" : "Access restored"); break; }
+      case "staff-active": { const row = state.staffList?.find((r) => r.user_id === target.dataset.user); if (row && (row.active ? window.confirm(`Remove ${row.full_name}'s access now?\n\nThey are signed out of the data at once and cannot sign in again until an admin restores access.`) : true)) staffAction({ action: "update-staff", user_id: row.user_id, active: !row.active }, row.active ? "Access removed" : "Access restored"); break; }
       case "staff-reset": { const row = state.staffList?.find((r) => r.user_id === target.dataset.user); if (row && window.confirm(`Send ${row.full_name || row.email} a link to set a new password?
 
 Their current password keeps working until they use the link.`)) staffAction({ action: "reset-link", user_id: row.user_id, origin: location.origin }, "Password link created"); break; }
@@ -2150,6 +2286,7 @@ Their current password keeps working until they use the link.`)) staffAction({ a
       case "create-report": openModal("report-ready"); break;
       case "download-report": downloadCsv(); break;
       case "print-report": window.print(); break;
+      case "responder-type": state.responderFilter.type = target.dataset.type; applyResponderFilter(); break;
       case "settings-tab": state.settingsTab = target.dataset.tab; rememberVisit({ kind: "setting", id: target.dataset.tab }); renderPage(); break;
       case "clear-recent": safeStore.set("recentVisits", []); searchSuggestions($("#search-results")); break;
       case "toggle-setting": {
@@ -2195,6 +2332,7 @@ Their current password keeps working until they use the link.`)) staffAction({ a
       renderLogTable();
       return;
     }
+    if (target.id === "responder-filter") { state.responderFilter.q = target.value; applyResponderFilter(); return; }
     if (target.id === "camera-filter") {
       state.footageSearch = target.value;
       const cursor = target.selectionStart;
@@ -2225,8 +2363,12 @@ Their current password keeps working until they use the link.`)) staffAction({ a
     else if (target.matches("[data-quiet-hours]")) { state.settings[target.dataset.quietHours] = target.value; }
     else if (target.matches("[data-staff-role]")) {
       const row = state.staffList?.find((r) => r.user_id === target.dataset.staffRole);
-      if (row) staffAction({ action: "update-staff", user_id: row.user_id, role: target.value }, "Role changed");
+      const [name, can_] = ROLE_INFO[target.value] || [target.value, ""];
+      const raising = ["viewer", "operator", "admin"].indexOf(target.value) > ["viewer", "operator", "admin"].indexOf(row?.role);
+      if (row && window.confirm(`Make ${row.full_name} ${name}?\n\n${name}: ${can_}${raising ? "" : "\n\nThey lose what their current role allowed."}`)) staffAction({ action: "update-staff", user_id: row.user_id, role: target.value }, `${row.full_name} is now ${name}`);
+      else if (row) target.value = row.role;
     }
+    else if (target.id === "responder-in-use") { state.responderFilter.inUse = target.checked; applyResponderFilter(); }
     else if (target.matches('input[data-action="map-severity"]')) {
       if (target.checked) state.mapSeverities.add(target.dataset.severity); else state.mapSeverities.delete(target.dataset.severity);
       renderPage();

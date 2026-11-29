@@ -291,6 +291,7 @@
     return rows[0]?.active ? rows[0] : null;
   }
   const loadStaff = () => select("staff", "&order=created_at.asc");
+  const loadAudit = () => select("admin_audit", "&order=at.desc&limit=40");   // admins only (RLS)
 
   async function load() {
     if (!enabled) return null;
@@ -310,5 +311,5 @@
   }
 
   window.ACCISENSE_DATA = { enabled, load, loadOps, normalizeIncident, normalizeCamera, normalizeRun, normalizeEvent,
-    signIn, signOut, currentUser, onSessionChange, write, rpc, alerts, nearestResponders, verifyAuthLink, setPassword, loadMe, loadStaff };
+    signIn, signOut, currentUser, onSessionChange, write, rpc, alerts, nearestResponders, verifyAuthLink, setPassword, loadMe, loadStaff, loadAudit };
 })();
