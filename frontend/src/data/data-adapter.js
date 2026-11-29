@@ -287,7 +287,7 @@
   async function loadMe() {
     const me = currentUser();
     if (!me || !(await accessToken())) return null;
-    const rows = await select("staff", `&user_id=eq.${encodeURIComponent(me.id)}`).catch(() => []);
+    const rows = await select("staff", `&user_id=eq.${encodeURIComponent(me.id)}`);   // a network error throws: the caller tells it apart from "not staff"
     return rows[0]?.active ? rows[0] : null;
   }
   const loadStaff = () => select("staff", "&order=created_at.asc");

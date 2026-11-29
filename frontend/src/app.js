@@ -7,7 +7,7 @@
   const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
   // BACKEND INTEGRATION: This browser storage is for theme/preferences and demo options only; use the data adapter for camera, incident, and video records.
   const safeStore = {
-    get(key, fallback) { try { const value = localStorage.getItem(`accisense:${key}`); return value ? JSON.parse(value) : fallback; } catch { return fallback; } },
+    get(key, fallback) { try { const value = localStorage.getItem(`accisense:${key}`); const parsed = value ? JSON.parse(value) : fallback; return Array.isArray(fallback) && !Array.isArray(parsed) ? fallback : parsed; } catch { return fallback; } },
     set(key, value) { try { localStorage.setItem(`accisense:${key}`, JSON.stringify(value)); } catch {} }
   };
   const DEFAULT_SETTINGS = {
@@ -146,7 +146,7 @@
     return String(value ?? "").replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]);
   }
   const isLive = () => state.dataMode === "live";
-  const datasetLabel = () => state.dataMode === "live" ? "Live · Supabase" : state.dataMode === "error" ? (lastDataSignature ? "Supabase unreachable · last loaded data" : "Supabase unreachable · fixtures") : MOCKS.datasetMode;
+  const datasetLabel = () => state.dataMode === "live" ? "Live · Supabase" : state.dataMode === "error" ? (state.dataLoadedAt ? "Supabase unreachable · last loaded data" : "Supabase unreachable · fixtures") : MOCKS.datasetMode;
   const ROLE_RANK = { viewer: 0, operator: 1, admin: 2 };
   // Fixture mode has no accounts: everything is a local demo, so the demo user may do everything.
   const can = (role) => !window.ACCISENSE_DATA?.enabled || (ROLE_RANK[state.staff?.role] ?? -1) >= ROLE_RANK[role];
@@ -298,14 +298,14 @@
   function severityPill(severity) { return `<span class="severity-pill severity-${String(severity).toLowerCase()}"><i></i>${escapeHtml(severity)}</span>`; }
   function statusPill(status) { return `<span class="status-pill status-${String(status).toLowerCase().replace(/\s+/g, "-")}"><i></i>${escapeHtml(status)}</span>`; }
   function cameraCard(camera) {
-    return `<button class="camera-preview-card" data-action="open-camera" data-camera="${camera.id}" aria-label="Open ${escapeHtml(camera.name)} camera">
+    return `<button class="camera-preview-card" data-action="open-camera" data-camera="${escapeHtml(camera.id)}" aria-label="Open ${escapeHtml(camera.name)} camera">
       ${streamSurface(camera, true)}
       <div class="camera-card-meta"><span><strong>${escapeHtml(camera.id)}</strong><small>${escapeHtml(camera.name)}</small></span><span class="camera-card-status"><i class="status-dot ${camera.status === "live" ? "online" : camera.status === "offline" ? "offline" : "maintenance"}"></i>${escapeHtml(cameraState(camera))}</span></div>
     </button>`;
   }
 
   function incidentRow(incident, compact = false) {
-    return `<div class="incident-row ${compact ? "compact" : ""}"><span class="incident-row-marker sev-${incident.severity.toLowerCase()}">${icon(incident.severity === "High" ? "alert" : incident.severity === "Low" ? "check" : "alert", 14)}</span><button class="incident-row-main" data-action="open-incident" data-id="${incident.id}"><span><strong>${escapeHtml(incident.location)}</strong>${severityPill(incident.severity)}</span><small>${escapeHtml(incident.id)} <i>·</i> ${escapeHtml(incident.time)}</small></button>${statusPill(incident.dispatchStatus)}<button class="icon-button tiny row-arrow" data-action="open-incident" data-id="${incident.id}" aria-label="View ${incident.id}">${icon("chevronRight", 15)}</button></div>`;
+    return `<div class="incident-row ${compact ? "compact" : ""}"><span class="incident-row-marker sev-${incident.severity.toLowerCase()}">${icon(incident.severity === "High" ? "alert" : incident.severity === "Low" ? "check" : "alert", 14)}</span><button class="incident-row-main" data-action="open-incident" data-id="${escapeHtml(incident.id)}"><span><strong>${escapeHtml(incident.location)}</strong>${severityPill(incident.severity)}</span><small>${escapeHtml(incident.id)} <i>·</i> ${escapeHtml(incident.time)}</small></button>${statusPill(incident.dispatchStatus)}<button class="icon-button tiny row-arrow" data-action="open-incident" data-id="${escapeHtml(incident.id)}" aria-label="View ${escapeHtml(incident.id)}">${icon("chevronRight", 15)}</button></div>`;
   }
 
   function localDateKey(date) {
@@ -364,8 +364,8 @@
     // [label, value, icon, tone, note, share 0-100 for the bar, page it opens]
     const cards = [
       ["Incident records", total, "list", "blue", todayCount ? `${todayCount} today` : "None today", null, "logs"],
-      ["Cameras online", `${online}<small> / ${state.cameras.length}</small>`, "camera", camerasPct >= 90 ? "green" : camerasPct >= 60 ? "amber" : "red",
-        online === state.cameras.length ? "All cameras up" : `${state.cameras.length - online} need attention`, camerasPct, "footage"],
+      ["Cameras online", `${online}<small> / ${state.cameras.length}</small>`, "camera", !state.cameras.length ? "blue" : camerasPct >= 90 ? "green" : camerasPct >= 60 ? "amber" : "red",
+        !state.cameras.length ? "No cameras set up" : online === state.cameras.length ? "All cameras up" : `${state.cameras.length - online} need attention`, camerasPct, "footage"],
       isLive() ? ["Awaiting review", waiting, "clock", waiting ? "amber" : "green", waiting ? `${pct(waiting, total)}% of incidents · needs action` : "Nothing waiting", pct(waiting, total), "logs"]
         : ["Auto-relayed", relayed, "arrow", "green", `${pct(relayed, total)}% of incidents`, pct(relayed, total), "logs"],
       ["High severity", highSeverity, "alert", highSeverity ? "red" : "green", `${pct(highSeverity, total)}% of incidents`, pct(highSeverity, total), "logs"]
@@ -465,9 +465,9 @@
     const detailsLabel = isLive() && can("admin") ? "Camera settings" : "Camera details";
     return `${pageHeading("Footage", action)}
       <div class="toolbar footage-toolbar"><div class="segmented pill-tabs" data-seg="camera-status" aria-label="Filter camera status"><span class="seg-indicator" aria-hidden="true"></span><span class="seg-hover" aria-hidden="true"></span><button class="${state.cameraStatus === "all" ? "selected" : ""}" data-action="camera-filter-status" data-status="all">All cameras <span>${state.cameras.length}</span></button><button class="${state.cameraStatus === "online" ? "selected" : ""}" data-action="camera-filter-status" data-status="online">Online <span>${state.cameras.filter((item) => item.status === "live").length}</span></button><button class="${state.cameraStatus === "attention" ? "selected" : ""}" data-action="camera-filter-status" data-status="attention">Needs attention <span>${state.cameras.filter((item) => item.status !== "live").length}</span></button></div>${state.footageLive ? "" : `<label class="toolbar-select">${icon("clock", 15)}<select id="footage-range" aria-label="Recording time range"><option ${state.footageRange === "Last 24 hours" ? "selected" : ""}>Last 24 hours</option><option ${state.footageRange === "Last 7 days" ? "selected" : ""}>Last 7 days</option><option ${state.footageRange === "Last 30 days" ? "selected" : ""}>Last 30 days</option></select>${icon("chevron", 13)}</label>`}<label class="toolbar-search">${icon("search", 15)}<input id="camera-filter" type="search" value="${escapeHtml(state.footageSearch)}" placeholder="Search cameras…"/></label><button class="button button-quiet" data-action="export-footage">${icon("download", 15)} Export frame</button></div>
-      <div class="footage-layout"><section class="panel camera-list-panel"><div class="panel-header"><div><h2>Camera list</h2><p>${cameraList.length} configured</p></div><button class="icon-button" data-action="refresh-cameras" aria-label="Refresh camera list">${icon("refresh", 15)}</button></div><div class="camera-list">${cameraList.length ? cameraList.map((item) => `<div class="camera-list-row"><button class="camera-list-item ${state.selectedCamera === item.id ? "selected" : ""}" data-action="select-camera" data-camera="${item.id}"><span class="camera-row-icon">${icon("camera", 16)}</span><span class="camera-row-copy"><strong>${escapeHtml(item.id)} <i class="status-dot ${item.status === "live" ? "online" : item.status === "offline" ? "offline" : "maintenance"}"></i>${signalBadge(item)}</strong><small>${escapeHtml(item.location)} · ${escapeHtml(item.name)}</small></span>${icon("chevronRight", 14)}</button>${can("admin") ? `<button class="camera-delete" data-action="ask-delete-camera" data-camera="${escapeHtml(item.id)}" aria-label="Delete ${escapeHtml(item.id)}" title="Delete camera">${icon("trash", 15)}</button>` : ""}</div>`).join("") : '<div class="empty-state small-empty"><span class="empty-icon">' + icon("search", 19) + '</span><strong>No cameras found</strong><small>Try a different search or filter.</small></div>'}</div><div class="camera-list-footer"><span class="status-dot online"></span> ${state.cameras.filter((item) => item.status === "live").length} live</div></section>
+      <div class="footage-layout"><section class="panel camera-list-panel"><div class="panel-header"><div><h2>Camera list</h2><p>${cameraList.length} configured</p></div><button class="icon-button" data-action="refresh-cameras" aria-label="Refresh camera list">${icon("refresh", 15)}</button></div><div class="camera-list">${cameraList.length ? cameraList.map((item) => `<div class="camera-list-row"><button class="camera-list-item ${state.selectedCamera === item.id ? "selected" : ""}" data-action="select-camera" data-camera="${escapeHtml(item.id)}"><span class="camera-row-icon">${icon("camera", 16)}</span><span class="camera-row-copy"><strong>${escapeHtml(item.id)} <i class="status-dot ${item.status === "live" ? "online" : item.status === "offline" ? "offline" : "maintenance"}"></i>${signalBadge(item)}</strong><small>${escapeHtml(item.location)} · ${escapeHtml(item.name)}</small></span>${icon("chevronRight", 14)}</button>${can("admin") ? `<button class="camera-delete" data-action="ask-delete-camera" data-camera="${escapeHtml(item.id)}" aria-label="Delete ${escapeHtml(item.id)}" title="Delete camera">${icon("trash", 15)}</button>` : ""}</div>`).join("") : '<div class="empty-state small-empty"><span class="empty-icon">' + icon("search", 19) + '</span><strong>No cameras found</strong><small>Try a different search or filter.</small></div>'}</div><div class="camera-list-footer"><span class="status-dot online"></span> ${state.cameras.filter((item) => item.status === "live").length} live</div></section>
         <section class="panel video-panel"><div class="video-panel-header"><div><div class="video-title-row"><span class="live-indicator ${camera.status !== "live" ? "is-offline" : ""}"><i></i>${escapeHtml(cameraState(camera))}</span><span class="camera-ref">${escapeHtml(camera.id)}</span>${signalBadge(camera, true)}<span class="stream-mode-badge">${state.footageLive ? "Live view" : `Recordings · ${escapeHtml(state.footageRange)}`}</span></div><h2>${escapeHtml(camera.name)} <span>· ${escapeHtml(camera.location)}</span></h2><p class="location-context">${escapeHtml(camera.locationDescription || "")}</p></div><button class="icon-button" data-action="camera-details" aria-label="${detailsLabel}" title="${detailsLabel}">${icon(detailsLabel === "Camera settings" ? "settings" : "more", 17)}</button></div>
-        <div class="video-frame" data-camera-id="${camera.id}">${frame}</div>
+        <div class="video-frame" data-camera-id="${escapeHtml(camera.id)}">${frame}</div>
         <div class="video-controls"><button class="video-control-button primary-control" data-action="toggle-play" aria-label="${state.footagePlaying ? "Pause" : "Play"}">${icon(state.footagePlaying ? "pause" : "play", 17)}</button><span class="video-time" data-video-position>--:--</span><input class="scrubber" id="footage-seek" type="range" min="0" max="100" value="${state.footageProgress}" aria-label="Seek video" disabled/><span class="video-time" data-video-duration>--:--</span><button class="video-control-button" data-action="toggle-volume" aria-label="Toggle audio">${icon(state.footageVolume ? "volume" : "volumeOff", 16)}</button><button class="video-control-button" data-action="fullscreen">${icon("fullscreen", 16)}<span class="sr-only">Toggle full screen</span></button></div>
         ${clipList}
         ${linked ? `<button class="linked-incident" data-action="open-incident" data-id="${linked.id}">${icon("alert", 15)}<span><strong>${escapeHtml(linked.id)}</strong><small>${state.footageLive ? "Latest incident · " : ""}${escapeHtml(linked.type)} · ${escapeHtml(relativeTime(linked))}</small></span>${severityPill(linked.severity)}${icon("chevronRight", 15)}</button>` : ""}
@@ -544,7 +544,7 @@
     for (const camera of state.cameras) {
       const area = areaCoords(camera.location);
       const lat = camera.lat ?? area?.lat, lng = camera.lng ?? area?.lng;
-      if (lat != null) groups.set(camera.id, { key: camera.id, camera, lat, lng, incidents: [] });
+      if (lat != null && lng != null) groups.set(camera.id, { key: camera.id, camera, lat, lng, incidents: [] });
     }
     for (const incident of state.incidents.filter((i) => state.mapSeverities.has(i.severity))) {
       let group = groups.get(incident.cameraId);
@@ -585,9 +585,9 @@
     if (nearestLine) { nearestLine.remove(); nearestLine = null; }
     const camera = getCamera(cameraId);
     const nearest = (state.nearestCache[cameraId] || []).find((r) => r.hotline) || (state.nearestCache[cameraId] || [])[0];
-    if (!camera || camera.lat == null || !nearest) return;
+    if (!camera || camera.lat == null || camera.lng == null || !nearest || nearest.lat == null || nearest.lng == null) return;
     nearestLine = window.L.polyline([[camera.lat, camera.lng], [nearest.lat, nearest.lng]], { className: "nearest-line", weight: 3, dashArray: "6 8" })
-      .addTo(leafletMap).bindTooltip(`Nearest: ${nearest.name} · ${distanceLabel(nearest)}`, { permanent: true, direction: "center", className: "nearest-tooltip" });
+      .addTo(leafletMap).bindTooltip(`Nearest: ${escapeHtml(nearest.name)} · ${escapeHtml(distanceLabel(nearest))}`, { permanent: true, direction: "center", className: "nearest-tooltip" });
     const line = nearestLine;
     fetch(`${routerUrl()}/route/v1/driving/${camera.lng},${camera.lat};${nearest.lng},${nearest.lat}?overview=full&geometries=geojson`)
       .then((res) => res.json())
@@ -797,11 +797,11 @@
   const pendingPill = (action) => `<span class="row-pending" role="status">${icon("refresh", 13, "spin-icon")}<span>${PENDING_LABEL[action] || "Working…"}</span><i class="row-progress" aria-hidden="true"></i></span>`;
   function rowActions(incident) {
     if (state.pendingActions.has(incident.id)) return pendingPill(state.pendingActions.get(incident.id));
-    if (!isLive() || !can("operator") || !needsAction(incident)) return `<button class="button button-table" data-action="open-incident" data-id="${incident.id}">Open</button>`;
+    if (!isLive() || !can("operator") || !needsAction(incident)) return `<button class="button button-table" data-action="open-incident" data-id="${escapeHtml(incident.id)}">Open</button>`;
     const busy = state.alertBusy ? "disabled" : "";
     if (incident.dispatchStatus === "Call failed" || isSevereIncident(incident))
-      return `<button class="button button-table primary-table" data-action="alert-auto" data-id="${incident.id}" ${busy}>${icon("alert", 13)} Retry alert</button><button class="button button-table" data-action="alert-checked" data-id="${incident.id}" ${busy}>${icon("check", 13)} Checked</button>`;
-    return `<button class="button button-table primary-table" data-action="alert-bridge" data-id="${incident.id}" ${busy}>${icon("users", 13)} Call hotline</button><button class="button button-table" data-action="alert-checked" data-id="${incident.id}" ${busy}>${icon("check", 13)} Checked</button>`;
+      return `<button class="button button-table primary-table" data-action="alert-auto" data-id="${escapeHtml(incident.id)}" ${busy}>${icon("alert", 13)} Retry alert</button><button class="button button-table" data-action="alert-checked" data-id="${escapeHtml(incident.id)}" ${busy}>${icon("check", 13)} Checked</button>`;
+    return `<button class="button button-table primary-table" data-action="alert-bridge" data-id="${escapeHtml(incident.id)}" ${busy}>${icon("users", 13)} Call hotline</button><button class="button button-table" data-action="alert-checked" data-id="${escapeHtml(incident.id)}" ${busy}>${icon("check", 13)} Checked</button>`;
   }
 
   function logRow(incident, group = null, child = false) {
@@ -812,7 +812,7 @@
     const badge = count > 1 ? `<button class="group-badge" data-action="toggle-log-group" data-group="${escapeHtml(group.key)}" aria-expanded="${expanded}">${count} alerts ${icon(expanded ? "chevron" : "chevronRight", 12)}</button>` : "";
     const status = needsAction(incident) ? statusPill(incident.dispatchStatus) : `<span class="status-quiet">${escapeHtml(incident.dispatchStatus)}</span>`;
     return `<tr class="log-row sev-${incident.severity.toLowerCase()} ${child ? "group-child" : ""} ${state.pendingActions.has(incident.id) ? "is-pending" : ""}">
-      <td class="log-what"><button class="log-open" data-action="open-incident" data-id="${incident.id}"><strong>${escapeHtml(titleCase(incident.type))}</strong><small>${escapeHtml(where)}</small></button>${badge}</td>
+      <td class="log-what"><button class="log-open" data-action="open-incident" data-id="${escapeHtml(incident.id)}"><strong>${escapeHtml(titleCase(incident.type))}</strong><small>${escapeHtml(where)}</small></button>${badge}</td>
       <td class="log-when" title="${escapeHtml(`${incident.date} ${incident.time} · ${incident.id}`)}">${escapeHtml(relativeTime(incident))}</td>
       <td>${status}</td>
       <td class="table-action-cell">${rowActions(incident)}</td></tr>`;
@@ -826,6 +826,7 @@
     const empty = state.logView === "action"
       ? `<div class="empty-state table-empty"><span class="empty-icon">${icon("check", 20)}</span><strong>Nothing needs action</strong><small>Every incident in this view has been called or checked.</small><button class="button button-secondary" data-action="log-view" data-view="all">Show all incidents</button></div>`
       : `<div class="empty-state table-empty"><span class="empty-icon">${icon("search", 20)}</span><strong>No incidents match these filters</strong><small>Clear a filter or try a different search.</small><button class="button button-secondary" data-action="clear-log-filters">Clear filters</button></div>`;
+    state.logPage = Math.min(Math.max(1, state.logPage), Math.max(1, Math.ceil(groups.length / state.pageSize)));
     const start = (state.logPage - 1) * state.pageSize;
     const page = groups.slice(start, start + state.pageSize);
     if (tbody) tbody.innerHTML = groups.length
@@ -881,7 +882,7 @@
 
   function settingsContent() {
     if (state.settingsTab === "Emergency alerts") return emergencySettings();
-    if (state.settingsTab === "General") return `<div class="settings-grid"><section class="panel settings-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("settings", 17)}</span><div><h2>General preferences</h2></div></div><div class="setting-line"><span><strong>Dashboard refresh interval</strong><small>${isLive() ? "How often new records load from Supabase." : "Refresh the local fixture view."}</small></span><label class="setting-select"><select data-setting-select="refreshInterval" aria-label="Dashboard refresh interval"><option>30 seconds</option><option ${state.settings.refreshInterval === "1 minute" ? "selected" : ""}>1 minute</option><option>5 minutes</option><option>Manual</option></select>${icon("chevron", 13)}</label></div><div class="setting-line"><span><strong>Default map layer</strong><small>Choose the layer shown when Maps opens.</small></span><label class="setting-select"><select data-setting-select="defaultMap" aria-label="Default map layer"><option ${state.settings.defaultMap === "Traffic" ? "selected" : ""}>Traffic</option><option ${state.settings.defaultMap === "Incident density" ? "selected" : ""}>Incident density</option></select>${icon("chevron", 13)}</label></div>${toggleControl("Incident alerts", "realTimeAlerts", isLive() ? "Pop-up when a new incident arrives while the dashboard is open." : "Show local notifications for fixture incidents.")}<div class="settings-card-footer"><span>Preferences are saved in this browser.</span><button class="button button-secondary" data-action="reset-settings">${icon("refresh", 15)} Reset defaults</button></div></section><section class="panel system-information-card"><div class="settings-card-heading"><span class="settings-card-icon info-icon">${icon("shield", 17)}</span><div><h2>Data source</h2></div></div>${dataSourceStatus()}<dl class="system-info-list"><div><dt>Incident records</dt><dd>${state.incidents.length} incidents</dd></div><div><dt>Camera records</dt><dd>${state.cameras.length} cameras</dd></div><div><dt>Detection runs</dt><dd>${state.runs.length} runs</dd></div><div><dt>Detector notes</dt><dd>${state.events.length} notes</dd></div><div><dt>Backend connection</dt><dd>${isLive() ? "Supabase" : "None"}</dd></div></dl><p class="local-note">${isLive() ? `Refreshes every ${escapeHtml(state.settings.refreshInterval)}.` : "Set url and anonKey in src/data/supabase-config.js to load live sjroad_v2 data."}</p></section>${detectionRunsPanel()}</div>`;
+    if (state.settingsTab === "General") return `<div class="settings-grid"><section class="panel settings-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("settings", 17)}</span><div><h2>General preferences</h2></div></div><div class="setting-line"><span><strong>Dashboard refresh interval</strong><small>${isLive() ? "How often new records load from Supabase." : "Refresh the local fixture view."}</small></span><label class="setting-select"><select data-setting-select="refreshInterval" aria-label="Dashboard refresh interval">${["30 seconds", "1 minute", "5 minutes", "Manual"].map((o) => `<option ${state.settings.refreshInterval === o ? "selected" : ""}>${o}</option>`).join("")}</select>${icon("chevron", 13)}</label></div><div class="setting-line"><span><strong>Default map layer</strong><small>Choose the layer shown when Maps opens.</small></span><label class="setting-select"><select data-setting-select="defaultMap" aria-label="Default map layer"><option ${state.settings.defaultMap === "Traffic" ? "selected" : ""}>Traffic</option><option ${state.settings.defaultMap === "Incident density" ? "selected" : ""}>Incident density</option></select>${icon("chevron", 13)}</label></div>${toggleControl("Incident alerts", "realTimeAlerts", isLive() ? "Pop-up when a new incident arrives while the dashboard is open." : "Show local notifications for fixture incidents.")}<div class="settings-card-footer"><span>Preferences are saved in this browser.</span><button class="button button-secondary" data-action="reset-settings">${icon("refresh", 15)} Reset defaults</button></div></section><section class="panel system-information-card"><div class="settings-card-heading"><span class="settings-card-icon info-icon">${icon("shield", 17)}</span><div><h2>Data source</h2></div></div>${dataSourceStatus()}<dl class="system-info-list"><div><dt>Incident records</dt><dd>${state.incidents.length} incidents</dd></div><div><dt>Camera records</dt><dd>${state.cameras.length} cameras</dd></div><div><dt>Detection runs</dt><dd>${state.runs.length} runs</dd></div><div><dt>Detector notes</dt><dd>${state.events.length} notes</dd></div><div><dt>Backend connection</dt><dd>${isLive() ? "Supabase" : "None"}</dd></div></dl><p class="local-note">${isLive() ? `Refreshes every ${escapeHtml(state.settings.refreshInterval)}.` : "Set url and anonKey in src/data/supabase-config.js to load live sjroad_v2 data."}</p></section>${detectionRunsPanel()}</div>`;
     if (state.settingsTab === "Notifications") return `<div class="settings-grid"><section class="panel settings-card"><div class="settings-card-heading"><span class="settings-card-icon amber-icon">${icon("bell", 17)}</span><div><h2>Notification preferences</h2><p>Choose which events should reach your team.</p></div></div>${toggleControl("Critical incident alerts", "realTimeAlerts", "Pop-up in this browser when a new incident arrives.")}${toggleControl("Sound alerts", "soundAlerts", "Play a short tone when a high severity incident arrives.")}${toggleControl("Quiet hours", "quietHours", "Pause pop-ups for low and moderate incidents overnight.")}<div class="settings-card-footer"><span>${isLive() ? "These alerts show while the dashboard is open. SMS and calls are set in Emergency alerts." : "Notification delivery is simulated in this demo."}</span><button class="button button-secondary" data-action="preview-notification">${icon("bell", 15)} Preview notification</button></div></section><section class="panel system-information-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("clock", 17)}</span><div><h2>Quiet hours</h2><p>Set when routine alerts are paused.</p></div></div><div class="quiet-hours-fields"><label>Start time<input type="time" data-quiet-hours="quietHoursStart" value="${escapeHtml(state.settings.quietHoursStart || "22:00")}" aria-label="Quiet hours start time"/></label><label>End time<input type="time" data-quiet-hours="quietHoursEnd" value="${escapeHtml(state.settings.quietHoursEnd || "07:00")}" aria-label="Quiet hours end time"/></label></div><div class="quiet-note">${icon("alert", 15)} Critical incident alerts remain active during quiet hours.</div><button class="button button-primary full-button" data-action="save-quiet-hours">${icon("check", 15)} Save quiet hours</button></section></div>`;
     if (state.settingsTab === "Users" && window.ACCISENSE_DATA?.enabled) return staffPanel();
     if (state.settingsTab === "Users") return `<div class="panel users-panel"><div class="users-panel-header"><div><h2>Team members</h2><p>Manage who can access this monitoring workspace.</p></div><button class="button button-primary" data-action="invite-user">${icon("plus", 15)} Invite teammate</button></div><div class="users-table"><div class="user-table-head"><span>Name</span><span>Role</span><span>Access</span><span></span></div>${state.users.map((user, index) => `<div class="user-table-row"><span class="user-ident"><span class="avatar ${index % 2 ? "avatar-alt" : ""}">${escapeHtml(user.initials)}</span><span><strong>${escapeHtml(user.name)}</strong><small>${escapeHtml(user.email)}</small></span></span><span class="user-role">${escapeHtml(user.role)}</span><span class="user-access"><i class="status-dot online"></i> Active</span><button class="icon-button" data-action="user-menu" data-user="${escapeHtml(user.email)}" aria-label="Manage ${escapeHtml(user.name)}">${icon("more", 16)}</button></div>`).join("")}</div><div class="users-panel-footer"><span>${state.users.length} team members <i>·</i> Demo workspace</span><span>${icon("shield", 14)} User management is simulated locally</span></div></div>`;
@@ -986,6 +987,8 @@
   function renderGate() {
     if (state.gate !== "login" || state.gateError) hideSplash();
     clearInterval(refreshTimer);
+    clearInterval(presenceTimer);
+    stopPings();
     stopStreams();
     stopWatchingLocation();
     if (leafletMap) { leafletMap.remove(); leafletMap = null; nearestLine = null; }
@@ -1045,8 +1048,10 @@
   async function enterApp() {
     const epoch = ++authEpoch;
     state.auth = window.ACCISENSE_DATA.currentUser();
-    state.staff = state.auth ? await window.ACCISENSE_DATA.loadMe() : null;
+    let unreachable = false;
+    state.staff = state.auth ? await window.ACCISENSE_DATA.loadMe().catch(() => { unreachable = true; return null; }) : null;
     if (epoch !== authEpoch) return;
+    if (unreachable) { await hideSplash(); state.gate = "login"; state.gateError = "Could not reach AcciSense. Check the connection and sign in again."; renderGate(); return; }
     if (!state.auth || !state.staff) { await hideSplash(); state.gate = state.auth ? "no-access" : "login"; renderGate(); return; }
     const started = Date.now();
     showSplash(`Welcome, ${who().name.split(" ")[0]}. Loading incidents and cameras…`);
@@ -1074,7 +1079,7 @@
     await Promise.all([alreadySignedOut ? null : window.ACCISENSE_DATA.signOut(), pause(1000)]);
     // open menus and dialogs belong to the old session: left set, the next click would redraw the app
     Object.assign(state, { auth: null, staff: null, staffList: null, staffInvite: null, alertSettings: null, alertLog: [], notifications: [], incidents: [],
-      responders: [], modal: null, drawerIncidentId: null, myLocation: null, gate: "login", gateError: "" });
+      cameras: [], cameraSources: {}, dataLoadedAt: null, responders: [], modal: null, drawerIncidentId: null, myLocation: null, gate: "login", gateError: "" });
     lastDataSignature = "";
     knownIncidentIds = null;
     document.title = APP_TITLE;
@@ -1223,7 +1228,9 @@
   function renderOverlay() {
     const root = $("#overlay-root");
     if (!root) return;
+    hlsPlayers = hlsPlayers.filter((player) => { if (player.media && root.contains(player.media)) { player.destroy(); return false; } return true; });
     root.innerHTML = `<div id="toast-region" class="toast-region"></div>${state.drawerIncidentId ? drawerMarkup(state.drawerIncidentId) : ""}${state.modal && state.modal !== "notifications" && state.modal !== "profile" && state.modal !== "map-filters" ? modalMarkup() : ""}`;
+    if (isLive()) $$(".incident-drawer .stream-surface[data-stream]", root).forEach((surface) => playStream(surface, surface.dataset.stream));
     holdPageScroll();
   }
 
@@ -1339,8 +1346,8 @@
     const actions = !signedIn
       ? `<p class="drawer-note">${icon("shield", 15)} Your account can view incidents. Calling responders and marking incidents checked need the operator role.</p>`
       : severe
-        ? `<p class="drawer-note">${icon("alert", 15)} ${autoSent ? "Severe: the nearest responder was called and texted automatically." : "Severe incidents are called automatically when they arrive. No automatic alert went out for this one."}</p>${autoSent ? "" : `<div class="alert-actions"><button class="button button-primary" data-action="alert-auto" data-id="${incident.id}" ${busy}>${icon("alert", 15)} Send automatic alert now</button></div>`}`
-        : `<div class="alert-actions"><button class="button button-primary" data-action="alert-bridge" data-id="${incident.id}" ${busy || noCallee}>${icon("users", 15)} Call hotline (connect me)</button><button class="button button-secondary" data-action="alert-voice" data-id="${incident.id}" ${busy || noCallee}>${icon("volume", 15)} Send automated voice call</button><button class="button button-quiet" data-action="alert-checked" data-id="${incident.id}" ${busy}>${icon("check", 15)} Mark checked</button></div>`;
+        ? `<p class="drawer-note">${icon("alert", 15)} ${autoSent ? "Severe: the nearest responder was called and texted automatically." : "Severe incidents are called automatically when they arrive. No automatic alert went out for this one."}</p>${autoSent ? "" : `<div class="alert-actions"><button class="button button-primary" data-action="alert-auto" data-id="${escapeHtml(incident.id)}" ${busy}>${icon("alert", 15)} Send automatic alert now</button></div>`}`
+        : `<div class="alert-actions"><button class="button button-primary" data-action="alert-bridge" data-id="${escapeHtml(incident.id)}" ${busy || noCallee}>${icon("users", 15)} Call hotline (connect me)</button><button class="button button-secondary" data-action="alert-voice" data-id="${escapeHtml(incident.id)}" ${busy || noCallee}>${icon("volume", 15)} Send automated voice call</button><button class="button button-quiet" data-action="alert-checked" data-id="${escapeHtml(incident.id)}" ${busy}>${icon("check", 15)} Mark checked</button></div>`;
     const pending = state.pendingActions.get(incident.id);
     if (pending) return `<div class="drawer-section emergency-section"><h3>Emergency response</h3>${pendingPill(pending)}${notificationLog(incident.id)}</div>`;
     const testBanner = signedIn && state.alertSettings?.test_mode ? `<p class="test-banner">${icon("shield", 14)} Test mode: calls and texts go to the test numbers, not to responders.</p>` : "";
@@ -1544,11 +1551,11 @@
             <div class="detail-row"><span>${icon("spark", 15)} Trigger</span><strong>${escapeHtml(incident.routingMode)}</strong></div>
           </div>
           ${incident.clipUrl ? "" : `<div class="footage-reference"><span>${incident.snapshotUrl ? "Snapshot file" : "Footage reference · demo metadata"}</span><strong>${escapeHtml(incident.footageRef || "Clip storage pending integration")}</strong><small>${incident.snapshotUrl ? "No video clip was uploaded for this alert." : "No video file is attached in this demo."}</small></div>`}
-          <div class="drawer-footage-card"><div class="drawer-footage-image">${camera ? streamSurface(camera, true) : icon("camera", 20)}</div><div><strong>Source camera</strong><small>${escapeHtml(incident.cameraId)} · Stream not configured</small></div><button class="button button-secondary" data-action="drawer-camera" data-camera="${incident.cameraId}">Open</button></div>
+          <div class="drawer-footage-card"><div class="drawer-footage-image">${camera ? streamSurface(camera, true) : icon("camera", 20)}</div><div><strong>Source camera</strong><small>${escapeHtml(incident.cameraId)} · Stream not configured</small></div><button class="button button-secondary" data-action="drawer-camera" data-camera="${escapeHtml(incident.cameraId)}">Open</button></div>
           <div class="drawer-note">${icon("spark", 15)} ${isLive() ? "Detected by sjroad_v2 and loaded from Supabase." : "AI detection and nearest-responder routing are fixture data."} No responder is contacted by this dashboard.</div>
           </details>
         </div>
-        <div class="drawer-actions"><button class="button button-secondary" data-action="drawer-camera" data-camera="${incident.cameraId}">${icon("camera", 15)} View camera</button><button class="button button-primary" data-action="close-drawer">Done</button></div>
+        <div class="drawer-actions"><button class="button button-secondary" data-action="drawer-camera" data-camera="${escapeHtml(incident.cameraId)}">${icon("camera", 15)} View camera</button><button class="button button-primary" data-action="close-drawer">Done</button></div>
       </aside>`;
   }
 
@@ -1612,8 +1619,8 @@
       </section>
       <div class="report-columns">
         <section class="report-block"><h3>Incidents per day</h3>
-          <div class="report-trend" role="img" aria-label="Incidents per day from ${dayLabel(days[0][0])} to ${dayLabel(days[days.length - 1][0])}">${days.map(([key, n]) => `<span title="${dayLabel(key)}: ${n}" style="--h:${(n / peak) * 100}%"${n ? "" : ' class="zero"'}></span>`).join("")}</div>
-          <div class="report-axis"><span>${dayLabel(days[0][0])}</span><span>${dayLabel(days[days.length - 1][0])}</span></div>
+          ${days.length ? `<div class="report-trend" role="img" aria-label="Incidents per day from ${dayLabel(days[0][0])} to ${dayLabel(days[days.length - 1][0])}">${days.map(([key, n]) => `<span title="${dayLabel(key)}: ${n}" style="--h:${(n / peak) * 100}%"${n ? "" : ' class="zero"'}></span>`).join("")}</div>
+          <div class="report-axis"><span>${dayLabel(days[0][0])}</span><span>${dayLabel(days[days.length - 1][0])}</span></div>` : `<p class="report-empty">No dated records in this range.</p>`}
         </section>
         <section class="report-block"><h3>Top locations</h3>
           <ol class="report-places">${places.map(([name, n]) => `<li><span>${escapeHtml(name)}</span><b>${n}</b><i style="--w:${(n / places[0][1]) * 100}%"></i></li>`).join("")}</ol>
@@ -1754,17 +1761,17 @@
       if (epoch !== authEpoch) return false;
       if (!window.ACCISENSE_DATA.currentUser()) { signOutToGate(true); return false; }   // the session ended (expired or signed out elsewhere)
       data.ops = ops;
+      const recovered = state.dataMode === "error";
       state.dataMode = "live";
       state.dataError = "";
       state.dataLoadedAt = new Date();
       const signature = JSON.stringify(data, (key, value) => (key === "linkStats" ? undefined : value));
       data.cameras.forEach((fresh) => { const current = getCamera(fresh.id); if (current) current.linkStats = fresh.linkStats; });
-      if (signature === lastDataSignature) refreshSignals();
-      if (signature === lastDataSignature) return true;    // nothing new: keep the page (and any typing) as it is
+      if (signature === lastDataSignature && !recovered) { refreshSignals(); return true; }    // nothing new: keep the page (and any typing) as it is
       lastDataSignature = signature;
       camerasChanged = JSON.stringify(data.cameras) !== JSON.stringify(state.cameras);
       state.incidents = data.incidents;
-      if (data.cameras.length) state.cameras = data.cameras;
+      state.cameras = data.cameras;   // live: an empty camera table means no cameras, never the demo fixtures
       state.runs = data.runs;
       state.events = data.events;
       state.responders = data.ops.responders;
@@ -1777,7 +1784,7 @@
     } catch (error) {
       if (epoch !== authEpoch) return false;
       if (/HTTP 40[13]|JWT|permission denied/i.test(error.message) && window.ACCISENSE_DATA.enabled) {
-        state.staff = await window.ACCISENSE_DATA.loadMe().catch(() => null);
+        state.staff = await window.ACCISENSE_DATA.loadMe().catch(() => state.staff);   // unreachable: keep the session, the next refresh retries
         if (!state.staff) { state.gate = window.ACCISENSE_DATA.currentUser() ? "no-access" : "login"; renderGate(); return true; }
       }
       console.error("[accisense] Supabase load failed:", error);
@@ -1785,7 +1792,9 @@
       state.dataError = error.message;
     }
     // On Footage a stream or clip may be playing: refresh only the bars around it unless the cameras changed.
-    if (state.page === "footage" && !camerasChanged && state.dataMode === "live" && !state.modal && $("#page-content")) refreshChrome();
+    const typing = document.activeElement?.matches?.("input, textarea, select") && document.activeElement.closest("form, #page-content, #overlay-root");
+    if (typing) { lastDataSignature = ""; refreshChrome(); }
+    else if (state.page === "footage" && !camerasChanged && state.dataMode === "live" && !state.modal && $("#page-content")) refreshChrome();
     else renderApp();
     if (fresh.length) announceIncidents(fresh);
     return true;
@@ -1795,7 +1804,7 @@
     const bar = $(".topbar");
     if (bar && !bar.contains(document.activeElement)) bar.outerHTML = topbar();
     syncSidebar();
-    renderOverlay();
+    if (!$("#overlay-root")?.contains(document.activeElement)) renderOverlay();
   }
 
   // ===== Live alerts in the browser: the bell lists the newest incidents; new ones raise a pop-up and, if
@@ -1866,7 +1875,7 @@
   let refreshTimer = null;
   function scheduleLiveRefresh() {
     clearInterval(refreshTimer);
-    if (window.ACCISENSE_DATA?.enabled) refreshTimer = setInterval(loadLiveData, REFRESH_MS[state.settings.refreshInterval] || 60000);
+    if (window.ACCISENSE_DATA?.enabled && state.settings.refreshInterval !== "Manual") refreshTimer = setInterval(loadLiveData, REFRESH_MS[state.settings.refreshInterval] || 60000);
   }
 
   function refreshDashboard() {
