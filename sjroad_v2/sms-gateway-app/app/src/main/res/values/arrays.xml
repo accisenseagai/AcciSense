@@ -17,11 +17,17 @@
         <item>OS default</item>
         <item>Round robin</item>
         <item>Random</item>
+        <item>SIM 1</item>
+        <item>SIM 2</item>
+        <item>SIM 3</item>
     </string-array>
     <string-array name="sim_selection_modes_values">
         <item>OSDefault</item>
         <item>RoundRobin</item>
         <item>Random</item>
+        <item>Sim1</item>
+        <item>Sim2</item>
+        <item>Sim3</item>
     </string-array>
     <string-array name="processing_order_titles">
         <item>LIFO (newer messages first)</item>

@@ -19,7 +19,11 @@ class MessagesSettings(
     enum class SimSelectionMode {
         OSDefault,
         RoundRobin,
-        Random
+        Random,
+        // AcciSense: always this SIM slot (texts and "[call]" calls)
+        Sim1,
+        Sim2,
+        Sim3,
     }
 
     enum class ProcessingOrder {

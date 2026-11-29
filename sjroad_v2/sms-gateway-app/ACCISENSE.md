@@ -20,6 +20,11 @@ see LICENSE), taken at upstream commit `6aacabe38b5421e62a97988024ddb18bec9ddd64
 GitHub Actions (`.github/workflows/sms-gateway-app.yml`) builds `assembleDebug` on every change in this folder and
 publishes `AcciSense-Gateway.apk` as the release `sms-gateway-latest`.
 
+## Which SIM
+
+Settings > Messages > "SIM for texts and calls": the phone's default, round robin, random, or always SIM 1, 2 or 3 (each
+listed with its carrier). Calls use the chosen SIM on Android 11 and later; older phones use the default calling SIM.
+
 ## Send a call
 ```
 curl -X POST -u "USERNAME:PASSWORD" -H "Content-Type: application/json"   -d '{"textMessage":{"text":"[call] AcciSense alert"},"phoneNumbers":["+639171234567"]}'   https://api.sms-gate.app/3rdparty/v1/messages

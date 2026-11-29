@@ -4,6 +4,7 @@ import android.app.TimePickerDialog
 import android.content.SharedPreferences
 import android.os.Bundle
 import android.text.InputType
+import androidx.preference.DropDownPreference
 import androidx.preference.EditTextPreference
 import androidx.preference.Preference
 import me.capcom.smsgateway.R
@@ -32,6 +33,21 @@ class MessagesSettingsFragment : BasePreferenceFragment() {
 
     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
         setPreferencesFromResource(R.xml.messages_preferences, rootKey)
+        labelSims()
+    }
+
+    // AcciSense: "SIM 1" -> "SIM 1 · Smart", and "(not in this phone)" for an empty slot
+    private fun labelSims() {
+        val pref = findPreference<DropDownPreference>("messages.sim_selection_mode") ?: return
+        val sims = me.capcom.smsgateway.helpers.SubscriptionsHelper.getActiveSimCards(requireContext()).associateBy { it.slotIndex }
+        pref.entries = pref.entries.mapIndexed { i, title ->
+            val slot = pref.entryValues[i].toString().removePrefix("Sim").toIntOrNull()?.minus(1)
+            when {
+                slot == null -> title
+                sims[slot] != null -> listOfNotNull("SIM ${slot + 1}", sims[slot]?.carrierName, sims[slot]?.phoneNumber).joinToString(" · ")
+                else -> "SIM ${slot + 1} (not in this phone)"
+            }
+        }.toTypedArray()
     }
 
     override fun onDisplayPreferenceDialog(preference: Preference) {

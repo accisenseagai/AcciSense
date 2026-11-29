@@ -442,10 +442,14 @@ class MessagesService(
             return
         }
         val telecom = context.getSystemService(TelecomManager::class.java)
+        val callExtras = Bundle()
+        callAccount(telecom, selectSimNumber(request.id, request.params))?.let {
+            callExtras.putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, it)
+        }
         for (sourcePhoneNumber in request.message.phoneNumbers) {
             try {
                 val number = decryptAndNormalizePhone(sourcePhoneNumber, request.message.isEncrypted, request.params.skipPhoneValidation)
-                telecom.placeCall(Uri.fromParts("tel", number, null), Bundle())
+                telecom.placeCall(Uri.fromParts("tel", number, null), callExtras)
                 machine.transitionRecipient(id, sourcePhoneNumber, ProcessingState.Processed)
                 logsService.insert(LogEntry.Priority.INFO, MODULE_NAME, "Ringing $number for ${CALL_RING_MS / 1000} s ($id)")
                 delay(CALL_RING_MS)
@@ -456,6 +460,20 @@ class MessagesService(
                 logsService.insert(LogEntry.Priority.ERROR, MODULE_NAME, "Can't place call: " + th.message, mapOf("stacktrace" to th.stackTraceToString()))
                 machine.transitionRecipient(id, sourcePhoneNumber, ProcessingState.Failed, "call: " + th.message)
             }
+        }
+    }
+
+    // The calling account of a SIM slot, so a call goes out on the SIM chosen in Settings > Messages (null: the
+    // phone's default for calls). Matching an account to its SIM needs Android 11; older phones use the default.
+    @SuppressLint("MissingPermission")
+    private fun callAccount(telecom: TelecomManager, simSlot: Int?): android.telecom.PhoneAccountHandle? {
+        if (simSlot == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val subscriptionId = SubscriptionsHelper.getSubscriptionId(context, simSlot) ?: return null
+        val telephony = context.getSystemService(android.telephony.TelephonyManager::class.java)
+        return try {
+            telecom.callCapablePhoneAccounts.firstOrNull { telephony.getSubscriptionId(it) == subscriptionId }
+        } catch (_: SecurityException) {
+            null
         }
     }
 
@@ -541,10 +559,17 @@ class MessagesService(
             throw RuntimeException("No SIMs found")
         }
 
-        return when (settings.simSelectionMode) {
+        return when (val mode = settings.simSelectionMode) {
             MessagesSettings.SimSelectionMode.OSDefault -> null
             MessagesSettings.SimSelectionMode.RoundRobin -> simSlots[(id % simSlots.size).toInt()]
             MessagesSettings.SimSelectionMode.Random -> simSlots.random()
+            MessagesSettings.SimSelectionMode.Sim1,
+            MessagesSettings.SimSelectionMode.Sim2,
+            MessagesSettings.SimSelectionMode.Sim3 -> {
+                val slot = mode.ordinal - MessagesSettings.SimSelectionMode.Sim1.ordinal
+                if (slot !in simSlots) throw RuntimeException("SIM ${slot + 1} is not in this phone: choose another SIM in Settings > Messages")
+                slot
+            }
         }
     }
 
