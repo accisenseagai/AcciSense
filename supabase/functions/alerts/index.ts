@@ -194,15 +194,20 @@ const NEEDS: Record<string, string> = {
 const validOrigin = (o: unknown) => typeof o === "string" && /^(https:\/\/[a-z0-9.-]+|http:\/\/(localhost|127\.0\.0\.1)(:\d+)?)$/i.test(o);
 const validEmail = (e: unknown) => typeof e === "string" && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
 
-// ---- account emails, sent from a Gmail account (Edge Function secrets GMAIL_USER and GMAIL_APP_PASSWORD) ----
-// Gmail needs an app password (Google account -> Security -> 2-Step Verification -> App passwords), not the normal one.
-// Port 465 (TLS): Supabase Edge Functions block outbound 25 and 587.
+// ---- account emails: through Brevo when BREVO_API_KEY is set, else a Gmail account ----
+// Brevo: secrets BREVO_API_KEY (Brevo -> SMTP & API -> API keys) and MAIL_FROM (a sender verified in Brevo -> Senders).
+//   Sent with Brevo's HTTPS API, so no mail port is needed.
+// Gmail: secrets GMAIL_USER and GMAIL_APP_PASSWORD (Google account -> Security -> 2-Step Verification -> App passwords).
+//   Port 465 (TLS): Supabase Edge Functions block outbound 25 and 587.
+const BREVO_API_KEY = (Deno.env.get("BREVO_API_KEY") ?? "").trim();
+const MAIL_FROM = (Deno.env.get("MAIL_FROM") ?? "").trim();
 const GMAIL_USER = Deno.env.get("GMAIL_USER") ?? "";
 const GMAIL_APP_PASSWORD = (Deno.env.get("GMAIL_APP_PASSWORD") ?? "").replace(/\s+/g, "");
 const esc = (v: string) => v.replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c]!));
 
 async function sendAccountEmail(to: string, name: string, link: string, kind: "invite" | "reset", role: string, invitedBy: string | null) {
-  if (!GMAIL_USER || !GMAIL_APP_PASSWORD) return { sent: false, error: "email is not set up (GMAIL_USER / GMAIL_APP_PASSWORD secrets)" };
+  if (!BREVO_API_KEY && (!GMAIL_USER || !GMAIL_APP_PASSWORD)) return { sent: false, error: "email is not set up (BREVO_API_KEY + MAIL_FROM, or GMAIL_USER + GMAIL_APP_PASSWORD secrets)" };
+  if (BREVO_API_KEY && !validEmail(MAIL_FROM)) return { sent: false, error: "MAIL_FROM secret missing: the sender address verified in Brevo" };
   const subject = kind === "invite" ? "Your AcciSense staff account" : "Set a new AcciSense password";
   const intro = kind === "invite"
     ? `${invitedBy ? `${invitedBy} added you` : "You were added"} to AcciSense, the traffic incident dashboard, as ${role}.`
@@ -213,6 +218,15 @@ async function sendAccountEmail(to: string, name: string, link: string, kind: "i
     <p><a href="${esc(link)}" style="display:inline-block;padding:12px 20px;border-radius:12px;background:#d9fa57;color:#1d2606;text-decoration:none;font-weight:600">Choose your password</a></p>
     <p style="color:#5f6368;font-size:13px">The link works once and expires in about an hour. If you did not expect this email, ignore it.</p></div>`;
   try {
+    if (BREVO_API_KEY) {
+      const response = await fetch("https://api.brevo.com/v3/smtp/email", {
+        method: "POST",
+        headers: { "api-key": BREVO_API_KEY, "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify({ sender: { name: "AcciSense", email: MAIL_FROM }, to: [{ email: to, name }], subject, textContent: text, htmlContent: html }),
+      });
+      if (!response.ok) return { sent: false, error: `Brevo: HTTP ${response.status} ${(await response.text()).slice(0, 200)}` };
+      return { sent: true, error: null };
+    }
     const mailer = nodemailer.createTransport({ host: "smtp.gmail.com", port: 465, secure: true, auth: { user: GMAIL_USER, pass: GMAIL_APP_PASSWORD } });
     await mailer.sendMail({ from: `AcciSense <${GMAIL_USER}>`, to, subject, text, html });
     return { sent: true, error: null };
