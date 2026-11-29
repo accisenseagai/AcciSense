@@ -756,7 +756,21 @@
     if (state.mapView) map.setView(state.mapView.center, state.mapView.zoom);
     else if (points.length) map.fitBounds(points, { padding: [60, 60], maxZoom: 15 });
     else map.setView([13.7565, 121.0583], 13);
-    map.on("moveend", () => { state.mapView = { center: map.getCenter(), zoom: map.getZoom() }; });
+    // a notice while the view's centre is outside Batangas province (AcciSense's area); the Philippines limit stays
+    const batangas = L.latLngBounds([13.45, 120.55], [14.2, 121.5]);
+    const notice = L.control({ position: "topright" });
+    notice.onAdd = () => {
+      const box = L.DomUtil.create("div", "map-area-notice");
+      box.setAttribute("role", "status");
+      box.innerHTML = `${icon("alert", 15)}<span>You're outside the Batangas area. AcciSense cameras and responders are in Batangas.</span><button type="button">Back to Batangas</button>`;
+      L.DomEvent.disableClickPropagation(box);
+      box.querySelector("button").addEventListener("click", () => map.flyToBounds(batangas, { duration: 0.8 }));
+      return box;
+    };
+    notice.addTo(map);
+    const checkArea = () => notice.getContainer().classList.toggle("show", !batangas.contains(map.getCenter()));
+    map.on("moveend", () => { state.mapView = { center: map.getCenter(), zoom: map.getZoom() }; checkArea(); });
+    map.whenReady(checkArea);
     leafletMap = map;
     meLayer = null;
     drawMyLocation();

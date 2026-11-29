@@ -3303,3 +3303,9 @@ body.reduce-motion :is(.skeleton, .log-thumb) { animation: none; }
 .demo-run small { overflow: hidden; color: var(--text-2); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .pill-run { color: var(--accent-text); background: color-mix(in srgb, var(--accent) 22%, transparent); }
 .pill-bad { color: var(--red); background: color-mix(in srgb, var(--red) 13%, transparent); }
+
+/* Maps: outside the Batangas area */
+.map-area-notice { display: none; align-items: center; gap: 10px; max-width: 360px; padding: 9px 10px 9px 12px; color: var(--text); border: 1px solid color-mix(in srgb, var(--amber) 45%, var(--line)); border-radius: 14px; background: var(--surface); box-shadow: 0 8px 24px rgb(0 0 0 / 0.14); font-size: 12.5px; line-height: 1.4; }
+.map-area-notice.show { display: flex; }
+.map-area-notice > svg { flex: none; color: var(--amber); }
+.map-area-notice button { flex: none; padding: 6px 10px; color: var(--accent-text); border: 0; border-radius: 999px; background: color-mix(in srgb, var(--accent) 24%, transparent); font: inherit; font-weight: 700; cursor: pointer; }
