@@ -3309,3 +3309,11 @@ body.reduce-motion :is(.skeleton, .log-thumb) { animation: none; }
 .map-area-notice.show { display: flex; }
 .map-area-notice > svg { flex: none; color: var(--amber); }
 .map-area-notice button { flex: none; padding: 6px 10px; color: var(--accent-text); border: 0; border-radius: 999px; background: color-mix(in srgb, var(--accent) 24%, transparent); font: inherit; font-weight: 700; cursor: pointer; }
+
+/* Maps: the map data credit (OpenStreetMap requires it) as a small (c) chip that opens on hover, focus or tap */
+.leaflet-container .leaflet-control-attribution { position: relative; overflow: hidden; width: 22px; height: 22px; margin: 0 8px 8px 0; padding: 0; color: transparent; border-radius: 999px; white-space: nowrap; cursor: default; }
+.leaflet-container .leaflet-control-attribution::before { content: "©"; position: absolute; inset: 0; display: grid; place-items: center; color: var(--text-2); font-size: 12px; font-weight: 700; }
+.leaflet-container .leaflet-control-attribution:is(:hover, :focus-within, :active) { width: auto; height: auto; padding: 2px 8px; color: var(--text-2); }
+.leaflet-container .leaflet-control-attribution:is(:hover, :focus-within, :active)::before { content: none; }
+.leaflet-container .leaflet-control-attribution a { color: inherit; }
+.leaflet-container .leaflet-control-attribution { background: var(--surface); box-shadow: 0 1px 4px rgb(0 0 0 / 0.15); }

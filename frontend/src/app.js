@@ -710,6 +710,7 @@
     const philippines = L.latLngBounds([4.2, 115.8], [21.4, 127.2]);
     const map = L.map(host, { zoomControl: true, scrollWheelZoom: true, maxBounds: philippines.pad(0.05), maxBoundsViscosity: 1 });
     map.setMinZoom(map.getBoundsZoom(philippines));
+    map.attributionControl.setPrefix(false);   // drop "Leaflet"; the map data credit stays (required), shrunk to a © chip in CSS
     const osm = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
       maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors'
     }).addTo(map);
