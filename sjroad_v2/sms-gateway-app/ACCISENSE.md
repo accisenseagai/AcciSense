@@ -1,0 +1,25 @@
+# AcciSense Gateway (Android)
+
+A copy of [SMS Gateway for Android](https://github.com/capcom6/android-sms-gateway) by capcom6 (Apache License 2.0,
+see LICENSE), taken at upstream commit `6aacabe38b5421e62a97988024ddb18bec9ddd64`, with one addition for AcciSense: **calls**.
+
+## What was added
+- A text message whose text starts with `[call]` is not texted: the phone rings each recipient from its SIM and hangs
+  up after 30 seconds (`CALL_RING_MS`). It is an alarm that goes with the alert SMS: Android gives apps no way to play
+  a spoken message into a call. It travels like any other message (local API or the public cloud server), so the
+  cloud server needs no change. Code: `MessagesService.placeCalls`, constants in `modules/messages/Module.kt`.
+- Permissions CALL_PHONE and ANSWER_PHONE_CALLS (hang up, Android 9+), asked together with the SMS permissions.
+- Its own app id, `ai.accisense.smsgateway` (name "AcciSense Gateway"), so it installs next to the official app.
+- No Firebase project: this build has no google-services.json, so push goes over the app's SSE connection instead of
+  FCM (`PushService.register`). Messages arrive the same way, with a persistent notification while it runs.
+- A fixed signing key in the repo (`app/accisense-gateway.jks`, password `accisense`) so each build installs over the
+  last one. It is not secret; anyone could sign an APK with it.
+
+## Build
+GitHub Actions (`.github/workflows/sms-gateway-app.yml`) builds `assembleDebug` on every change in this folder and
+publishes `AcciSense-Gateway.apk` as the release `sms-gateway-latest`.
+
+## Send a call
+```
+curl -X POST -u "USERNAME:PASSWORD" -H "Content-Type: application/json"   -d '{"textMessage":{"text":"[call] AcciSense alert"},"phoneNumbers":["+639171234567"]}'   https://api.sms-gate.app/3rdparty/v1/messages
+```

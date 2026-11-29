@@ -1,0 +1,44 @@
+# Builds the AcciSense Gateway Android app (sjroad_v2/sms-gateway-app: SMS Gateway for Android plus calls) and publishes
+# AcciSense-Gateway.apk as the release "sms-gateway-latest". A failed build publishes its log as "sms-gateway-ci-log".
+name: AcciSense Gateway app (Android)
+on:
+  push:
+    branches: [main]
+    paths: ["sjroad_v2/sms-gateway-app/**", ".github/workflows/sms-gateway-app.yml"]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+    defaults:
+      run:
+        working-directory: sjroad_v2/sms-gateway-app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Build the APK
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleDebug 2>&1 | tee ../../build.log
+      - name: Publish the APK
+        working-directory: .
+        run: |
+          apk=$(ls sjroad_v2/sms-gateway-app/app/build/outputs/apk/debug/*.apk | head -n 1)
+          cp "$apk" AcciSense-Gateway.apk
+          gh release delete sms-gateway-latest --yes --cleanup-tag || true
+          gh release create sms-gateway-latest AcciSense-Gateway.apk --title "AcciSense Gateway (Android)" --latest=false \
+            --notes "SMS Gateway for Android (capcom6, Apache-2.0) plus [call] messages. Built from ${GITHUB_SHA::7}."
+          gh release delete sms-gateway-ci-log --yes --cleanup-tag || true
+      - name: Publish the log of a failed build
+        if: failure()
+        working-directory: .
+        run: |
+          gh release delete sms-gateway-ci-log --yes --cleanup-tag || true
+          gh release create sms-gateway-ci-log build.log --prerelease --title "Gateway app build log (failed)" --notes "Failed build of ${GITHUB_SHA::7}"
