@@ -3030,3 +3030,38 @@ body[data-theme="dark"] .button.button-checked { color: #06140d; background: #34
 .metric-card { grid-template-rows: auto auto 1fr; align-content: start; gap: 6px; }
 .metric-card .metric-value-row { margin-top: 4px; }
 .metric-card .metric-foot { align-self: end; }
+
+/* ===== Incident logs v2: a photo with a full-width "More details" under it, clear location/camera chips ===== */
+.logs-table .log-media { width: 196px; padding-top: 12px; padding-bottom: 12px; vertical-align: top; }
+.logs-table .log-media .log-thumb { display: block; width: 180px; height: 101px; padding: 0; border: 0; border-radius: 14px; cursor: pointer; }
+.logs-table .log-media .details-button { display: flex; justify-content: center; width: 180px; min-height: 34px; margin-top: 8px; border-radius: 11px; }
+.logs-table .log-media .row-pending { width: 180px; margin-top: 8px; }
+.logs-table .log-what { vertical-align: middle; }
+.logs-table .log-open { display: block; }
+.log-text { gap: 10px; }
+.log-text strong { font-size: 15px; }
+.log-meta { gap: 8px; }
+.meta-chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px 5px 8px; color: var(--text); border-radius: 999px; font-size: 12.5px; font-weight: 600; }
+.meta-chip svg { flex: none; }
+.chip-location { background: color-mix(in srgb, var(--blue) 14%, transparent); }
+.chip-location svg { color: var(--blue); }
+.chip-camera { background: color-mix(in srgb, var(--purple) 14%, transparent); font-variant-numeric: tabular-nums; }
+.chip-camera svg { color: var(--purple); }
+body[data-theme="dark"] .chip-location svg { color: #7cc3d4; }
+body[data-theme="dark"] .chip-camera svg { color: #b09ce6; }
+.log-row.is-pending td:not(.table-action-cell) { opacity: 1; }
+.log-row.is-pending :is(.log-thumb, .log-what, .log-when, td:last-child) { opacity: .55; transition: opacity .2s var(--ease); }
+
+/* smaller pager */
+#pagination { gap: 6px; }
+#pagination .page-arrow, #pagination .page-number { width: 36px; height: 36px; border-radius: 11px; font-size: 14px; }
+#pagination .page-arrow svg { width: 16px; height: 16px; }
+
+@media (max-width: 760px) {
+  .logs-table .log-media { width: 132px; }
+  .logs-table .log-media .log-thumb, .logs-table .log-media .details-button, .logs-table .log-media .row-pending { width: 120px; }
+  .logs-table .log-media .log-thumb { height: 68px; }
+  #pagination .page-arrow, #pagination .page-number { width: 32px; height: 32px; font-size: 13px; }
+}
+.logs-table td.log-what { display: table-cell; }
+.logs-table td.log-what .group-badge { margin-top: 10px; }

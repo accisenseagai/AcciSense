@@ -807,14 +807,14 @@
     const thumb = incident.snapshotUrl
       ? `<img src="${escapeHtml(incident.snapshotUrl)}" alt="" loading="lazy" decoding="async" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:'thumb-empty'}))"/>`
       : `<span class="thumb-empty"></span>`;
-    const meta = `<span class="log-meta"><span title="Location">${icon("location", 12)}${escapeHtml(incident.location || "Unknown area")}</span><span title="${escapeHtml(camera?.name || "Camera")}">${icon("camera", 12)}${escapeHtml(incident.cameraId || "—")}</span></span>`;
+    const meta = `<span class="log-meta"><span class="meta-chip chip-location" title="Location">${icon("location", 14)}${escapeHtml(incident.location || "Unknown area")}</span><span class="meta-chip chip-camera" title="${escapeHtml(camera?.name || "Camera")}">${icon("camera", 14)}${escapeHtml(incident.cameraId || "—")}</span></span>`;
     const badge = count > 1 ? `<button class="group-badge" data-action="toggle-log-group" data-group="${escapeHtml(group.key)}" aria-expanded="${expanded}">${count} alerts ${icon(expanded ? "chevron" : "chevronRight", 12)}</button>` : "";
     const status = needsAction(incident) ? statusPill(incident.dispatchStatus) : `<span class="status-quiet">${escapeHtml(incident.dispatchStatus)}</span>`;
     return `<tr class="log-row sev-${incident.severity.toLowerCase()} ${child ? "group-child" : ""} ${state.pendingActions.has(incident.id) ? "is-pending" : ""}">
-      <td class="log-what"><button class="log-open" data-action="open-incident" data-id="${escapeHtml(incident.id)}"><span class="log-thumb sev-${incident.severity.toLowerCase()}">${thumb}</span><span class="log-text"><strong>${escapeHtml(titleCase(incident.type))}</strong>${meta}</span></button>${badge}</td>
+      <td class="log-media"><button class="log-thumb sev-${incident.severity.toLowerCase()}" data-action="open-incident" data-id="${escapeHtml(incident.id)}" aria-label="Photo of ${escapeHtml(incident.id)}">${thumb}</button>${rowActions(incident)}</td>
+      <td class="log-what"><button class="log-open" data-action="open-incident" data-id="${escapeHtml(incident.id)}"><span class="log-text"><strong>${escapeHtml(titleCase(incident.type))}</strong>${meta}</span></button>${badge}</td>
       <td class="log-when" title="${escapeHtml(`${incident.date} ${incident.time} · ${incident.id}`)}">${escapeHtml(relativeTime(incident))}</td>
-      <td>${status}</td>
-      <td class="table-action-cell">${rowActions(incident)}</td></tr>`;
+      <td>${status}</td></tr>`;
   }
 
   function renderLogTable() {
@@ -857,7 +857,7 @@
     return `${pageHeading("Incident logs", headingAction)}
       <div class="logs-toolbar"><div class="log-tabs segmented pill-tabs" data-seg="log-view" role="tablist" aria-label="Incident queue"><span class="seg-indicator" aria-hidden="true"></span><span class="seg-hover" aria-hidden="true"></span>${tabs}</div><div class="logs-toolbar-right">${searchFilter}${chips}${filtersButton}</div></div>
       ${state.logFiltersOpen ? `<div class="logs-advanced">${severityFilter}${statusFilter}${rangeFilter}${exactDateFilter}<button class="button button-quiet" data-action="clear-log-filters">${icon("refresh", 14)} Reset all</button></div>` : ""}
-      <section class="panel logs-panel"><div class="logs-table-wrap"><table class="logs-table compact-logs"><thead><tr><th>Incident</th><th>When</th><th>Status</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody id="logs-body"></tbody></table></div><div class="table-footer"><span id="page-label"></span><div class="pagination"><div id="pagination" class="pagination-buttons"></div></div></div></section>
+      <section class="panel logs-panel"><div class="logs-table-wrap"><table class="logs-table compact-logs"><thead><tr><th><span class="sr-only">Photo</span></th><th>Incident</th><th>When</th><th>Status</th></tr></thead><tbody id="logs-body"></tbody></table></div><div class="table-footer"><span id="page-label"></span><div class="pagination"><div id="pagination" class="pagination-buttons"></div></div></div></section>
       <div class="logs-summary"><div class="summary-note">${icon("shield", 16)} <span>${isLive() ? "Records come from the sjroad_v2 detector via <strong>Supabase</strong>." : "Records and dispatch information use <strong>local fixtures</strong>."} Alerts from one camera within 2 minutes are grouped as one incident.</span></div><span>${state.incidents.length} total records</span></div>`;
   }
 
