@@ -88,6 +88,7 @@
     // stored settings from older versions lack newer keys, so defaults fill the gaps
     settings: { ...DEFAULT_SETTINGS, ...safeStore.get("settings", {}) },
     recordingClipId: null,   // Footage > Recordings: the incident whose clip is playing
+    clipView: safeStore.get("clipView", "raw"),   // crash clips: "raw" camera picture or "ai" (the detector's boxes drawn on)
     connectedIntegrations: safeStore.get("integrations", []),
     users: safeStore.get("users", MOCKS.users.map((user) => ({ ...user })))
   };
@@ -454,7 +455,7 @@
     const range = state.footageRange.toLowerCase();
     const action = `${can("admin") ? `<button class="button button-secondary" data-action="add-camera">${icon("plus", 15)} Set up camera</button>` : ""}<div class="segmented footage-mode pill-tabs" data-seg="footage-mode"><span class="seg-indicator" aria-hidden="true"></span><span class="seg-hover" aria-hidden="true"></span><button id="live-mode-button" class="${state.footageLive ? "selected" : ""}" data-action="footage-mode" data-mode="live">Live</button><button id="recorded-mode-button" class="${state.footageLive ? "" : "selected"}" data-action="footage-mode" data-mode="recordings">Recordings</button></div>${state.footageLive && (camera.status !== "live" || camera.streamUrl) ? `<button class="button button-primary" data-action="retry-camera">${icon("refresh", 15)} Reconnect</button>` : ""}`;
     const frame = state.footageLive ? streamSurface(camera)
-      : clip ? `<div class="stream-surface"><video id="camera-video" class="stream-video" playsinline preload="metadata" crossorigin="anonymous" src="${escapeHtml(clip.clipUrl)}"${clip.snapshotUrl ? ` poster="${escapeHtml(clip.snapshotUrl)}"` : ""}></video></div>`
+      : clip ? `<div class="stream-surface"><video id="camera-video" class="stream-video" playsinline preload="metadata" crossorigin="anonymous" src="${escapeHtml(clipSrc(clip))}" ${clipData(clip)}${clip.snapshotUrl ? ` poster="${escapeHtml(clip.snapshotUrl)}"` : ""}></video>${clipViewSwitch(clip)}</div>`
       : `<div class="stream-surface"><video id="camera-video" class="stream-video" playsinline></video><div class="stream-empty">${icon("clock", 24)}<strong>No recorded clips</strong><small>No crash clips from ${escapeHtml(camera.id)} in the ${escapeHtml(range)}.${isLive() ? "" : " Fixture records carry no clips."}</small></div></div>`;
     const clipList = state.footageLive ? "" : `<div class="clip-list"><div class="clip-list-head"><strong>Crash clips</strong><small>${clips.length} in the ${escapeHtml(range)}</small></div>${clips.length ? `<div class="clip-items">${clips.map((item) => `<button class="clip-item ${clip?.id === item.id ? "selected" : ""}" data-action="play-clip" data-id="${escapeHtml(item.id)}"><span class="clip-time">${escapeHtml(relativeTime(item))}</span>${severityPill(item.severity)}<small>${escapeHtml(item.id)}</small></button>`).join("")}</div>` : ""}</div>`;
     let footerText = `Camera ${camera.status}`;
@@ -1355,9 +1356,31 @@
     if (!d?.medical) return "";
     return `<div class="drawer-status-box medical-box"><span>Medical priority${d.medicalWhy ? `<small>${escapeHtml(d.medicalWhy)}</small>` : ""}</span><span class="severity-pill severity-${MEDICAL_CLASS[d.medical] || "low"}"><i></i>${escapeHtml(titleCase(d.medical))}</span></div>`;
   }
+  // Crash clips come as the plain camera picture and, for newer alerts, as the AI saw it (boxes, labels, banner).
+  const clipSrc = (incident) => (state.clipView === "ai" && incident.clipAiUrl ? incident.clipAiUrl : incident.clipUrl);
+  const clipData = (incident) => `data-clip-raw="${escapeHtml(incident.clipUrl)}" data-clip-ai="${escapeHtml(incident.clipAiUrl || "")}"`;
+  function clipViewSwitch(incident) {
+    const ai = Boolean(incident.clipAiUrl), view = ai ? state.clipView : "raw";
+    return `<div class="clip-view-switch" role="group" aria-label="Video view"><button type="button" class="${view === "raw" ? "on" : ""}" data-action="clip-view" data-view="raw" aria-pressed="${view === "raw"}">${icon("camera", 13)} Camera</button><button type="button" class="${view === "ai" ? "on" : ""}" data-action="clip-view" data-view="ai" aria-pressed="${view === "ai"}" ${ai ? "" : 'disabled title="No AI-vision video for this alert: it was recorded before the detector saved one"'}>${icon("spark", 13)} AI vision</button></div>`;
+  }
+  // Swap every clip on screen to the chosen view, at the same moment and play state.
+  function applyClipView() {
+    $$("video[data-clip-raw]").forEach((video) => {
+      const next = state.clipView === "ai" && video.dataset.clipAi ? video.dataset.clipAi : video.dataset.clipRaw;
+      if (!next || video.getAttribute("src") === next) return;
+      const at = video.currentTime, playing = !video.paused;
+      video.setAttribute("src", next);
+      video.addEventListener("loadedmetadata", () => { try { video.currentTime = Math.min(at, video.duration || at); } catch {} if (playing) video.play().catch(() => {}); }, { once: true });
+    });
+    $$(".clip-view-switch").forEach((group) => {
+      const shown = $('[data-view="ai"]', group)?.disabled ? "raw" : state.clipView;   // no AI clip: the camera clip stays
+      $$("button", group).forEach((button) => { const on = button.dataset.view === shown; button.classList.toggle("on", on); button.setAttribute("aria-pressed", on); });
+    });
+  }
+
   // The clip if there is one, otherwise the snapshot: what the operator looks at first.
   function drawerMedia(incident) {
-    if (incident.clipUrl) return `<div class="incident-clip"><video controls preload="metadata" playsinline src="${escapeHtml(incident.clipUrl)}"${incident.snapshotUrl ? ` poster="${escapeHtml(incident.snapshotUrl)}"` : ""}></video><small>Up to 10 s before and 15 s after the crash · <a href="${escapeHtml(incident.clipUrl)}" target="_blank" rel="noopener">Open video</a></small></div>`;
+    if (incident.clipUrl) return `<div class="incident-clip"><div class="clip-frame"><video controls preload="metadata" playsinline src="${escapeHtml(clipSrc(incident))}" ${clipData(incident)}${incident.snapshotUrl ? ` poster="${escapeHtml(incident.snapshotUrl)}"` : ""}></video>${clipViewSwitch(incident)}</div><small>Up to 10 s before and 15 s after the crash · <a href="${escapeHtml(clipSrc(incident))}" target="_blank" rel="noopener">Open video</a></small></div>`;
     return incident.snapshotUrl ? snapshotFigure(incident) : "";
   }
   function detectionSection(incident) {
@@ -2299,6 +2322,7 @@ Their current password keeps working until they use the link.`)) staffAction({ a
       case "ask-delete-camera": if (!can("admin")) break; state.cameraDeleteId = target.dataset.camera; state.modal = "camera-delete"; renderApp(); break;
       case "confirm-delete-camera": deleteCamera(state.cameraDeleteId); break;
       case "add-camera": if (window.ACCISENSE_DATA?.enabled) { if (!can("admin")) break; state.cameraEditId = null; state.modal = "camera-edit"; } else state.modal = "new-camera"; renderApp(); break;
+      case "clip-view": state.clipView = target.dataset.view === "ai" ? "ai" : "raw"; safeStore.set("clipView", state.clipView); applyClipView(); break;
       case "play-clip": state.recordingClipId = target.dataset.id; renderPage(); $("#camera-video")?.play().catch(() => {}); break;
       case "camera-details": { const camera = getCamera(state.selectedCamera); if (!camera) break; if (window.ACCISENSE_DATA?.enabled && can("admin")) { state.cameraEditId = camera.id; state.modal = "camera-edit"; renderApp(); break; } showToast(`${camera.id} · ${camera.location}`, `${camera.locationDescription || camera.name} · ${isLive() ? `${titleCase(camera.status)}${camera.streamUrl ? " · stream address set" : " · no stream address"}` : `Fixture status: ${camera.status}`}`); break; }
       case "map-camera": state.selectedCamera = target.dataset.camera; setPage("footage"); break;

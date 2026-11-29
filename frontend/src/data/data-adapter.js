@@ -54,8 +54,10 @@
       footageRef: snapshot,
       snapshotRef: snapshot,
       clipRef: pick(row, "clipRef") || "",
+      clipAiRef: pick(row, "clipAiRef") || "",   // the same clip with the detector's boxes drawn on it (newer alerts)
       snapshotUrl: /^https?:\/\//.test(snapshot) ? snapshot : "",   // set by signMedia() for bucket paths
       clipUrl: "",
+      clipAiUrl: "",
       time: pick(row, "time") || stamp.time || "",
       date: String(pick(row, "date") || stamp.date || "").slice(0, 10),
       location,
@@ -242,7 +244,7 @@
   const SIGN_SECONDS = 3600;
   const signed = new Map();   // "bucket/path" -> { url, until }
   async function signMedia(incidents) {
-    const jobs = [[CONFIG.snapshotBucket, "snapshotRef", "snapshotUrl"], [CONFIG.clipBucket || "clips", "clipRef", "clipUrl"]];
+    const jobs = [[CONFIG.snapshotBucket, "snapshotRef", "snapshotUrl"], [CONFIG.clipBucket || "clips", "clipRef", "clipUrl"], [CONFIG.clipBucket || "clips", "clipAiRef", "clipAiUrl"]];
     for (const [bucket, refKey, urlKey] of jobs) {
       const need = [...new Set(incidents.map((i) => i[refKey]).filter((r) => r && !/^https?:\/\//.test(r))
         .map((r) => bucketPath(r, bucket)).filter((path) => !(signed.get(`${bucket}/${path}`)?.until > Date.now() + 300000)))];

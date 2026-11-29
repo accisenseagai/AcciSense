@@ -115,6 +115,13 @@ def find_clip(folder, alert):
     return None
 
 
+def find_ai_clip(folder, alert, clip):
+    """The AI-vision clip the detector saved next to the camera clip ('<name>_ai.mp4'), or None (older runs)."""
+    name = alert.get("clip_ai") or (clip.name[:-4] + "_ai.mp4" if clip else None)
+    path = folder / name if name else None
+    return path if path and path.exists() else None
+
+
 def source_key(source, t_event):
     return (str(source).replace("\\", "/"), round(float(t_event), 2))
 
@@ -230,7 +237,12 @@ def backfill_clips(db, folder):
             print(f"  {row['id']}: no clip (source {row['source']} not on this PC)")
             continue
         db.upload_file("clips", clip, "video/mp4")
-        db.update("incidents", f"id=eq.{quote(row['id'])}", {"clip_ref": f"clips/{clip.name}"})
+        change = {"clip_ref": f"clips/{clip.name}"}
+        ai = find_ai_clip(folder, alert, clip)
+        if ai:
+            db.upload_file("clips", ai, "video/mp4")
+            change["clip_ai_ref"] = f"clips/{ai.name}"
+        db.update("incidents", f"id=eq.{quote(row['id'])}", change)
         print(f"  {row['id']}: clip {clip.name} ({clip.stat().st_size / 1e6:.1f} MB)")
         done += 1
     print(f"\n{'[dry run] ' if db.dry_run else ''}clips added to {done} of {len(rows)} incidents without one")
@@ -295,6 +307,10 @@ def main():
         if clip:
             db.upload_file("clips", clip, "video/mp4")
             row["clip_ref"] = f"clips/{clip.name}"
+            ai = find_ai_clip(folder, alert, clip)
+            if ai:
+                db.upload_file("clips", ai, "video/mp4")
+                row["clip_ai_ref"] = f"clips/{ai.name}"
         else:
             print("  (no video clip: the detector saved none and the source video is not on this PC)")
         if db.dry_run:

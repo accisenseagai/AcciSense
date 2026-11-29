@@ -42,6 +42,7 @@ These names and values must match `src/data/mock-data.js` exactly. Otherwise fil
 | `x`, `y` | number, 0-100 | `37`, `17` | Map position. Use the chosen location's `x` / `y` |
 | `footageRef` | text | `snapshots/20261127_105108_test_video_8_3.2s.jpg` | Storage path of the uploaded snapshot (detector `snapshot`) |
 | `clip_ref` | text | `clips/20261127_105108_test_video_8_3.2s.mp4` | Storage path of the 25 s clip (detector `clip`). The incident drawer plays it |
+| `clip_ai_ref` | text | `clips/20261127_105108_test_video_8_3.2s_ai.mp4` | The same clip with the detector's boxes and banner drawn on it (detector `clip_ai`). The "AI vision" switch plays it; empty for alerts recorded before it existed |
 | `dispatchStatus` | text | `Auto-relayed` | Constant. The only value the UI filter knows |
 | `responderDestination` | text | `Nearest emergency responder` | Constant for now |
 | `routingMode` | text | `AI-triggered automatic relay` | Constant for now |
@@ -248,6 +249,7 @@ create table incidents (
   location text, location_description text, x numeric, y numeric,
   footage_ref text,                            -- path in the snapshots bucket
   clip_ref text,                               -- path in the clips bucket
+  clip_ai_ref text,                            -- path in the clips bucket: the AI-vision clip
   dispatch_status text default 'Auto-relayed',
   responder_destination text default 'Nearest emergency responder',
   routing_mode text default 'AI-triggered automatic relay',

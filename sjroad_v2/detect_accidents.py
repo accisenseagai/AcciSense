@@ -1049,19 +1049,29 @@ CLIP_WIDTH = 1280                      # clips are scaled down to this width: sm
 CLIP_JPEG_Q = 80                       # frames wait in memory as JPEG: ~80 KB each at 720p instead of 2.7 MB raw
 
 
+CLIP_VIEWS = ("raw", "ai")   # the camera picture as it is, and the same picture with the detector's boxes and banner
+
+
+def ai_clip_name(name):
+    """'x.mp4' -> 'x_ai.mp4': the AI-vision clip saved next to the camera clip."""
+    return name[:-4] + "_ai.mp4"
+
+
 class ClipRecorder:
-    """Keeps the last CLIP_BUFFER_S of raw frames (JPEG in memory) and, per alert, writes the frames from
-    CLIP_PRE_S before to CLIP_POST_S after the crash as an H.264 MP4 that browsers play. Encoding runs in ffmpeg in
-    a thread of its own, so the detector does not wait for it. No ffmpeg on PATH: enabled is False, nothing saved."""
+    """Keeps the last CLIP_BUFFER_S of frames (JPEG in memory) and, per alert, writes the frames from CLIP_PRE_S
+    before to CLIP_POST_S after the crash as H.264 MP4s that browsers play: one of the raw camera picture, one of
+    the AI's view (boxes, labels, the ACCIDENT banner; '<name>_ai.mp4'). Encoding runs in ffmpeg in threads of its
+    own, so the detector does not wait for it. No ffmpeg on PATH: enabled is False, nothing saved."""
 
     def __init__(self):
         self.ffmpeg = shutil.which("ffmpeg")
         self.enabled = bool(self.ffmpeg)
-        self.buffer = deque()     # (time, jpeg bytes)
+        self.buffers = {view: deque() for view in CLIP_VIEWS}     # view -> (time, jpeg bytes)
         self.open = []            # clips still collecting frames after their alert
         self.threads = []
 
-    def add(self, t, frame):
+    def add(self, t, frame, view="raw"):
+        """view 'raw' is added first in a frame and closes finished clips; 'ai' (the drawn frame) follows it."""
         if not self.enabled:
             return
         h, w = frame.shape[:2]
@@ -1071,30 +1081,33 @@ class ClipRecorder:
         if not ok:
             return
         item = (t, jpg.tobytes())
-        self.buffer.append(item)
-        while self.buffer and self.buffer[0][0] < t - CLIP_BUFFER_S:
-            self.buffer.popleft()
+        buffer = self.buffers[view]
+        buffer.append(item)
+        while buffer and buffer[0][0] < t - CLIP_BUFFER_S:
+            buffer.popleft()
         for clip in self.open:
             if clip["start"] <= t <= clip["end"]:
-                clip["frames"].append(item)
-        for clip in [c for c in self.open if t >= c["end"]]:
-            self._finish(clip)
+                clip["frames"][view].append(item)
+        if view == "raw":
+            for clip in [c for c in self.open if t >= c["end"]]:
+                self._finish(clip)
 
     def start(self, t_event, path):
         if self.enabled:
             start = t_event - CLIP_PRE_S
             self.open.append(dict(start=start, end=t_event + CLIP_POST_S, path=Path(path),
-                                  frames=[f for f in self.buffer if f[0] >= start]))
+                                  frames={view: [f for f in self.buffers[view] if f[0] >= start] for view in CLIP_VIEWS}))
 
     def _finish(self, clip):
         self.open.remove(clip)
-        frames = clip["frames"]
-        if len(frames) < 2:
-            return
-        fps = (len(frames) - 1) / max(frames[-1][0] - frames[0][0], 1e-3)   # real rate: live streams drop frames
-        th = threading.Thread(target=self._encode, args=(frames, fps, clip["path"]), daemon=False)
-        th.start()
-        self.threads.append(th)
+        for view, frames in clip["frames"].items():
+            if len(frames) < 2:
+                continue
+            fps = (len(frames) - 1) / max(frames[-1][0] - frames[0][0], 1e-3)   # real rate: live streams drop frames
+            path = clip["path"] if view == "raw" else clip["path"].with_name(ai_clip_name(clip["path"].name))
+            th = threading.Thread(target=self._encode, args=(frames, fps, path), daemon=False)
+            th.start()
+            self.threads.append(th)
 
     def _encode(self, frames, fps, path):
         tmp = path.with_suffix(".part.mp4")
@@ -1179,7 +1192,8 @@ def save_incident(folder, source, frame, conf, ids, box, impact, info, clip=Fals
     rec = dict(source=str(source), t_event=round(info["t_event"], 2), confidence=round(float(conf), 3),
                vehicles=[int(i) for i in ids], impact=round(float(impact), 2), box=[int(v) for v in box],
                reasons=info["reasons"], degraded=info["degraded"], snapshot=f"{stem}.jpg", kind=info["kind"],
-               vru=bool(info["vru"]), evidence=float(info["evidence"]), clip=f"{stem}.mp4" if clip else None, **more)
+               vru=bool(info["vru"]), evidence=float(info["evidence"]), clip=f"{stem}.mp4" if clip else None,
+               clip_ai=f"{stem}_ai.mp4" if clip else None, **more)
     append_jsonl(folder, "incidents.jsonl", rec)
     return rec["snapshot"]
 
@@ -1290,7 +1304,7 @@ def main():
             log("WARNING: ffmpeg not found on PATH: no alert video clips will be saved (snapshots still are)")
     if isinstance(source, str) and not args.no_sound and shutil.which("ffmpeg"):
         sound = SoundMonitor(source, not is_file)
-    draw = bool(args.save) or not args.no_show          # headless runs skip the frame copy and every drawing call
+    draw = bool(args.save) or not args.no_show or bool(clips and clips.enabled)   # headless runs without clips skip all drawing
     monitor = None if args.no_conditions else SceneMonitor()
     incident = None
     dbg = None
@@ -1459,6 +1473,8 @@ def main():
         t_prev = now
         cv2.putText(frame, f"{fps:.0f} FPS | {len(dets)} vehicles", (15, frame.shape[0] - 15),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 255, 255), 2)
+        if clips:
+            clips.add(ts, frame, "ai")                  # the AI's view of the same moment, for the "AI vision" clip
 
         if args.save:
             if writer is None:
