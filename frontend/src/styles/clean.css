@@ -3172,3 +3172,22 @@ body { caret-color: transparent; }
 .log-thumb:has(img.ready), .log-thumb:has(.thumb-empty) { animation: none; }
 @media (prefers-reduced-motion: reduce) { .skeleton, .log-thumb { animation: none; } #logs-body.rows-in > tr { animation: none; } }
 body.reduce-motion :is(.skeleton, .log-thumb) { animation: none; }
+
+/* Incident logs: the More details column always has room for its button; narrower screens shrink the others */
+.compact-logs .col-actions { width: 150px; }
+@media (max-width: 1400px) {
+  .compact-logs .col-photo { width: 168px; }
+  .logs-table .log-media .log-thumb, .sk-thumb { width: 148px; height: 83px; }
+  .compact-logs .col-incident { width: 30%; }
+  .compact-logs .col-when { width: 145px; }
+  .compact-logs .col-status { width: 140px; }
+}
+@media (max-width: 1100px) {
+  .compact-logs .col-photo { width: 140px; }
+  .logs-table .log-media .log-thumb, .sk-thumb { width: 120px; height: 68px; }
+  .compact-logs .col-incident { width: 26%; }
+  .compact-logs .col-when { width: 125px; }
+  .compact-logs .col-status { width: 125px; }
+  .compact-logs .col-actions { width: 136px; }
+  .compact-logs .log-actions .details-button { padding: 0 12px; }
+}
