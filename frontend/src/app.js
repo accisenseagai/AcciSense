@@ -808,13 +808,25 @@
       ? `<img src="${escapeHtml(incident.snapshotUrl)}" alt="" loading="lazy" decoding="async" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:'thumb-empty'}))"/>`
       : `<span class="thumb-empty"></span>`;
     const meta = `<span class="log-meta"><span class="meta-chip chip-location" title="Location">${icon("location", 14)}${escapeHtml(incident.location || "Unknown area")}</span><span class="meta-chip chip-camera" title="${escapeHtml(camera?.name || "Camera")}">${icon("camera", 14)}${escapeHtml(incident.cameraId || "—")}</span></span>`;
-    const badge = count > 1 ? `<button class="group-badge" data-action="toggle-log-group" data-group="${escapeHtml(group.key)}" aria-expanded="${expanded}">${count} alerts ${icon(expanded ? "chevron" : "chevronRight", 12)}</button>` : "";
+    const badge = count > 1 ? `<button class="group-badge ${expanded ? "open" : ""}" data-action="toggle-log-group" data-group="${escapeHtml(group.key)}" aria-expanded="${expanded}" title="Alerts from this camera within 2 minutes">${icon("layers", 13)}<span>${expanded ? "Hide" : "Show"} ${count} alerts</span>${icon("chevron", 12)}</button>` : "";
     const status = needsAction(incident) ? statusPill(incident.dispatchStatus) : `<span class="status-quiet">${escapeHtml(incident.dispatchStatus)}</span>`;
     return `<tr class="log-row sev-${incident.severity.toLowerCase()} ${child ? "group-child" : ""} ${state.pendingActions.has(incident.id) ? "is-pending" : ""}">
       <td class="log-media"><button class="log-thumb sev-${incident.severity.toLowerCase()}" data-action="open-incident" data-id="${escapeHtml(incident.id)}" aria-label="Photo of ${escapeHtml(incident.id)}">${thumb}</button>${rowActions(incident)}</td>
       <td class="log-what"><button class="log-open" data-action="open-incident" data-id="${escapeHtml(incident.id)}"><span class="log-text"><strong>${escapeHtml(titleCase(incident.type))}</strong>${meta}</span></button>${badge}</td>
       <td class="log-when" title="${escapeHtml(`${incident.date} ${incident.time} · ${incident.id}`)}">${escapeHtml(relativeTime(incident))}</td>
       <td>${status}</td></tr>`;
+  }
+
+  // The alerts merged into one incident: a strip of small cards (time, severity, status) under its row, oldest first.
+  function groupStrip(group) {
+    const items = [...group.items].sort((a, b) => incidentTime(a) - incidentTime(b));
+    const camera = group.lead.cameraId || group.lead.location;
+    const cards = items.map((i, n) => `<button class="merged-alert sev-${i.severity.toLowerCase()} ${i.id === group.lead.id ? "is-lead" : ""}" data-action="open-incident" data-id="${escapeHtml(i.id)}" aria-label="Open alert ${n + 1}, ${escapeHtml(i.time)}">
+        <span class="merged-alert-thumb">${i.snapshotUrl ? `<img src="${escapeHtml(i.snapshotUrl)}" alt="" loading="lazy" decoding="async"/>` : `<span class="thumb-empty"></span>`}<b>${n + 1}</b></span>
+        <span class="merged-alert-body"><span class="merged-alert-top"><strong>${escapeHtml(i.time || relativeTime(i))}</strong>${severityPill(i.severity)}</span><small>${i.id === group.lead.id ? "Shown above · " : ""}${escapeHtml(i.dispatchStatus)}</small></span></button>`).join("");
+    return `<tr class="group-strip-row"><td colspan="4"><div class="group-strip">
+      <div class="group-strip-head">${icon("layers", 15)}<span><strong>${items.length} alerts from ${escapeHtml(camera)} within 2 minutes</strong><small>Usually the same crash caught several times. Open one to call or mark it checked.</small></span></div>
+      <div class="group-strip-list">${cards}</div></div></td></tr>`;
   }
 
   function renderLogTable() {
@@ -829,7 +841,7 @@
     const start = (state.logPage - 1) * state.pageSize;
     const page = groups.slice(start, start + state.pageSize);
     if (tbody) tbody.innerHTML = groups.length
-      ? page.map((g) => logRow(g.lead, g) + (state.logExpanded.has(g.key) ? g.items.filter((i) => i.id !== g.lead.id).sort((a, b) => incidentTime(b) - incidentTime(a)).map((i) => logRow(i, null, true)).join("") : "")).join("")
+      ? page.map((g) => logRow(g.lead, g) + (state.logExpanded.has(g.key) ? groupStrip(g) : "")).join("")
       : `<tr><td colspan="4">${empty}</td></tr>`;
     const pageCount = Math.max(1, Math.ceil(groups.length / state.pageSize));
     const alerts = groups.reduce((n, g) => n + g.items.length, 0);
