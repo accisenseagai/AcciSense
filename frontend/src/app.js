@@ -811,10 +811,11 @@
     const badge = count > 1 ? `<button class="group-badge ${expanded ? "open" : ""}" data-action="toggle-log-group" data-group="${escapeHtml(group.key)}" aria-expanded="${expanded}" title="Alerts from this camera within 2 minutes">${icon("layers", 13)}<span>${expanded ? "Hide" : "Show"} ${count} alerts</span>${icon("chevron", 12)}</button>` : "";
     const status = needsAction(incident) ? statusPill(incident.dispatchStatus) : `<span class="status-quiet">${escapeHtml(incident.dispatchStatus)}</span>`;
     return `<tr class="log-row sev-${incident.severity.toLowerCase()} ${child ? "group-child" : ""} ${state.pendingActions.has(incident.id) ? "is-pending" : ""}">
-      <td class="log-media"><button class="log-thumb sev-${incident.severity.toLowerCase()}" data-action="open-incident" data-id="${escapeHtml(incident.id)}" aria-label="Photo of ${escapeHtml(incident.id)}">${thumb}</button>${rowActions(incident)}</td>
+      <td class="log-media"><button class="log-thumb sev-${incident.severity.toLowerCase()}" data-action="open-incident" data-id="${escapeHtml(incident.id)}" aria-label="Photo of ${escapeHtml(incident.id)}">${thumb}</button></td>
       <td class="log-what"><button class="log-open" data-action="open-incident" data-id="${escapeHtml(incident.id)}"><span class="log-text"><strong>${escapeHtml(titleCase(incident.type))}</strong>${meta}</span></button>${badge}</td>
       <td class="log-when" title="${escapeHtml(`${incident.date} ${incident.time} · ${incident.id}`)}">${escapeHtml(relativeTime(incident))}</td>
-      <td>${status}</td></tr>`;
+      <td class="log-status">${status}</td>
+      <td class="log-actions">${rowActions(incident)}</td></tr>`;
   }
 
   // The alerts merged into one incident: a strip of small cards (time, severity, status) under its row, oldest first.
@@ -824,7 +825,7 @@
     const cards = items.map((i, n) => `<button class="merged-alert sev-${i.severity.toLowerCase()} ${i.id === group.lead.id ? "is-lead" : ""}" data-action="open-incident" data-id="${escapeHtml(i.id)}" aria-label="Open alert ${n + 1}, ${escapeHtml(i.time)}">
         <span class="merged-alert-thumb">${i.snapshotUrl ? `<img src="${escapeHtml(i.snapshotUrl)}" alt="" loading="lazy" decoding="async"/>` : `<span class="thumb-empty"></span>`}<b>${n + 1}</b></span>
         <span class="merged-alert-body"><span class="merged-alert-top"><strong>${escapeHtml(i.time || relativeTime(i))}</strong>${severityPill(i.severity)}</span><small>${i.id === group.lead.id ? "Shown above · " : ""}${escapeHtml(i.dispatchStatus)}</small></span></button>`).join("");
-    return `<tr class="group-strip-row"><td colspan="4"><div class="group-strip">
+    return `<tr class="group-strip-row"><td colspan="5"><div class="group-strip">
       <div class="group-strip-head">${icon("layers", 15)}<span><strong>${items.length} alerts from ${escapeHtml(camera)} within 2 minutes</strong><small>Usually the same crash caught several times. Open one to call or mark it checked.</small></span></div>
       <div class="group-strip-list">${cards}</div></div></td></tr>`;
   }
@@ -842,7 +843,7 @@
     const page = groups.slice(start, start + state.pageSize);
     if (tbody) tbody.innerHTML = groups.length
       ? page.map((g) => logRow(g.lead, g) + (state.logExpanded.has(g.key) ? groupStrip(g) : "")).join("")
-      : `<tr><td colspan="4">${empty}</td></tr>`;
+      : `<tr><td colspan="5">${empty}</td></tr>`;
     const pageCount = Math.max(1, Math.ceil(groups.length / state.pageSize));
     const alerts = groups.reduce((n, g) => n + g.items.length, 0);
     const pageLabel = $("#page-label");
@@ -869,7 +870,7 @@
     return `${pageHeading("Incident logs", headingAction)}
       <div class="logs-toolbar"><div class="log-tabs segmented pill-tabs" data-seg="log-view" role="tablist" aria-label="Incident queue"><span class="seg-indicator" aria-hidden="true"></span><span class="seg-hover" aria-hidden="true"></span>${tabs}</div><div class="logs-toolbar-right">${searchFilter}${chips}${filtersButton}</div></div>
       ${state.logFiltersOpen ? `<div class="logs-advanced">${severityFilter}${statusFilter}${rangeFilter}${exactDateFilter}<button class="button button-quiet" data-action="clear-log-filters">${icon("refresh", 14)} Reset all</button></div>` : ""}
-      <section class="panel logs-panel"><div class="logs-table-wrap"><table class="logs-table compact-logs"><thead><tr><th><span class="sr-only">Photo</span></th><th>Incident</th><th>When</th><th>Status</th></tr></thead><tbody id="logs-body"></tbody></table></div><div class="table-footer"><span id="page-label"></span><div class="pagination"><div id="pagination" class="pagination-buttons"></div></div></div></section>
+      <section class="panel logs-panel"><div class="logs-table-wrap"><table class="logs-table compact-logs"><colgroup><col class="col-photo"/><col class="col-incident"/><col class="col-when"/><col class="col-status"/><col class="col-actions"/></colgroup><thead><tr><th><span class="sr-only">Photo</span></th><th>Incident</th><th>When</th><th>Status</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody id="logs-body"></tbody></table></div><div class="table-footer"><span id="page-label"></span><div class="pagination"><div id="pagination" class="pagination-buttons"></div></div></div></section>
       <div class="logs-summary"><div class="summary-note">${icon("shield", 16)} <span>${isLive() ? "Records come from the sjroad_v2 detector via <strong>Supabase</strong>." : "Records and dispatch information use <strong>local fixtures</strong>."} Alerts from one camera within 2 minutes are grouped as one incident.</span></div><span>${state.incidents.length} total records</span></div>`;
   }
 
