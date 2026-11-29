@@ -506,6 +506,8 @@ async function handle(req: Request): Promise<Response> {
     db.from("alert_settings").select("*").eq("id", 1).single(),
     incident.camera_id ? db.from("cameras").select("*").eq("id", incident.camera_id).single() : Promise.resolve({ data: null }),
   ]);
+  // demo runs (Settings > Hackathon) put their crashes on temporary DEMO- cameras: those only ever reach the test numbers
+  if (String(incident.camera_id ?? "").startsWith("DEMO-")) settings!.test_mode = true;
   const ctx: Ctx = { settings: settings!, token: secrets?.twilio_auth_token ?? null, incident, camera, purpose: fromTrigger ? "auto" : "manual", userId };
 
   switch (payload.action) {

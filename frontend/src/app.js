@@ -1350,14 +1350,25 @@
   // feed and/or add it as a test incident. Test incidents are marked Test, send no SMS or call, and can be removed.
   async function loadDemoClips() {
     try { state.demoClips = await window.ACCISENSE_DATA.listDemo(); } catch (error) { state.demoClips = []; showToast("Could not list test clips", error.message); }
-    if (state.page === "settings" && state.settingsTab === "Hackathon") renderPage();
+    try { state.demoRuns = await window.ACCISENSE_DATA.write("GET", "demo_runs", "?select=*&order=created_at.desc&limit=6"); } catch { state.demoRuns = []; }
+    const onTab = state.page === "settings" && state.settingsTab === "Hackathon";
+    if (onTab) renderPage();
+    clearTimeout(demoRunTimer);
+    if (onTab && state.demoRuns.some((r) => r.status === "queued" || r.status === "running")) {
+      demoRunTimer = setTimeout(async () => {
+        const was = state.demoRuns.map((r) => r.status).join();
+        await loadDemoClips();
+        if (state.demoRuns.map((r) => r.status).join() !== was) { lastDataSignature = ""; loadLiveData(); }   // new incidents, camera off
+      }, 5000);
+    }
   }
+  let demoRunTimer = null;
   // demo bucket files: "<base>.mp4", "<base>-ai.mp4", "<base>.jpg" -> one entry per base
   function demoGroups() {
     const byBase = new Map();
     for (const f of state.demoClips || []) {
       const m = /^(.*?)(-ai)?\.(mp4|webm|jpg)$/i.exec(f.name);
-      if (!m) continue;
+      if (!m || f.name.startsWith("run-")) continue;
       const g = byBase.get(m[1]) || { base: m[1], at: f.at };
       if (m[3].toLowerCase() === "jpg") g.poster = f.url; else if (m[2]) g.ai = f.url; else g.raw = f.url;
       byBase.set(m[1], g);
@@ -1373,6 +1384,22 @@
     const tests = state.incidents.filter((i) => i.isTest);
     const feeds = cams.filter((c) => /\/storage\/v1\/object\/public\/demo\/|\/assets\/demo\//.test(c.streamUrl || ""));
     const busy = state.demoBusy ? "disabled" : "";
+    const placeOptions = cams.filter((c) => !c.id.startsWith("DEMO-") && c.lat != null).map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)} · ${escapeHtml(c.location || c.id)}</option>`).join("");
+    const runState = { queued: ["pill-warn", "Waiting for the laptop scanner"], running: ["pill-run", "AI scanning"], done: ["pill-ok", "Done"], failed: ["pill-bad", "Failed"], cancelled: ["", "Stopped"] };
+    const runs = (state.demoRuns || []).map((r) => {
+      const [cls, label] = runState[r.status] || ["", r.status];
+      return `<li class="demo-run"><div><strong>${escapeHtml(r.title)}</strong><small>${escapeHtml(r.camera_id)} · ${escapeHtml(new Date(r.created_at).toLocaleString())}${r.message ? ` · ${escapeHtml(r.message)}` : ""}</small></div><span class="pill ${cls}">${label}</span>${r.status === "queued" || r.status === "running" ? `<button type="button" class="text-button" data-action="demo-run-cancel" data-id="${escapeHtml(r.id)}" data-camera="${escapeHtml(r.camera_id)}" data-status="${r.status}" ${busy}>Stop</button>` : "<span></span>"}</li>`;
+    }).join("");
+    const aiRun = `<section class="panel settings-card hack-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("spark", 17)}</span><div><h2>Run the AI on a video</h2><p>For demos: upload a crash video. It plays as a temporary camera while the accident scanner on the laptop watches it at real time. Crashes it finds become real incidents and send the alert texts and calls. When the video ends the camera switches itself off; the incidents stay.</p></div></div>
+      <form id="demo-run-form" class="ops-form">
+        <div class="form-columns">
+          <label class="form-field"><span class="field-label">Video</span><input name="video" type="file" accept="video/mp4" required/><small class="field-hint">MP4, up to 100 MB. Short clips (under 2 minutes) demo best.</small></label>
+          <label class="form-field"><span class="field-label">Name</span><input name="title" maxlength="60" placeholder="e.g. Intersection crash" required/></label>
+          <label class="form-field"><span class="field-label">Place it at</span><select name="place" required>${placeOptions}</select><small class="field-hint">The demo camera copies this camera's location, so the nearest responders are found.</small></label>
+        </div>
+        <div class="save-bar hack-save"><span class="muted save-note">${state.demoBusy ? escapeHtml(state.demoBusy) : "Alerts from demo cameras always go to the test numbers (Settings › Emergency alerts), never to real responders. Needs the camera gateway running on the laptop."}</span><button class="button button-primary" type="submit" ${busy}>${icon("play", 15)} Start AI run</button></div>
+      </form>
+      ${runs ? `<ul class="demo-runs">${runs}</ul>` : ""}</section>`;
     const upload = `<section class="panel settings-card hack-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("play", 17)}</span><div><h2>Add a test clip</h2><p>For demos: upload a short crash video. Optionally add the same video with the detector's boxes (AI vision), then play it as a camera's feed or add it as a test incident.</p></div></div>
       <form id="demo-upload-form" class="ops-form">
         <div class="form-columns">
@@ -1397,7 +1424,7 @@
         <div><strong>${tests.length} test incident${tests.length === 1 ? "" : "s"}</strong><small>Shown in Incident logs with a Test label.</small></div><button class="button button-secondary" data-action="demo-clear-incidents" ${tests.length ? busy : "disabled"}>${icon("trash", 14)} Remove test incidents</button>
         <div><strong>${feeds.length} camera${feeds.length === 1 ? "" : "s"} playing a test clip</strong><small>${feeds.map((c) => escapeHtml(c.id)).join(", ") || "None"}</small></div><button class="button button-secondary" data-action="demo-clear-feeds" ${feeds.length ? busy : "disabled"}>${icon("close", 14)} Stop test feeds</button>
       </div></section>`;
-    return `<div class="settings-grid hack-settings">${upload}${library}${cleanup}</div>`;
+    return `<div class="settings-grid hack-settings">${aiRun}${upload}${library}${cleanup}</div>`;
   }
 
   // The first frame worth showing, as a JPEG, for the incident's snapshot and the clip's poster.
@@ -1885,6 +1912,21 @@
       lastDataSignature = "";
       await loadLiveData();
       return;
+    }
+    if (form.id === "demo-run-form") {
+      const video = f.video.files[0], title = f.title.value.trim(), place = getCamera(f.place.value);
+      if (!video) return showToast("Choose a video first");
+      if (video.size > 100 * 1024 * 1024) return showToast("Video too large", "Keep it under 100 MB.");
+      if (!place) return showToast("Choose where to place the demo camera");
+      const now = new Date(), pad = (n) => String(n).padStart(2, "0");
+      const cameraId = `DEMO-${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+      return demoTask("Uploading the video…", async () => {
+        const clipUrl = await window.ACCISENSE_DATA.uploadDemo(video, `run-${cameraId.toLowerCase()}.mp4`);
+        await window.ACCISENSE_DATA.write("POST", "cameras", "", { id: cameraId, name: `Demo: ${title}`, location: place.location || null, location_description: place.locationDescription || null,
+          lat: place.lat, lng: place.lng, x: place.x, y: place.y, status: "live", stream_url: clipUrl }, "return=minimal");
+        await window.ACCISENSE_DATA.write("POST", "demo_runs", "", { camera_id: cameraId, clip_url: clipUrl, title }, "return=minimal");
+        form.reset();
+      }, `AI run queued on ${cameraId}`);
     }
     if (form.id === "demo-upload-form") {
       const raw = f.raw.files[0], ai = f.ai.files[0], title = f.title.value.trim();
@@ -2646,6 +2688,16 @@ Their current password keeps working until they use the link.`)) staffAction({ a
       case "demo-clear-incidents":
         if (window.confirm("Remove every test incident? Real incidents are not touched.")) demoTask("Removing test incidents…", () => window.ACCISENSE_DATA.write("DELETE", "incidents", "?is_test=eq.true", null, "return=minimal"), "Test incidents removed");
         break;
+      case "demo-run-cancel": {
+        const { id, camera, status } = target.dataset;
+        if (!window.confirm(`Stop the AI run on ${camera}? Incidents it already found stay.`)) break;
+        demoTask("Stopping…", async () => {
+          await window.ACCISENSE_DATA.write("PATCH", "demo_runs", `?id=eq.${encodeURIComponent(id)}`, { status: "cancelled", finished_at: new Date().toISOString() }, "return=minimal");
+          // a running one is stopped by the laptop, which also switches its camera off; a waiting one never started
+          if (status === "queued") await window.ACCISENSE_DATA.write("PATCH", "cameras", `?id=eq.${encodeURIComponent(camera)}`, { status: "offline", stream_url: null, stream_ai_url: null }, "return=minimal");
+        }, "AI run stopped");
+        break;
+      }
       case "demo-clear-feeds": {
         const ids = state.cameras.filter((c) => /\/storage\/v1\/object\/public\/demo\/|\/assets\/demo\//.test(c.streamUrl || "")).map((c) => c.id);
         if (window.confirm(`Stop the test clip on ${ids.join(", ")}? Their stream address is cleared.`)) demoTask("Stopping test feeds…", async () => { for (const id of ids) await window.ACCISENSE_DATA.write("PATCH", "cameras", `?id=eq.${encodeURIComponent(id)}`, { stream_url: null, stream_ai_url: null }); }, "Test feeds stopped");
@@ -2789,7 +2841,7 @@ Their current password keeps working until they use the link.`)) staffAction({ a
       staffAction({ action: "invite-staff", full_name: f.full_name.value.trim(), email: f.email.value.trim(), role: f.role.value, origin: location.origin }, "Account created");
       return;
     }
-    if (event.target.matches("#signin-form, #alert-settings-form, #messaging-form, #camera-locations-form, #responder-add-form, #demo-upload-form, form[data-responder-id]")) {
+    if (event.target.matches("#signin-form, #alert-settings-form, #messaging-form, #camera-locations-form, #responder-add-form, #demo-upload-form, #demo-run-form, form[data-responder-id]")) {
       event.preventDefault();
       handleOpsSubmit(event.target);
       return;

@@ -37,6 +37,8 @@ impl Scanner {
         let python = sjroad.as_ref().map(|s| s.join(r"venv\Scripts\python.exe")).filter(|p| p.exists()).unwrap_or_else(|| PathBuf::from("python"));
         let alerts = Arc::new(Mutex::new(BTreeMap::new()));
         if let Some(sj) = sjroad.clone() {
+            let (hub2, sj2, python2) = (hub.clone(), sj.clone(), python.clone());
+            thread::spawn(move || demo_loop(&hub2, &sj2, &python2));
             let (hub, python, alerts) = (hub.clone(), python.clone(), alerts.clone());
             thread::spawn(move || upload_loop(&hub, &sj, &python, &alerts));
         } else {
@@ -195,6 +197,30 @@ fn upload_loop(hub: &Shared, sj: &Path, python: &Path, alerts: &Mutex<BTreeMap<S
                 }
             }
         }
+    }
+}
+
+/// demo_runner.py: runs the AI on videos queued from the dashboard (Settings > Hackathon). Its lines go to this log;
+/// it is started again 30 s after it stops.
+fn demo_loop(hub: &Shared, sj: &Path, python: &Path) {
+    use std::io::{BufRead, BufReader};
+    loop {
+        match Command::new(python).args(["-u", "demo_runner.py"]).current_dir(sj).env("PYTHONIOENCODING", "utf-8")
+            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).creation_flags(NO_WINDOW).spawn()
+        {
+            Ok(mut child) => {
+                if let Some(err) = child.stderr.take() {
+                    let hub = hub.clone();
+                    thread::spawn(move || BufReader::new(err).lines().map_while(Result::ok).for_each(|l| log(&hub, &format!("demo runner: {l}"))));
+                }
+                if let Some(out) = child.stdout.take() {
+                    BufReader::new(out).lines().map_while(Result::ok).for_each(|l| log(hub, &l));
+                }
+                let _ = child.wait();
+            }
+            Err(e) => log(hub, &format!("demo runner: cannot start {}: {e}", python.display())),
+        }
+        thread::sleep(Duration::from_secs(30));
     }
 }
 

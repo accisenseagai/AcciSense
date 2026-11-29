@@ -3295,3 +3295,11 @@ body.reduce-motion :is(.skeleton, .log-thumb) { animation: none; }
 .msgkey-test input { flex: 1 1 180px; min-height: 40px; padding: 0 12px; color: var(--text); border: 1px solid var(--line); border-radius: 12px; background: var(--surface); font: inherit; font-size: 13px; }
 .msgkey-group .text-button { justify-self: start; display: inline-flex; align-items: center; gap: 6px; color: var(--red); }
 .msgkey-actions { display: flex; justify-content: flex-end; }
+
+/* Settings > Hackathon > Run the AI on a video */
+.demo-runs { display: grid; gap: 8px; margin: 16px 0 0; padding: 0; list-style: none; }
+.demo-run { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); }
+.demo-run > div { display: grid; gap: 2px; min-width: 0; }
+.demo-run small { overflow: hidden; color: var(--text-2); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.pill-run { color: var(--accent-text); background: color-mix(in srgb, var(--accent) 22%, transparent); }
+.pill-bad { color: var(--red); background: color-mix(in srgb, var(--red) 13%, transparent); }

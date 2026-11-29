@@ -1358,7 +1358,7 @@ def main():
                     help="show pair scores on screen and write debug_pairs.csv (why was/wasn't it flagged?)")
     args = ap.parse_args()
     DAMAGE_CONF_MIN, VERIFY_S, DET_SIDE = args.damage_conf, args.verify, args.imgsz
-    if args.no_show:
+    if args.no_show and "--speed" not in sys.argv:   # an explicit --speed 1 keeps a headless demo run at real time
         args.speed = 0
     source = int(args.source) if args.source.isdigit() else args.source
     log("detect_accidents v7 (vehicle-motion logic + trained damage model + scene-cut reset + incident log)")
