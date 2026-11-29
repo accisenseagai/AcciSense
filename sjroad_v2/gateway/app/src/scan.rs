@@ -1,6 +1,10 @@
 //! The live accident scanner: one detect_accidents.py per streaming camera, reading the camera from this PC's
 //! MediaMTX (rtsp://127.0.0.1:8554/<stream>), so the camera is pulled once for both the dashboard and the scanner.
 //! Its alerts go to incidents_live\<camera id>\, and upload_supabase.py sends them to the dashboard under that camera.
+//!
+//! Experimental, off unless sjroad_v2\gateway\scanner.txt says "rust": ONE rust_core\pipeline.py scans every camera
+//! (Rust streams and crash engine, YOLO batched across cameras) and the Rust uploader sends the alerts. Same folders,
+//! same AI-view streams, so the dashboard sees no difference. Delete scanner.txt to go back.
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
@@ -29,6 +33,8 @@ pub struct Scanner {
     sjroad: Option<PathBuf>,
     python: PathBuf,
     detectors: BTreeMap<String, Detector>,
+    pipeline: Detector,                  // rust mode: the one pipeline.py
+    pipeline_cams: Vec<(String, String)>, // (camera, stream) it was started with
     alerts: Arc<Mutex<BTreeMap<String, String>>>, // camera id -> its last uploaded alert
 }
 
@@ -44,13 +50,21 @@ impl Scanner {
         } else {
             log(&hub, "accident scanner off: put this program in sjroad_v2\\gateway (next to the detector) to scan cameras");
         }
-        Scanner { hub, sjroad, python, detectors: BTreeMap::new(), alerts }
+        let pipeline = Detector { child: None, started: Instant::now(), restarts: 0, next_try: Instant::now(), note: String::new() };
+        Scanner { hub, sjroad, python, detectors: BTreeMap::new(), pipeline, pipeline_cams: Vec::new(), alerts }
     }
 
     /// Starts a detector for each streaming camera (scanner on), restarts one that stopped (10 s, 20 s, ... up to
     /// 2 min apart: an RTSP link over a tunnel drops now and then), and stops those whose video went away.
     pub fn update(&mut self, pass: &Pass) {
         let Some(sj) = self.sjroad.clone() else { return };
+        if rust_mode(&sj) {
+            return self.update_pipeline(&sj, pass);
+        }
+        if let Some(mut child) = self.pipeline.child.take() {
+            let _ = child.kill();
+            log(&self.hub, "Rust scanner stopped (scanner.txt removed): back to one detector per camera");
+        }
         let off = self.hub.lock().unwrap().scan_off.clone();
         for (cam, _) in pass.sources.iter() {
             let want = pass.live(cam) && !off.contains(cam);
@@ -98,6 +112,52 @@ impl Scanner {
         }
     }
 
+    /// Rust mode: one pipeline.py for every live camera that is not switched off. Restarted when the cameras change
+    /// (with their new stream names) and, after a crash, 10 s, 20 s, ... up to 2 min later.
+    fn update_pipeline(&mut self, sj: &Path, pass: &Pass) {
+        for (cam, d) in self.detectors.iter_mut() {
+            if let Some(mut child) = d.child.take() {
+                let _ = child.kill();
+                log(&self.hub, &format!("{cam}: detector stopped: the Rust scanner takes over (scanner.txt)"));
+            }
+        }
+        let off = self.hub.lock().unwrap().scan_off.clone();
+        let want: Vec<(String, String)> =
+            pass.sources.keys().filter(|c| pass.live(c) && !off.contains(*c)).map(|c| (c.clone(), pass.streams[c].clone())).collect();
+        let d = &mut self.pipeline;
+        if let Some(child) = d.child.as_mut() {
+            if let Ok(Some(status)) = child.try_wait() {
+                d.child = None;
+                let ran = d.started.elapsed();
+                d.restarts = if ran > Duration::from_secs(600) { 0 } else { d.restarts + 1 };
+                let wait = Duration::from_secs((10u64 << d.restarts.min(4)).min(120));
+                d.next_try = Instant::now() + wait;
+                d.note = last_line(&sj.join("incidents_live").join("rust_pipeline.log"));
+                log(&self.hub, &format!("Rust scanner stopped ({status}) after {} s: {}. Restarting in {} s.", ran.as_secs(), d.note, wait.as_secs()));
+            } else if want != self.pipeline_cams {
+                let _ = child.kill();
+                d.child = None;
+                d.next_try = Instant::now();
+                log(&self.hub, "Rust scanner restarting: the cameras changed");
+            }
+        }
+        if d.child.is_none() && !want.is_empty() && Instant::now() >= d.next_try {
+            match spawn_pipeline(sj, &self.python, &want) {
+                Ok(child) => {
+                    d.child = Some(child);
+                    d.started = Instant::now();
+                    self.pipeline_cams = want.clone();
+                    log(&self.hub, &format!("Rust scanner started for {} camera(s)", want.len()));
+                }
+                Err(e) => {
+                    d.note = e.clone();
+                    d.next_try = Instant::now() + Duration::from_secs(60);
+                    log(&self.hub, &format!("cannot start the Rust scanner: {e}"));
+                }
+            }
+        }
+    }
+
     pub fn describe(&self, cam: &str, has_rtsp: bool, live: bool) -> String {
         if !has_rtsp {
             return "-".into();
@@ -107,6 +167,18 @@ impl Scanner {
         }
         if self.hub.lock().unwrap().scan_off.contains(cam) {
             return "switched off".into();
+        }
+        if self.sjroad.as_deref().is_some_and(rust_mode) {
+            let d = &self.pipeline;
+            return match () {
+                _ if d.child.is_some() && self.pipeline_cams.iter().any(|(c, _)| c == cam) => {
+                    let since = d.started.elapsed().as_secs();
+                    if since < 40 { "starting Rust scanner (loading the models)".into() } else { format!("scanning (Rust) for {}", minutes(since)) }
+                }
+                _ if live && d.next_try > Instant::now() => format!("restarting in {} s ({})", (d.next_try - Instant::now()).as_secs(), short(&d.note)),
+                _ if !live => "waiting for video".into(),
+                _ => "starting...".into(),
+            };
         }
         match self.detectors.get(cam) {
             Some(d) if d.child.is_some() => {
@@ -159,6 +231,50 @@ fn spawn_detector(sj: &Path, python: &Path, cam: &str, stream: &str) -> Result<C
         .map_err(|e| format!("{}: {e}", python.display()))
 }
 
+/// sjroad_v2\gateway\scanner.txt says "rust": use the experimental Rust scanner and uploader (see the top of this file).
+fn rust_mode(sj: &Path) -> bool {
+    fs::read_to_string(sj.join("gateway").join("scanner.txt")).is_ok_and(|s| s.trim().eq_ignore_ascii_case("rust"))
+}
+
+fn spawn_pipeline(sj: &Path, python: &Path, cams: &[(String, String)]) -> Result<Child, String> {
+    let folder = sj.join("incidents_live");
+    fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    let out = OpenOptions::new().create(true).append(true).open(folder.join("rust_pipeline.log")).map_err(|e| e.to_string())?;
+    let err = out.try_clone().map_err(|e| e.to_string())?;
+    let run = epoch() as u64; // makes each run's sources unique, as for the per-camera detectors
+    let mut cmd = Command::new(python);
+    cmd.args(["-u", r"rust_core\pipeline.py"]);
+    for (cam, stream) in cams {
+        cmd.arg(format!("{cam}=rtsp://127.0.0.1:8554/{stream}?run={run}"));
+    }
+    for (cam, stream) in cams {
+        cmd.arg("--publish").arg(format!("{cam}=rtsp://127.0.0.1:8554/{stream}-ai"));
+    }
+    cmd.args(["--folder", "incidents_live"])
+        .current_dir(sj)
+        .env("PYTHONIOENCODING", "utf-8")
+        .stdin(Stdio::null())
+        .stdout(out)
+        .stderr(err)
+        .creation_flags(NO_WINDOW)
+        .spawn()
+        .map_err(|e| format!("{}: {e}", python.display()))
+}
+
+/// upload_supabase.py, or in Rust mode the Rust uploader (same options, same output lines) when it is built.
+fn run_upload(sj: &Path, python: &Path, args: &[&str]) -> Vec<String> {
+    let exe = sj.join(r"rust_core\uploader\target\release\accisense-upload.exe");
+    if rust_mode(sj) && exe.exists() {
+        return match Command::new(&exe).args(args).current_dir(sj).stdin(Stdio::null()).creation_flags(NO_WINDOW).output() {
+            Ok(out) => String::from_utf8_lossy(&out.stdout).lines().chain(String::from_utf8_lossy(&out.stderr).lines()).map(String::from).collect(),
+            Err(e) => vec![format!("! cannot run {}: {e}", exe.display())],
+        };
+    }
+    let mut all = vec!["upload_supabase.py"];
+    all.extend_from_slice(args);
+    run_python(sj, python, &all)
+}
+
 fn modified(path: &Path) -> Option<SystemTime> {
     fs::metadata(path).and_then(|m| m.modified()).ok()
 }
@@ -182,7 +298,7 @@ fn upload_loop(hub: &Shared, sj: &Path, python: &Path, alerts: &Mutex<BTreeMap<S
             }
             seen.insert(dir.clone(), (stamp, last_change));
             let folder = dir.to_string_lossy().to_string();
-            for line in run_python(sj, python, &["upload_supabase.py", "--folder", &folder, "--camera", &cam, "--min-age", "20"]) {
+            for line in run_upload(sj, python, &["--folder", &folder, "--camera", &cam, "--min-age", "20"]) {
                 if let Some(rest) = line.trim().strip_prefix("uploaded ") {
                     let text = format!("{rest} at {}", chrono::Local::now().format("%H:%M"));
                     log(hub, &format!("{cam}: alert uploaded to the dashboard: {rest}"));
@@ -191,7 +307,7 @@ fn upload_loop(hub: &Shared, sj: &Path, python: &Path, alerts: &Mutex<BTreeMap<S
                     log(hub, &format!("{cam} upload: {}", line.trim()));
                 }
             }
-            for line in run_python(sj, python, &["upload_supabase.py", "--folder", &folder, "--backfill-clips"]) {
+            for line in run_upload(sj, python, &["--folder", &folder, "--backfill-clips"]) {
                 if line.contains(": clip ") || line.contains("failed") {
                     log(hub, &format!("{cam}: {}", line.trim()));
                 }

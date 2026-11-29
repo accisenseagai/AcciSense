@@ -14,11 +14,13 @@ What runs where:
             functions as detect_accidents.py, so the uploader cannot tell the difference.
 
 Output: incidents_rust/<camera>/ (incidents.jsonl, incidents_final.jsonl, events.jsonl, runs.jsonl, <snapshot>.jpg/.mp4).
-Not here (yet): sound (the impact-bang bonus) and the live AI-view stream (--publish).
+Also as detect_accidents.py: the impact-sound bonus (camera streams with a sound track), the AI-vision clip next to
+each camera clip, and --publish CAM=rtsp://... to stream a camera's AI view live (the dashboard's AI-vision switch).
 """
 import argparse
 import json
 import queue
+import shutil
 import subprocess
 import sys
 import threading
@@ -36,6 +38,24 @@ from ultralytics.trackers.byte_tracker import BYTETracker  # noqa: E402
 from ultralytics.utils import IterableSimpleNamespace  # noqa: E402
 from ultralytics.utils.checks import check_yaml  # noqa: E402
 
+# match_thresh 0.9 instead of 0.8: at 10 fps a motorcycle moves so far between frames that the default lets its track
+# break (test_video_6 caught at 10 fps in 2 of 3 frame offsets instead of 0); identical results at 30 fps
+TRACKER = {"match_thresh": 0.9}
+BOOST_GAP = 1.5     # two vehicles closer than this many vehicle sizes = a camera to watch at its full frame rate
+
+
+def close_pair(dets):
+    """True when two tracked vehicles are about to touch (centre distance < BOOST_GAP x the larger one's size)."""
+    if len(dets) < 2:
+        return False
+    c = (dets[:, :2] + dets[:, 2:4]) / 2
+    size = np.maximum(dets[:, 2] - dets[:, 0], dets[:, 3] - dets[:, 1])
+    dist = np.hypot(c[:, None, 0] - c[None, :, 0], c[:, None, 1] - c[None, :, 1])
+    near = dist < BOOST_GAP * np.maximum(size[:, None], size[None, :])
+    np.fill_diagonal(near, False)
+    return bool(near.any())
+
+
 UPLOADER = HERE / "rust_core" / "uploader" / "target" / "release" / "accisense-upload.exe"
 
 
@@ -51,9 +71,9 @@ def load_yaml(path):
 class Camera:
     """One camera's state: tracker, scene checks, Rust engine, clips, the alert being watched, run statistics."""
 
-    def __init__(self, name, source, folder, names, clips):
+    def __init__(self, name, source, folder, names, clips, sound=True, publish=None):
         self.name, self.source, self.folder = name, source, folder
-        self.tracker = BYTETracker(IterableSimpleNamespace(**load_yaml(check_yaml("bytetrack.yaml"))))
+        self.tracker = BYTETracker(IterableSimpleNamespace(**(load_yaml(check_yaml("bytetrack.yaml")) | TRACKER)))
         self.monitor = da.SceneMonitor()
         level_of = {c: da.DAMAGE_LEVELS[n] for c, n in names.items() if n in da.DAMAGE_LEVELS}
         self.engine = accisense_core.AccidentEngine(level_of)
@@ -62,30 +82,85 @@ class Camera:
         self.engine.two_wheel = {c for c, n in names.items() if n in ("motorcycle", "bicycle")}
         self.engine.det_side = da.DET_SIDE
         self.clips = da.ClipRecorder() if clips else None
+        live = "://" in source and shutil.which("ffmpeg")
+        self.sound = da.SoundMonitor(source, True) if sound and live else None    # a file has no wall-clock sound timeline
+        self.publisher = da.LivePublisher(publish) if publish and shutil.which("ffmpeg") else None
         self.clip_jobs = queue.Queue()
-        if self.clips:
+        if self.clips or self.publisher:
             self.clip_thread = threading.Thread(target=self._clip_worker, daemon=True)
             self.clip_thread.start()
         self.incident = None
         self.numbered = False
+        self.boost_until = 0.0
         self.src_name = da.clean_source(source)
         self.st = dict(frames=0, no_veh=0, veh_sum=0, veh_max=0, shake=0, dark=0, blur=0, touching=0, best=0.0, alerts=0, cuts=0, resets=0)
 
 
     def _clip_worker(self):
-        """Runs ClipRecorder.add / .start in order, off the main loop (JPEG encoding was ~9% of it)."""
+        """Runs ClipRecorder.add / .start and the AI-view drawing in order, off the main loop (JPEG encoding was ~9% of
+        it). The Rust engine stays on the main thread: jobs carry a snapshot of what to draw."""
         while (job := self.clip_jobs.get()) is not None:
             job[0](*job[1:])
 
     def clip(self, *job):
-        if self.clips:
+        if self.clips and job[0]:
             self.clip_jobs.put(job)
 
-    def close_clips(self):
+    def ai_view(self, ts, frame, marks, cond):
+        """Queue the AI view of this frame (for the AI-vision clip and the live stream). marks: (box, id, damage)."""
+        if not (self.clips or self.publisher):
+            return
+        inc = self.incident
+        banner = None
+        if inc and ts - inc["start"] <= da.INCIDENT_WATCH_S:
+            banner = (inc["box"], inc["shown"], inc["med"], inc.get("med_why") or "", inc["kind"], inc.get("why") or [])
+        self.clip_jobs.put((self._draw_and_send, ts, frame, marks, cond, banner, self.engine.pending_count > 0))
+
+    def _draw_and_send(self, ts, frame, marks, cond, banner, verifying):
+        view = draw_view(frame, marks, cond, banner, verifying)
         if self.clips:
+            self.clips.add(ts, view, "ai")
+        if self.publisher:
+            self.publisher.add(view)
+
+    def close_clips(self):
+        if self.clips or self.publisher:
             self.clip_jobs.put(None)
             self.clip_thread.join()
+        if self.clips:
             self.clips.close()
+        if self.publisher:
+            self.publisher.close()
+        if self.sound:
+            self.sound.proc.kill()
+
+
+def draw_view(frame, marks, cond, banner, verifying):
+    """The AI's view of one frame, drawn like detect_accidents.main draws it."""
+    view = frame.copy()
+    for (x1, y1, x2, y2), cid, dmg in marks:
+        cv2.rectangle(view, (int(x1), int(y1)), (int(x2), int(y2)), da.SEV_COLOR[dmg], 2)
+        label = f"#{cid}" + (f" {da.SEVERITY_NAMES[dmg].lower()} damage" if dmg else "")
+        cv2.putText(view, label, (int(x1), int(y1) - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 220, 0), 2)
+    if banner:
+        box, level, med, med_why, kind, why = banner
+        cv2.rectangle(view, tuple(int(v) for v in box[:2]), tuple(int(v) for v in box[2:]), (0, 0, 255), 4)
+        bar = da.SEV_COLOR[level] if level else (0, 0, 200)
+        cv2.rectangle(view, (0, 0), (view.shape[1], 85), (40, 40, 40) if level == 1 else bar, -1)
+        sev = f" - SEVERITY: {da.SEVERITY_NAMES[level]}" if level else ""
+        cv2.putText(view, "ACCIDENT DETECTED" + sev, (15, 38), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (255, 255, 255), 3)
+        if med:
+            cv2.putText(view, f"MEDICAL: {da.MEDICAL[med]} - {med_why} | {kind}"[:110], (15, 72), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
+        if why:
+            cv2.putText(view, "; ".join(why[:2])[:110], (15, 108), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 2)
+    if verifying:
+        cv2.putText(view, "verifying possible collision...", (15, 135), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 200, 255), 2)
+    notes = [txt for key, txt in (("shake", "CAMERA SHAKE - crash scoring paused"), ("low_light", "LOW LIGHT - stricter"),
+                                  ("blurry", "LOW VISIBILITY - stricter")) if cond.get(key)]
+    if notes:
+        cv2.putText(view, "Conditions: " + ", ".join(notes), (15, view.shape[0] - 50), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 165, 255), 2)
+    cv2.putText(view, f"{len(marks)} vehicles", (15, view.shape[0] - 15), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 255, 255), 2)
+    return view
 
 
 def track(cam, res, frame):
@@ -103,6 +178,10 @@ def handle_alerts(cam, found, ts, frame, sev_model, look):
     eng, inc_dir = cam.engine, cam.folder
     for conf, ids, box, impact, info in found:
         cam.st["alerts"] += 1
+        bang = cam.sound.bang(info["t_event"]) if cam.sound else None
+        if bang is not None and bang >= da.SOUND_BANG_DB:
+            conf = min(1.0, conf + da.SOUND_BONUS)
+            info["reasons"].append(f"impact sound heard (+{bang:.0f} dB)")
         junk = eng.debris(tuple(box), info["t_event"])
         if junk is not None and junk >= da.DEBRIS_MIN:
             conf = min(1.0, conf + da.DEBRIS_BONUS)
@@ -115,7 +194,9 @@ def handle_alerts(cam, found, ts, frame, sev_model, look):
         med, med_why = accisense_core.triage(info["kind"], info["vru"], level)
         cam.incident["snapshot"] = da.save_incident(inc_dir, cam.src_name, frame, conf, ids, box, impact, info,
                                                     clip=bool(cam.clips and cam.clips.enabled), type=cam.incident["kind"],
-                                                    severity=da.SEVERITY_NAMES[level], medical=da.MEDICAL[med], medical_why=med_why, sound_db=None)
+                                                    severity=da.SEVERITY_NAMES[level], medical=da.MEDICAL[med], medical_why=med_why,
+                                                    sound_db=None if bang is None else round(bang, 1))
+        cam.incident["why"] = info["reasons"]
         cam.clip(cam.clips.start if cam.clips else None, info["t_event"], inc_dir / (cam.incident["snapshot"][:-4] + ".mp4"))
         print(f"[ALERT] {cam.name}: {cam.incident['kind']} at {info['t_event']:.1f}  confidence={conf:.2f}  "
               f"why: {'; '.join(info['reasons'])}", flush=True)
@@ -163,11 +244,15 @@ def main():
     ap.add_argument("sources", nargs="+", help="CAMERA-ID=rtsp://... or CAMERA-ID=video file")
     ap.add_argument("--seconds", type=float, default=0, help="stop after this long (0 = run until Ctrl+C)")
     ap.add_argument("--batch", type=int, default=8)
-    ap.add_argument("--max-fps", type=float, default=0, help="frames per second per camera (0 = all the GPU can take)")
+    ap.add_argument("--max-fps", type=float, default=10, help="frames per second per quiet camera; one where vehicles are about "
+                    "to touch gets 3x this for 3 s (0 = no cap, no boost). Motorcycle crashes need ~30 fps: see TRACKER")
     ap.add_argument("--gather-ms", type=int, default=30, help="wait up to this long to fill a batch with every camera's frame")
     ap.add_argument("--size", default="1280x720")
     ap.add_argument("--folder", default="incidents_rust")
     ap.add_argument("--no-clips", action="store_true")
+    ap.add_argument("--no-sound", action="store_true", help="do not listen to the cameras' sound tracks")
+    ap.add_argument("--publish", action="append", default=[], metavar="CAM=rtsp://...",
+                    help="stream this camera's AI view live to an RTSP server (repeat per camera)")
     ap.add_argument("--hwaccel", action="store_true", help="decode on the GPU (NVDEC)")
     ap.add_argument("--upload", action="store_true", help="send alerts to the dashboard with the Rust uploader")
     args = ap.parse_args()
@@ -187,7 +272,8 @@ def main():
         name, sep, url = src.partition("=")
         if not sep:
             raise SystemExit(f"give each source a camera id: CAM-001={src}")
-        cams[name] = Camera(name, url, HERE / args.folder / name, names, not args.no_clips)
+        publish = dict(p.split("=", 1) for p in args.publish).get(name)
+        cams[name] = Camera(name, url, HERE / args.folder / name, names, not args.no_clips, not args.no_sound, publish)
         mgr.add(name, url, width=width, height=height, hwaccel=args.hwaccel)
     stop = threading.Event()
     if args.upload:
@@ -204,7 +290,7 @@ def main():
                 continue
             frames = [b[3] for b in batch]
             results = model.predict(frames, **vopts)
-            per = []
+            per, marks = [], []
             for (name, _seq, ts, frame), res in zip(batch, results):
                 cam = cams[name]
                 cam.clip(cam.clips.add if cam.clips else None, ts, frame)
@@ -222,8 +308,13 @@ def main():
                     cam.tracker.reset()
                     cam.numbered = False
                     cam.st["resets"] += 1
+                if args.max_fps:
+                    if close_pair(vehicles):
+                        cam.boost_until = ts + 3.0
+                    mgr.set_priority(name, 2 if ts < cam.boost_until else 0)
                 look = not cond.get("shake") and eng.scan_due(ts)
                 per.append((cam, ts, frame, cond, found, look, len(vehicles)))
+                marks.append([((d[0], d[1], d[2], d[3]), eng.canon(int(d[4])), eng.track_damage(int(d[4]))) for d in vehicles])
             # the damage model: one call for every camera whose look is due and that sees vehicles
             due = [i for i, p in enumerate(per) if scan and p[5] and p[6]]
             if due:
@@ -248,6 +339,7 @@ def main():
                     if m:
                         da.append_jsonl(cam.folder, "events.jsonl", dict(source=cam.src_name, event=m[1], t=float(m[2]), detail=m[3]))
                 handle_alerts(cam, found, ts, frame, sev_model, look)
+                cam.ai_view(ts, frame, marks[i], cond)
                 done += 1
     except KeyboardInterrupt:
         pass

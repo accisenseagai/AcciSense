@@ -36,9 +36,33 @@ Vehicle detection and tracking only: the damage model (YOLO26m) and the accident
 full pipeline will serve fewer cameras. For comparison, today's one-process-per-camera detector needs about 1 GB of GPU
 memory per camera.
 
+## Status (30 Nov 2026)
+
+Everything below runs; the live system still uses detect_accidents.py + upload_supabase.py.
+
+| Part | File | Check |
+| --- | --- | --- |
+| Streams + scheduler | src/lib.rs, src/sched.rs | 4 scheduler tests; gathers each batch across cameras (`gather_ms`) |
+| Crash engine, severity, triage | src/engine.rs | `parity.py`: identical alerts and notes to the Python engine on all 17 labelled clips, ~15x faster |
+| Alert upload | uploader/ (`accisense-upload.exe`) | dry run builds the same row as upload_supabase.py |
+| Whole scanner | pipeline.py | 3 file cameras ~10 fps each; over RTSP (local MediaMTX): crash caught, impact sound counted, AI-vision clip saved, AI view streamed, survived a 6 s camera drop |
+| Gateway | gateway/app/src/scan.rs | `sjroad_v2\gateway\scanner.txt` containing `rust` runs pipeline.py + the Rust uploader instead of one detector per camera (off by default) |
+
+## Frame rate matters (measured)
+
+Tracking needs frames close together. Replaying the crash clips with every Nth frame:
+
+| Clip | 30 fps | 15 fps | 10 fps |
+| --- | --- | --- | --- |
+| test_video_1 (cars) | caught | caught | caught |
+| test_video_6 (car hits motorcycle) | caught | caught (tracker match_thresh 0.9) | 2 of 3 frame offsets |
+| test_video_4 (car stops on a motorcycle) | caught | missed | missed |
+
+So pipeline.py runs quiet cameras at 10 fps and gives a camera where two vehicles are close 3x that (30 fps) for 3 s.
+On the RTX 3050 laptop that is about one camera at full rate: motorcycle crashes like test_video_4 need a GPU with room
+for every camera at full rate (or TensorRT models, not yet checked for accuracy).
+
 ## Next
 
-- Phase 1b: add the damage model to the batch and measure again.
-- Phase 2: alert processing in Rust (replaces upload_supabase.py).
-- Phase 3: accident logic and severity in Rust, checked against detect_accidents.py on test_videos/ and labels.csv
-  before anything switches over.
+- Faster models (TensorRT) checked against labels.csv, so more cameras get full frame rate.
+- Run pipeline.py on the real cameras through the gateway (scanner.txt) before switching for good.
