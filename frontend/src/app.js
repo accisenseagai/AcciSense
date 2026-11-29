@@ -63,7 +63,7 @@
     logRange: "Last 30 days",
     logDate: "",
     logPage: 1,
-    pageSize: 15,
+    pageSize: 5,
     logView: "action",          // action = Needs action queue | handled | all
     logChipHigh: false,
     logChipToday: false,
@@ -185,7 +185,7 @@
       ["dashboard", "grid", "Dashboard"], ["footage", "camera", "Footage"], ["maps", "pin", "Maps"], ["logs", "list", "Incident logs"], ["settings", "settings", "Settings"]
     ];
     return `<aside class="sidebar" id="sidebar">
-      <button class="brand" data-page="dashboard" aria-label="AcciSense dashboard"><img class="brand-logo" src="src/assets/accisense-logo-cropped.png" alt=""/><span class="brand-name">Acci<span>Sense</span></span><span class="brand-caption">Traffic intelligence</span></button>
+      <button class="brand" data-page="dashboard" aria-label="AcciSense dashboard"><img class="brand-logo" src="src/assets/accisense-logo-cropped.png" alt=""/><span class="brand-name">Acci<span>Sense</span></span><span class="brand-caption">Every second seen, every life matters</span></button>
       <div class="workspace-label">Workspace <button class="icon-button tiny" data-action="workspace-menu" aria-label="Workspace options">${icon("chevron", 13)}</button></div>
       <nav class="primary-nav" aria-label="Main navigation"><span class="nav-indicator" aria-hidden="true"></span>${items.map(([page, glyph, label]) => `<button class="nav-link ${state.page === page ? "active" : ""}" data-page="${page}" ${state.page === page ? 'aria-current="page"' : ""}>${icon(glyph, 18)}<span>${label}</span>${page === "logs" ? `<span class="nav-count">${state.incidents.length}</span>` : ""}</button>`).join("")}</nav>
       <div class="sidebar-bottom">
@@ -705,8 +705,8 @@
     const visibleIncidents = state.incidents.filter((incident) => state.mapSeverities.has(incident.severity));
     const responders = mapResponders();
     return `${pageHeading("Incident map", `<button class="button button-secondary" data-action="map-center">${icon("location", 15)} Show all cameras</button>`)}
-      <div class="map-toolbar"><div class="map-status-line"><span>${escapeHtml(datasetLabel())}</span><i></i><span>${visibleIncidents.length} incidents</span><i></i><span>${state.cameras.length} cameras</span><i></i><span>${responders.length} responders</span></div><div class="map-toolbar-actions tool-group"><div class="segmented pill-tabs compact" data-seg="map-type" role="radiogroup" aria-label="Map layer"><span class="seg-indicator" aria-hidden="true"></span><span class="seg-hover" aria-hidden="true"></span><button role="radio" aria-checked="${state.mapType === "Traffic"}" class="${state.mapType === "Traffic" ? "selected" : ""}" data-action="map-type" data-map-type="Traffic">${icon("camera", 15)} Cameras</button><button role="radio" aria-checked="${state.mapType === "Incident density"}" class="${state.mapType === "Incident density" ? "selected" : ""}" data-action="map-type" data-map-type="Incident density">${icon("layers", 15)} Incident density</button></div><span class="tool-sep" aria-hidden="true"></span><button class="tool-chip ${state.mapShowResponders ? "on" : ""}" data-action="map-responders" aria-pressed="${state.mapShowResponders}">${icon("plus", 15)} Responders</button><button class="tool-chip ${state.myLocation ? "on" : ""}" data-action="map-locate" title="Show where you are">${PERSON_SVG.replace('width="15" height="15"', 'width="15" height="15"')} My location</button><button class="tool-chip icon-only ${state.mapSeverities.size < 3 ? "on" : ""}" data-action="map-filter" aria-label="Filter incidents by severity" title="Filter by severity">${icon("filter", 15)}${state.mapSeverities.size < 3 ? `<span class="chip-count">${state.mapSeverities.size}</span>` : ""}</button></div></div>
-      ${state.modal === "map-filters" ? `<div class="map-filter-popover">${["High", "Moderate", "Low"].map((severity) => `<label><input type="checkbox" data-action="map-severity" data-severity="${severity}" ${state.mapSeverities.has(severity) ? "checked" : ""}/>${severityPill(severity)}</label>`).join("")}</div>` : ""}
+      <div class="map-toolbar"><div class="map-status-line"><span>${escapeHtml(datasetLabel())}</span><i></i><span>${visibleIncidents.length} incidents</span><i></i><span>${state.cameras.length} cameras</span><i></i><span>${responders.length} responders</span></div><div class="map-toolbar-actions tool-group"><div class="segmented pill-tabs compact" data-seg="map-type" role="radiogroup" aria-label="Map layer"><span class="seg-indicator" aria-hidden="true"></span><span class="seg-hover" aria-hidden="true"></span><button role="radio" aria-checked="${state.mapType === "Traffic"}" class="${state.mapType === "Traffic" ? "selected" : ""}" data-action="map-type" data-map-type="Traffic">${icon("camera", 15)} Cameras</button><button role="radio" aria-checked="${state.mapType === "Incident density"}" class="${state.mapType === "Incident density" ? "selected" : ""}" data-action="map-type" data-map-type="Incident density">${icon("layers", 15)} Incident density</button></div><span class="tool-sep" aria-hidden="true"></span><button class="tool-chip ${state.mapShowResponders ? "on" : ""}" data-action="map-responders" aria-pressed="${state.mapShowResponders}">${icon("plus", 15)} Responders</button><button class="tool-chip ${state.myLocation ? "on" : ""}" data-action="map-locate" title="Show where you are">${PERSON_SVG.replace('width="15" height="15"', 'width="15" height="15"')} My location</button><div class="map-filter-wrap"><button class="tool-chip ${state.mapSeverities.size < 3 ? "on" : ""}" data-action="map-filter" aria-expanded="${state.modal === "map-filters"}" aria-haspopup="true" title="Filter incidents by severity">${icon("filter", 15)} Severity${state.mapSeverities.size < 3 ? `<span class="chip-count">${state.mapSeverities.size}</span>` : ""}</button>
+      ${state.modal === "map-filters" ? `<div class="map-filter-popover" role="group" aria-label="Show incidents by severity"><div class="map-filter-head"><strong>Show severities</strong><button type="button" class="text-button" data-action="map-severity-all">Show all</button></div>${["High", "Moderate", "Low"].map((severity) => { const n = state.incidents.filter((i) => i.severity === severity).length; return `<label class="map-filter-option sev-${severity.toLowerCase()}"><input type="checkbox" data-action="map-severity" data-severity="${severity}" ${state.mapSeverities.has(severity) ? "checked" : ""}/><span class="map-filter-check" aria-hidden="true">${icon("check", 12)}</span><i class="severity-dot ${severity.toLowerCase()}"></i><span>${severity}</span><em>${n}</em></label>`; }).join("")}</div>` : ""}</div></div></div>
       <section class="panel map-panel"><div id="leaflet-map" class="leaflet-host" aria-label="Incident map"></div><div class="map-footer"><div class="map-legend"><span><i class="severity-dot high"></i> High</span><span><i class="severity-dot moderate"></i> Moderate</span><span><i class="severity-dot low"></i> Low</span><span><i class="camera-legend-dot"></i> Camera, no incidents</span><span><i class="facility-legend-dot"></i> Responder</span></div><span class="map-updated">Each camera marker shows how many incidents it recorded</span></div></section>
       <section class="panel map-locations-panel"><div class="panel-header"><div><h2>Monitoring areas</h2><p>Barangays covered by this workspace</p></div><span class="fixture-label">${state.locations.length} areas</span></div><div class="map-location-grid">${state.locations.map((location) => `<article class="map-location-card"><strong>${escapeHtml(location.name)}</strong><small>${escapeHtml(location.description)}</small></article>`).join("")}</div></section>`;
   }
@@ -796,24 +796,24 @@
 
   const PENDING_LABEL = { checked: "Marking checked…", bridge: "Calling…", voice: "Calling…", auto: "Sending alert…" };
   const pendingPill = (action) => `<span class="row-pending" role="status">${icon("refresh", 13, "spin-icon")}<span>${PENDING_LABEL[action] || "Working…"}</span><i class="row-progress" aria-hidden="true"></i></span>`;
+  // Calling and marking checked happen in the incident panel, where the photo, responder and history are in view.
   function rowActions(incident) {
     if (state.pendingActions.has(incident.id)) return pendingPill(state.pendingActions.get(incident.id));
-    if (!isLive() || !can("operator") || !needsAction(incident)) return `<button class="button button-table" data-action="open-incident" data-id="${escapeHtml(incident.id)}">Open</button>`;
-    const busy = state.alertBusy ? "disabled" : "";
-    if (incident.dispatchStatus === "Call failed" || isSevereIncident(incident))
-      return `<button class="button button-table primary-table" data-action="alert-auto" data-id="${escapeHtml(incident.id)}" ${busy}>${icon("alert", 13)} Retry alert</button><button class="button button-table" data-action="alert-checked" data-id="${escapeHtml(incident.id)}" ${busy}>${icon("check", 13)} Checked</button>`;
-    return `<button class="button button-table primary-table" data-action="alert-bridge" data-id="${escapeHtml(incident.id)}" ${busy}>${icon("users", 13)} Call hotline</button><button class="button button-table" data-action="alert-checked" data-id="${escapeHtml(incident.id)}" ${busy}>${icon("check", 13)} Checked</button>`;
+    return `<button class="button button-table details-button" data-action="open-incident" data-id="${escapeHtml(incident.id)}">More details ${icon("chevronRight", 13)}</button>`;
   }
 
   function logRow(incident, group = null, child = false) {
     const count = group ? group.items.length : 1;
     const expanded = group && state.logExpanded.has(group.key);
     const camera = getCamera(incident.cameraId);
-    const where = [incident.cameraId, camera?.name, incident.location].filter(Boolean).join(" · ");
+    const thumb = incident.snapshotUrl
+      ? `<img src="${escapeHtml(incident.snapshotUrl)}" alt="" loading="lazy" decoding="async" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:'thumb-empty'}))"/>`
+      : `<span class="thumb-empty"></span>`;
+    const meta = `<span class="log-meta"><span title="Location">${icon("location", 12)}${escapeHtml(incident.location || "Unknown area")}</span><span title="${escapeHtml(camera?.name || "Camera")}">${icon("camera", 12)}${escapeHtml(incident.cameraId || "—")}</span></span>`;
     const badge = count > 1 ? `<button class="group-badge" data-action="toggle-log-group" data-group="${escapeHtml(group.key)}" aria-expanded="${expanded}">${count} alerts ${icon(expanded ? "chevron" : "chevronRight", 12)}</button>` : "";
     const status = needsAction(incident) ? statusPill(incident.dispatchStatus) : `<span class="status-quiet">${escapeHtml(incident.dispatchStatus)}</span>`;
     return `<tr class="log-row sev-${incident.severity.toLowerCase()} ${child ? "group-child" : ""} ${state.pendingActions.has(incident.id) ? "is-pending" : ""}">
-      <td class="log-what"><button class="log-open" data-action="open-incident" data-id="${escapeHtml(incident.id)}"><strong>${escapeHtml(titleCase(incident.type))}</strong><small>${escapeHtml(where)}</small></button>${badge}</td>
+      <td class="log-what"><button class="log-open" data-action="open-incident" data-id="${escapeHtml(incident.id)}"><span class="log-thumb sev-${incident.severity.toLowerCase()}">${thumb}</span><span class="log-text"><strong>${escapeHtml(titleCase(incident.type))}</strong>${meta}</span></button>${badge}</td>
       <td class="log-when" title="${escapeHtml(`${incident.date} ${incident.time} · ${incident.id}`)}">${escapeHtml(relativeTime(incident))}</td>
       <td>${status}</td>
       <td class="table-action-cell">${rowActions(incident)}</td></tr>`;
@@ -838,7 +838,9 @@
     const pageLabel = $("#page-label");
     if (pageLabel) pageLabel.textContent = groups.length ? `Showing ${start + 1}–${Math.min(start + state.pageSize, groups.length)} of ${groups.length} incidents${alerts > groups.length ? ` (${alerts} alerts)` : ""}` : "No incidents to display";
     const pagination = $("#pagination");
-    if (pagination) pagination.innerHTML = pageCount < 2 ? "" : `<button class="page-arrow" data-action="page-logs" data-page-number="${Math.max(1, state.logPage - 1)}" ${state.logPage === 1 ? "disabled" : ""} aria-label="Previous page">${icon("chevronLeft", 15)}</button>${Array.from({ length: pageCount }, (_, index) => index + 1).map((page) => `<button class="page-number ${page === state.logPage ? "current" : ""}" data-action="page-logs" data-page-number="${page}">${page}</button>`).join("")}<button class="page-arrow" data-action="page-logs" data-page-number="${Math.min(pageCount, state.logPage + 1)}" ${state.logPage >= pageCount ? "disabled" : ""} aria-label="Next page">${icon("chevronRight", 15)}</button>`;
+    const pages = Array.from({ length: pageCount }, (_, i) => i + 1).filter((n) => pageCount <= 7 || n === 1 || n === pageCount || Math.abs(n - state.logPage) <= 1);
+    const numbers = pages.map((n, i) => `${i && n - pages[i - 1] > 1 ? `<span class="page-gap" aria-hidden="true">…</span>` : ""}<button class="page-number ${n === state.logPage ? "current" : ""}" data-action="page-logs" data-page-number="${n}" ${n === state.logPage ? 'aria-current="page"' : ""} aria-label="Page ${n}">${n}</button>`).join("");
+    if (pagination) pagination.innerHTML = pageCount < 2 ? "" : `<button class="page-arrow" data-action="page-logs" data-page-number="${Math.max(1, state.logPage - 1)}" ${state.logPage === 1 ? "disabled" : ""} aria-label="Previous page">${icon("chevronLeft", 18)}</button>${numbers}<button class="page-arrow" data-action="page-logs" data-page-number="${Math.min(pageCount, state.logPage + 1)}" ${state.logPage >= pageCount ? "disabled" : ""} aria-label="Next page">${icon("chevronRight", 18)}</button>`;
   }
 
   function logsPage() {
@@ -1274,12 +1276,16 @@
   }
   addEventListener("resize", () => placeNavIndicator(false));
 
+  const TOAST_MS = 2000;
   function showToast(title, message = "") {
     const host = $("#toast-region");
     if (!host) return;
-    host.innerHTML = `<div class="toast"><span class="toast-check">${icon("check", 16)}</span><span><strong>${escapeHtml(title)}</strong>${message ? `<small>${escapeHtml(message)}</small>` : ""}</span><button class="icon-button tiny" data-action="dismiss-toast" aria-label="Dismiss notification">${icon("close", 14)}</button></div>`;
+    host.innerHTML = `<div class="toast" style="--toast-ms:${TOAST_MS}ms"><span class="toast-check">${icon("check", 16)}</span><span><strong>${escapeHtml(title)}</strong>${message ? `<small>${escapeHtml(message)}</small>` : ""}</span><button class="icon-button tiny" data-action="dismiss-toast" aria-label="Dismiss notification">${icon("close", 14)}</button><i class="toast-timer" aria-hidden="true"></i></div>`;
     clearTimeout(state.toastTimer);
-    state.toastTimer = setTimeout(() => { if (host) host.innerHTML = ""; }, 3600);
+    const toast = $(".toast", host), close = () => { if (toast.isConnected) toast.remove(); };
+    // the bar's animation is the clock, so hovering (which pauses it) keeps the message up; reduced motion uses a timer
+    if (reducedMotion()) state.toastTimer = setTimeout(close, TOAST_MS);
+    else $(".toast-timer", toast).addEventListener("animationend", close, { once: true });
   }
 
   function holdPageScroll() {
@@ -1405,11 +1411,12 @@
     const busy = state.alertBusy || state.pendingActions.has(incident.id) ? "disabled" : "";
     const noCallee = callable.length ? "" : "disabled";
     const autoSent = state.alertLog.some((n) => n.incident_id === incident.id && n.purpose === "auto" && n.status !== "skipped");
+    const checkedButton = needsAction(incident) ? `<button class="button button-checked" data-action="alert-checked" data-id="${escapeHtml(incident.id)}" ${busy}>${icon("check", 15)} Mark checked</button>` : "";
     const actions = !signedIn
       ? `<p class="drawer-note">${icon("shield", 15)} Your account can view incidents. Calling responders and marking incidents checked need the operator role.</p>`
       : severe
-        ? `<p class="drawer-note">${icon("alert", 15)} ${autoSent ? "Severe: the nearest responder was called and texted automatically." : "Severe incidents are called automatically when they arrive. No automatic alert went out for this one."}</p>${autoSent ? "" : `<div class="alert-actions"><button class="button button-primary" data-action="alert-auto" data-id="${escapeHtml(incident.id)}" ${busy}>${icon("alert", 15)} Send automatic alert now</button></div>`}`
-        : `<div class="alert-actions"><button class="button button-primary" data-action="alert-bridge" data-id="${escapeHtml(incident.id)}" ${busy || noCallee}>${icon("users", 15)} Call hotline (connect me)</button><button class="button button-secondary" data-action="alert-voice" data-id="${escapeHtml(incident.id)}" ${busy || noCallee}>${icon("volume", 15)} Send automated voice call</button><button class="button button-quiet" data-action="alert-checked" data-id="${escapeHtml(incident.id)}" ${busy}>${icon("check", 15)} Mark checked</button></div>`;
+        ? `<p class="drawer-note">${icon("alert", 15)} ${autoSent ? "Severe: the nearest responder was called and texted automatically." : "Severe incidents are called automatically when they arrive. No automatic alert went out for this one."}</p>${autoSent && !checkedButton ? "" : `<div class="alert-actions">${autoSent && incident.dispatchStatus !== "Call failed" ? "" : `<button class="button button-primary" data-action="alert-auto" data-id="${escapeHtml(incident.id)}" ${busy}>${icon("alert", 15)} ${incident.dispatchStatus === "Call failed" ? "Retry alert" : "Send automatic alert now"}</button>`}${checkedButton}</div>`}`
+        : `<div class="alert-actions"><button class="button button-primary" data-action="alert-bridge" data-id="${escapeHtml(incident.id)}" ${busy || noCallee}>${icon("users", 15)} Call hotline (connect me)</button><button class="button button-secondary" data-action="alert-voice" data-id="${escapeHtml(incident.id)}" ${busy || noCallee}>${icon("volume", 15)} Send automated voice call</button>${checkedButton}</div>`;
     const pending = state.pendingActions.get(incident.id);
     if (pending) return `<div class="drawer-section emergency-section"><h3>Emergency response</h3>${pendingPill(pending)}${notificationLog(incident.id)}</div>`;
     const testBanner = signedIn && state.alertSettings?.test_mode ? `<p class="test-banner">${icon("shield", 14)} Test mode: calls and texts go to the test numbers, not to responders.</p>` : "";
@@ -2272,7 +2279,8 @@ Their current password keeps working until they use the link.`)) staffAction({ a
       case "map-center": state.mapView = null; state.mapCameraId = null; renderPage(); break;
       case "map-responders": state.mapShowResponders = !state.mapShowResponders; renderPage(); break;
       case "map-type": state.mapType = target.dataset.mapType; renderPage(); break;
-      case "map-filter": state.modal = state.modal === "map-filters" ? null : "map-filters"; renderApp(); break;
+      case "map-filter": state.modal = state.modal === "map-filters" ? null : "map-filters"; renderPage(); break;
+      case "map-severity-all": state.mapSeverities = new Set(["High", "Moderate", "Low"]); renderPage(); break;
       case "open-incident": openIncident(target.dataset.id); break;
       case "close-drawer": state.drawerIncidentId = null; renderOverlay(); break;
       case "drawer-camera": state.selectedCamera = target.dataset.camera; state.drawerIncidentId = null; setPage("footage"); break;
@@ -2490,7 +2498,11 @@ Their current password keeps working until they use the link.`)) staffAction({ a
     const searchWrap = $(".global-search-wrap");
     if (searchWrap && !searchWrap.contains(event.target) && !event.target.closest?.(".search-clear")) { const result = $("#search-results"); if (result) result.hidden = true; }
     if (!event.target.closest(".topbar-popover-wrap") && (state.modal === "profile" || state.modal === "notifications")) { state.modal = null; renderTopbar(); }
-    if (state.modal === "map-filters" && !event.target.closest(".map-filter-popover") && !event.target.closest('[data-action="map-filter"]')) { state.modal = null; renderPage(); }
+    if (state.modal === "map-filters" && !event.target.closest(".map-filter-popover") && !event.target.closest('[data-action="map-filter"]')) {
+      state.modal = null;   // close only the dropdown: rebuilding the map here would cut a zoom or pan the click started
+      $(".map-filter-popover")?.remove();
+      $('[data-action="map-filter"]')?.setAttribute("aria-expanded", "false");
+    }
     const sidebarElement = $("#sidebar");
     if (sidebarElement?.classList.contains("mobile-open") && !sidebarElement.contains(event.target) && !event.target.closest(".mobile-menu")) sidebarElement.classList.remove("mobile-open");
   }
