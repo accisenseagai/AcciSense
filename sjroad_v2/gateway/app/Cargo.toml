@@ -1,8 +1,8 @@
 [package]
 name = "accisense-gateway"
-version = "1.0.0"
+version = "2.0.0"
 edition = "2021"
-description = "AcciSense camera gateway: sets up MediaMTX and Tailscale Funnel, then keeps MediaMTX in sync with the dashboard"
+description = "AcciSense camera gateway: sets up MediaMTX and Tailscale Funnel in a window, keeps MediaMTX in sync with the dashboard and scans the cameras for accidents"
 
 # No crate here compiles C code: this builds with the Rust GNU toolchain alone (no Visual Studio needed).
 [dependencies]
@@ -15,7 +15,8 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 getrandom = "0.2"
 percent-encoding = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-rpassword = "7"
+eframe = { version = "0.33", default-features = false, features = ["default_fonts", "glow"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Console"] }
 
 [profile.release]
 opt-level = "s"

@@ -5,6 +5,8 @@
     python upload_supabase.py --camera CAM-001   # every new alert came from this camera: no questions asked
     python upload_supabase.py --dry-run          # show what would be sent, send nothing
     python upload_supabase.py --backfill-clips   # add video clips to alerts already in Supabase that have none
+    python upload_supabase.py --camera CAM-009 --folder incidents_live/CAM-009 --min-age 20
+                                                 # live: the camera gateway app runs this every few seconds
 
 Reads (all written by detect_accidents.py):
     incidents.jsonl + incidents_final.jsonl  -> table incidents   (one row per alert, final values merged in)
@@ -28,6 +30,7 @@ import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 from urllib.parse import quote
 
@@ -237,7 +240,11 @@ def ask_camera(alert, cameras, last):
 
 
 def backfill_clips(db, folder):
-    rows = db.get("incidents", "select=id,source,t_event,footage_ref&clip_ref=is.null&source=not.is.null&order=id.asc")
+    rows = db.get("incidents", "select=id,source,t_event,footage_ref&clip_ref=is.null&source=not.is.null&archived_at=is.null&order=id.asc")
+    # only this folder's alerts (a live scanner's clip is written ~15 s after its alert was uploaded)
+    mine = {source_key(a["source"], 0)[0] for a in read_jsonl(folder / "incidents.jsonl") if "source" in a}
+    if mine:
+        rows = [r for r in rows if source_key(r["source"], 0)[0] in mine]
     done = 0
     for row in rows:
         snapshot = (row.get("footage_ref") or "").split("/")[-1]
@@ -309,6 +316,8 @@ def main():
     ap.add_argument("--folder", default="incidents", help="the --incidents folder detect_accidents.py wrote to")
     ap.add_argument("--camera", help="camera ID for every new alert (skips the questions)")
     ap.add_argument("--dry-run", action="store_true", help="print what would be uploaded, send nothing")
+    ap.add_argument("--min-age", type=float, default=0,
+                    help="live use: wait up to this many seconds for an alert's final values before uploading it")
     ap.add_argument("--backfill-clips", action="store_true",
                     help="only add clips to incidents already in Supabase without one (cut from their source videos)")
     ap.add_argument("--backfill-ai-clips", action="store_true",
@@ -344,6 +353,10 @@ def main():
         key = source_key(alert["source"], alert["t_event"])
         if key in have:                                   # already uploaded, or the same clip run twice
             continue
+        snap_file = folder / alert["snapshot"] if alert.get("snapshot") else None
+        if (args.min_age and alert.get("snapshot") not in finals and snap_file and snap_file.exists()
+                and time.time() - snap_file.stat().st_mtime < args.min_age):
+            continue                                      # live: its final values are still coming
         have.add(key)
         camera = fixed or ask_camera(alert, cameras, last)
         if camera == "q":

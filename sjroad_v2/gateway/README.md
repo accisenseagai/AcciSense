@@ -1,58 +1,71 @@
 # Camera gateway
 
-Browsers cannot play RTSP. The gateway runs on a PC on the same network as the cameras. It turns each camera's RTSP address into HLS video that the dashboard can play.
+Browsers cannot play RTSP, and the accident detector has to see every camera. The gateway runs on the PC that runs the detector (the laptop). It turns each camera's RTSP address into HLS video for the dashboard and runs the accident scanner on every camera.
 
 ```
-camera --RTSP--> MediaMTX (this PC) --HLS--> Tailscale Funnel (HTTPS) --> dashboard
-                    ^
-       accisense-gateway.exe sets it all up, then keeps MediaMTX in sync with the RTSP addresses admins enter in the dashboard
+camera --RTSP--> MediaMTX (laptop) --HLS--> Tailscale Funnel (HTTPS) --> dashboard
+                    |
+                    +--RTSP 127.0.0.1:8554--> detect_accidents.py --> upload_supabase.py --> dashboard alerts
+
+far camera --RTSP--> Mac relay (teammate's Mac) --RTSP over Tailscale--> MediaMTX (laptop) ...
 ```
 
-## Run
+## Run (laptop)
 
-Double-click `gateway\accisense-gateway.exe`. That is the whole setup. On the first run it:
+Double-click `gateway\accisense-gateway.exe`. A window shows the setup steps and does them in order:
 
-1. asks for the Supabase URL and service key if `sjroad_v2\supabase.env` is missing, and saves them there (the same file `upload_supabase.py` uses),
-2. downloads MediaMTX v1.21.4 and checks its SHA-256 before installing it,
-3. installs Tailscale with winget if it is missing (it asks first), opens the browser to sign in, and turns on Funnel for the video port. If Tailscale prints a `login.tailscale.com/f/funnel...` link, open it and allow Funnel,
-4. saves the public `https://<pc>.<tailnet>.ts.net` address in the dashboard by itself,
-5. starts MediaMTX (its output goes to `gateway\mediamtx.log`) and syncs every 10 seconds.
+1. **Supabase:** asks for the URL and service key if `sjroad_v2\supabase.env` is missing, and saves them there.
+2. **MediaMTX:** downloads v1.21.4 once and checks its SHA-256.
+3. **Tailscale:** an "Install Tailscale" button (winget) if it is missing. For sign-in and Funnel it shows the `login.tailscale.com` link to click, with the steps to follow, and continues by itself afterwards.
+4. **Dashboard address:** saves the public `https://<pc>.<tailnet>.ts.net` address in the dashboard by itself, then checks once a minute that it reaches this PC.
+5. **Camera sync and scanning:** every 10 seconds:
+   - It keeps MediaMTX in sync with the RTSP addresses entered in the dashboard.
+   - It starts `detect_accidents.py` on each streaming camera.
+   - It uploads the camera's alerts with photo, clip and AI clip (`upload_supabase.py --camera <id> --min-age 20`).
 
-Later runs skip what is already done and start in a few seconds. Stop it with Ctrl+C or by closing the window: MediaMTX stops with it.
+The Cameras table shows each camera's video, scanner and last alert. Use the Scan checkbox to switch a camera's scanner off, for example when the laptop is short on GPU memory. Scanner output goes to `sjroad_v2\incidents_live\<camera>\` (`detector.log` holds its log). A scanner that stops is restarted after 10 s, then 20 s, 40 s, up to 2 min apart.
+
+Closing the window stops everything it started (MediaMTX, the scanners): they are in the program's job object.
 
 Windows SmartScreen may warn the first time because the exe is not signed: choose "More info" > "Run anyway".
 
-Options, from a terminal:
+From a terminal:
 
 ```powershell
-.\gateway\accisense-gateway.exe --once          # one sync pass, then exit: for testing
+.\gateway\accisense-gateway.exe --once          # one sync pass, printed, no window, no scanner
 .\gateway\accisense-gateway.exe --no-tailscale  # keep the address set in the dashboard (for example a Cloudflare Tunnel)
 ```
 
+## A camera somewhere else (teammate's Mac)
+
+1. In the Tailscale admin page, invite the teammate's email to your tailnet (Users > Invite).
+2. Send them `AcciSense-Camera-Relay-Mac.zip`. It is a download on the dashboard (Settings › Integrations › Camera gateway), or built with `make_zips.py`. They unzip it and open `Start AcciSense Relay.command`. Its dialogs walk them through Tailscale and ask for the camera's RTSP address. MediaMTX then pulls the camera and offers it on their Tailscale address only.
+3. When the camera connects, the relay copies an address like `rtsp://100.x.x.x:8554/camera-1a2b3c4d` for them to send.
+4. Paste that address as the camera's RTSP address in the dashboard (Footage › camera settings). The laptop's gateway pulls it, shows it on the dashboard and scans it.
+
+The relay keeps the Mac awake while it runs. The window must stay open. Its settings live in `~/Library/Application Support/AcciSense Relay`.
+
 ## Add a camera
 
-In the dashboard, open Footage › the camera's settings icon (or "Set up camera"). Type the camera's RTSP address, for example `rtsp://admin:password@192.168.1.64:554/Streaming/Channels/101`.
-
-Within about 10 seconds the gateway:
-- starts pulling the camera,
-- fills in its stream address,
-- marks it live, or offline if the camera does not answer. `mediamtx.log` says why (for example `dial tcp 192.168.1.64:554: i/o timeout`: this PC cannot reach the camera).
+In the dashboard, open Footage › the camera's settings icon (or "Set up camera"). Type the camera's RTSP address, for example `rtsp://admin:password@192.168.1.64:554/Streaming/Channels/101`. Within about 10 seconds the gateway pulls it, fills in its stream address and marks it live. If the camera does not answer, it is marked offline and `mediamtx.log` says why, for example `dial tcp 192.168.1.64:554: i/o timeout` (this PC cannot reach the camera).
 
 ## Notes
 
 - **Who sees what:**
   - RTSP addresses usually contain the camera's password. Only admins can read them, in the `camera_sources` table.
   - Stream names include a random part, and only signed-in staff can see stream addresses.
-- **What is exposed:** only HLS (port 8888) goes through the tunnel. The MediaMTX API (127.0.0.1:9997) stays on this PC.
-- **Address check:** once a minute the gateway opens the dashboard's gateway address and checks that this PC's MediaMTX answers. Settings › Integrations shows "Address not reachable" and the reason if not.
+- **What is exposed:**
+  - Only HLS (port 8888) goes through Funnel.
+  - The MediaMTX API (9997) and the scanner's RTSP feed (8554) stay on 127.0.0.1.
+  - The Mac relay listens on its Tailscale address only.
 - **Changing cameras:**
-  - Deleting a camera in the dashboard, or clearing its RTSP address, removes it from MediaMTX.
+  - Deleting a camera, or clearing its RTSP address, removes it from MediaMTX and stops its scanner.
   - A "maintenance" status set by hand is left alone.
-- **Restarts:** MediaMTX forgets API changes when it restarts. The gateway puts them back on its next pass, and restarts MediaMTX if it stops.
+- **Alerts:** live alerts are real incidents. With alerts set to Live they send the SMS and calls.
 
 ## Build
 
-The source is in `gateway\app` (Rust). No crate compiles C, so the Rust GNU toolchain is enough (no Visual Studio):
+The source is in `gateway\app` (Rust). No crate compiles C, so the Rust GNU toolchain is enough (no Visual Studio). It needs `dlltool.exe` on PATH, from MSYS2's `mingw-w64-ucrt-x86_64-binutils`.
 
 ```powershell
 rustup default stable-x86_64-pc-windows-gnu
@@ -60,6 +73,6 @@ cd gateway\app
 cargo test --release
 cargo build --release
 copy target\release\accisense-gateway.exe ..\
+cd ..\..
+venv\Scripts\python.exe gateway\make_zips.py    # the two downloads, into gateway\dist and the dashboard's downloads\
 ```
-
-The GNU toolchain needs `dlltool.exe` on PATH (from MSYS2's `mingw-w64-ucrt-x86_64-binutils`).

@@ -32,8 +32,13 @@ hlsAllowOrigins: ["https://accisense.vercel.app", "http://localhost:5173"]
 hlsVariant: lowLatency
 hlsEncryption: false        # the tunnel already provides HTTPS
 
+# RTSP on this PC only: the accident scanner reads each camera here, so the camera is pulled once (not once for
+# the dashboard and again for the scanner).
+rtsp: true
+rtspAddress: 127.0.0.1:8554
+rtspTransports: [tcp]
+
 # Servers the gateway does not use.
-rtsp: false
 rtmp: false
 webrtc: false
 srt: false

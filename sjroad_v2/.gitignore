@@ -17,3 +17,5 @@ gateway/mediamtx-unpack/
 gateway/gateway_state.json
 gateway/app/target/
 gateway/mediamtx.log
+gateway/dist/
+incidents_live/

@@ -3228,3 +3228,4 @@ body.reduce-motion :is(.skeleton, .log-thumb) { animation: none; }
 
 .gateway-error { display: flex; align-items: flex-start; gap: 7px; margin: 12px 0 0; padding: 10px 12px; color: var(--red, #b42318); border-radius: 11px; background: color-mix(in srgb, currentColor 9%, transparent); font-size: 12.5px; line-height: 1.45; }
 .gateway-error svg { flex: none; margin-top: 2px; }
+.gateway-downloads { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 14px; }
