@@ -706,13 +706,13 @@
     if (!host) return;
     const L = window.L;
     if (!L) { host.innerHTML = `<div class="empty-state"><strong>The map could not load</strong><small>Leaflet and the map tiles come from the internet: check the connection.</small></div>`; return; }
-    // the map stays on the Philippines: no panning past it, no zooming out beyond the whole country
-    const philippines = L.latLngBounds([4.2, 115.8], [21.4, 127.2]);
-    const map = L.map(host, { zoomControl: true, scrollWheelZoom: true, maxBounds: philippines.pad(0.05), maxBoundsViscosity: 1 });
-    map.setMinZoom(map.getBoundsZoom(philippines));
+    // one copy of the world: no repeated maps side by side, no panning past its edges, no zooming out beyond it
+    const world = L.latLngBounds([-85, -180], [85, 180]);
+    const map = L.map(host, { zoomControl: true, scrollWheelZoom: true, maxBounds: world, maxBoundsViscosity: 1 });
+    map.setMinZoom(Math.ceil(map.getBoundsZoom(world, true)));
     map.attributionControl.setPrefix(false);   // drop "Leaflet"; the map data credit stays (required), shrunk to a © chip in CSS
     const osm = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-      maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors'
+      maxZoom: 19, noWrap: true, bounds: world, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors'
     }).addTo(map);
     const googleKey = state.alertSettings?.google_maps_key;
     if (state.mapBase !== "osm" && googleKey) {
@@ -753,25 +753,11 @@
       markers[group.key] = layer;
     }
 
-    const points = groups.map((g) => [g.lat, g.lng]).filter((p) => philippines.contains(p));   // a stray camera abroad does not pull the view away
+    const points = groups.map((g) => [g.lat, g.lng]);
     if (state.mapView) map.setView(state.mapView.center, state.mapView.zoom);
     else if (points.length) map.fitBounds(points, { padding: [60, 60], maxZoom: 15 });
     else map.setView([13.7565, 121.0583], 13);
-    // a notice while the view's centre is outside Batangas province (AcciSense's area); the Philippines limit stays
-    const batangas = L.latLngBounds([13.45, 120.55], [14.2, 121.5]);
-    const notice = L.control({ position: "topright" });
-    notice.onAdd = () => {
-      const box = L.DomUtil.create("div", "map-area-notice");
-      box.setAttribute("role", "status");
-      box.innerHTML = `${icon("alert", 15)}<span>You're outside the Batangas area. AcciSense cameras and responders are in Batangas.</span><button type="button">Back to Batangas</button>`;
-      L.DomEvent.disableClickPropagation(box);
-      box.querySelector("button").addEventListener("click", () => map.flyToBounds(batangas, { duration: 0.8 }));
-      return box;
-    };
-    notice.addTo(map);
-    const checkArea = () => notice.getContainer().classList.toggle("show", !batangas.contains(map.getCenter()));
-    map.on("moveend", () => { state.mapView = { center: map.getCenter(), zoom: map.getZoom() }; checkArea(); });
-    map.whenReady(checkArea);
+    map.on("moveend", () => { state.mapView = { center: map.getCenter(), zoom: map.getZoom() }; });
     leafletMap = map;
     meLayer = null;
     drawMyLocation();
