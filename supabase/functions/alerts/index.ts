@@ -1,4 +1,4 @@
-// alerts: Twilio SMS and voice calls for sjroad_v2 incidents.
+// alerts: SMS (Twilio, or an Android phone gateway) and Twilio voice calls for sjroad_v2 incidents.
 //
 // Callers and actions (POST JSON):
 //   database trigger on new incidents   {action: "auto", incident_id}            header x-alerts-secret
@@ -54,6 +54,23 @@ async function twilio(settings: Record<string, any>, token: string, path: "Messa
   return res.ok ? { ok: true, sid: body.sid as string, status: body.status as string } : { ok: false, error: `${body.code ?? res.status}: ${body.message ?? res.statusText}` };
 }
 
+// SMS through an Android phone running "SMS Gateway for Android" (cloud server api.sms-gate.app) when the secrets
+// SMSGATE_USER and SMSGATE_PASSWORD are set (the username and password the app shows under Cloud server). Texts then go
+// out from that phone's SIM; voice calls stay on Twilio. Unset: texts go through Twilio as before.
+const SMSGATE_USER = (Deno.env.get("SMSGATE_USER") ?? "").trim();
+const SMSGATE_PASSWORD = (Deno.env.get("SMSGATE_PASSWORD") ?? "").trim();
+const smsGateway = () => Boolean(SMSGATE_USER && SMSGATE_PASSWORD);
+async function smsGate(to: string, text: string) {
+  const res = await fetch("https://api.sms-gate.app/3rdparty/v1/messages", {
+    method: "POST",
+    headers: { Authorization: "Basic " + btoa(`${SMSGATE_USER}:${SMSGATE_PASSWORD}`), "Content-Type": "application/json" },
+    body: JSON.stringify({ textMessage: { text }, phoneNumbers: [to] }),
+  });
+  const body = await res.json().catch(() => ({}));
+  return res.ok ? { ok: true, sid: String(body.id ?? ""), status: String(body.state ?? "queued").toLowerCase() }
+    : { ok: false, error: `SMS gateway: HTTP ${res.status} ${body.message ?? body.error ?? ""}`.trim() };
+}
+
 // ownNumber: the operator's own phone (first leg of a bridge) is rung even in test mode; only responders are redirected.
 type Send = { channel: "sms" | "voice" | "bridge"; to: string; name: string; responderId?: number | null; params: Record<string, string>; ownNumber?: boolean };
 
@@ -64,8 +81,9 @@ async function deliver(ctx: Ctx, s: Send) {
   const base = { incident_id: incident.id, channel: s.channel, purpose, intended_to: s.to, recipient_name: s.name,
                  responder_id: s.responderId ?? null, test_mode: settings.test_mode, created_by: userId };
   const targets = settings.test_mode && !s.ownNumber ? (settings.test_numbers ?? []).map(e164).filter(Boolean) as string[] : intended ? [intended] : [];
+  const viaGateway = s.channel === "sms" && smsGateway();
   const problem = !settings.enabled ? "alerts are switched off in the dashboard"
-    : !token || !settings.twilio_account_sid || !settings.twilio_from_number ? "Twilio is not configured"
+    : !viaGateway && (!token || !settings.twilio_account_sid || !settings.twilio_from_number) ? "Twilio is not configured"
     : !intended ? `no valid phone number for ${s.name}`
     : !targets.length ? "test mode is on but no test numbers are set" : null;
   if (problem) {
@@ -76,7 +94,7 @@ async function deliver(ctx: Ctx, s: Send) {
   for (const to of targets) {
     const params = { ...s.params };
     if (s.channel === "sms" && settings.test_mode) params.Body = `[TEST - for ${s.name}] ` + params.Body;
-    const r = await twilio(settings, token!, s.channel === "sms" ? "Messages" : "Calls", { To: to, ...params });
+    const r = viaGateway ? await smsGate(to, params.Body) : await twilio(settings, token!, s.channel === "sms" ? "Messages" : "Calls", { To: to, ...params });
     await db.from("notifications").insert({ ...base, to_number: to, status: r.ok ? (r.status ?? "sent") : "failed",
                                             twilio_sid: r.ok ? r.sid : null, error: r.ok ? null : r.error });
     last = r;
