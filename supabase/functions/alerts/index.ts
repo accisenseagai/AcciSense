@@ -10,7 +10,7 @@
 //                                       {action: "update-staff", user_id, role?, active?}
 //                                       {action: "save-secrets", brevo_api_key?, mail_from?, gmail_user?, gmail_app_password?,
 //                                        smsgate_user?, smsgate_password?}   ("" clears one; values are never sent back)
-//                                       {action: "test-sms", to}               one text through the phone gateway
+//                                       {action: "test-sms", to, call?}        one text (or, call: true, one ring) through the phone gateway
 //   trigger secret only                 {action: "bootstrap-admin", email, full_name, origin}  first admin, only while none exists
 //
 // Staff roles: viewer (read), operator (+ calls, checks, responders), admin (+ staff, Twilio and alert settings).
@@ -78,7 +78,8 @@ async function loadCreds(secrets: Secrets | undefined) {
 }
 
 // SMS through an Android phone running "SMS Gateway for Android" (cloud server api.sms-gate.app) when its username and
-// password are set. Texts then go out from that phone's SIM; voice calls stay on Twilio. Unset: texts go through Twilio.
+// password are set. Texts then go out from that phone's SIM. Voice calls stay on Twilio; without Twilio, the AcciSense
+// Gateway build of that app (sjroad_v2/sms-gateway-app) turns a text starting with "[call]" into a 30 s ring instead.
 const smsGateway = () => Boolean(creds.smsUser && creds.smsPass);
 async function smsGate(to: string, text: string) {
   const res = await fetch("https://api.sms-gate.app/3rdparty/v1/messages", {
@@ -101,9 +102,11 @@ async function deliver(ctx: Ctx, s: Send) {
   const base = { incident_id: incident.id, channel: s.channel, purpose, intended_to: s.to, recipient_name: s.name,
                  responder_id: s.responderId ?? null, test_mode: settings.test_mode, created_by: userId };
   const targets = settings.test_mode && !s.ownNumber ? (settings.test_numbers ?? []).map(e164).filter(Boolean) as string[] : intended ? [intended] : [];
-  const viaGateway = s.channel === "sms" && smsGateway();
+  const twilioReady = Boolean(token && settings.twilio_account_sid && settings.twilio_from_number);
+  // the phone gateway: every text, and a voice call as a ring when Twilio is not set up (a bridge needs Twilio)
+  const viaGateway = smsGateway() && (s.channel === "sms" || (s.channel === "voice" && !twilioReady));
   const problem = !settings.enabled ? "alerts are switched off in the dashboard"
-    : !viaGateway && (!token || !settings.twilio_account_sid || !settings.twilio_from_number) ? "Twilio is not configured"
+    : !viaGateway && !twilioReady ? "Twilio is not configured"
     : !intended ? `no valid phone number for ${s.name}`
     : !targets.length ? "test mode is on but no test numbers are set" : null;
   if (problem) {
@@ -114,7 +117,7 @@ async function deliver(ctx: Ctx, s: Send) {
   for (const to of targets) {
     const params = { ...s.params };
     if (s.channel === "sms" && settings.test_mode) params.Body = `[TEST - for ${s.name}] ` + params.Body;
-    const r = viaGateway ? await smsGate(to, params.Body) : await twilio(settings, token!, s.channel === "sms" ? "Messages" : "Calls", { To: to, ...params });
+    const r = viaGateway ? await smsGate(to, s.channel === "voice" ? `[call] AcciSense alert ${incident.id}` : params.Body) : await twilio(settings, token!, s.channel === "sms" ? "Messages" : "Calls", { To: to, ...params });
     await db.from("notifications").insert({ ...base, to_number: to, status: r.ok ? (r.status ?? "sent") : "failed",
                                             twilio_sid: r.ok ? r.sid : null, error: r.ok ? null : r.error });
     last = r;
@@ -482,8 +485,9 @@ async function handle(req: Request): Promise<Response> {
     const to = e164(payload.to);
     if (!to) return json({ error: "enter the number in international format, like +639171234567" }, 400);
     if (!smsGateway()) return json({ error: "the SMS gateway is not set up: save its username and password first" }, 400);
-    const r = await smsGate(to, "AcciSense test: texts from the dashboard reach this number through the SMS gateway phone.");
-    await audit(userId, "test SMS", to, { ok: r.ok, error: r.ok ? null : r.error });
+    // call: true asks the AcciSense Gateway app to ring the number instead (a "[call]" message)
+    const r = await smsGate(to, payload.call ? "[call] AcciSense test call" : "AcciSense test: texts from the dashboard reach this number through the SMS gateway phone.");
+    await audit(userId, payload.call ? "test call" : "test SMS", to, { ok: r.ok, error: r.ok ? null : r.error });
     return json(r, r.ok ? 200 : 502);
   }
 

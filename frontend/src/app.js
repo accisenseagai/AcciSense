@@ -1084,9 +1084,9 @@
         ${keyGroup("Email through Gmail", "bell", gmailReady, brevoReady ? "Ready · backup" : "Ready", `Used when no Brevo key is saved. Google account › Security › 2-Step Verification › App passwords (16 letters).`,
           plainField("gmail_user", "Gmail address", s?.gmail_user, "name@gmail.com") + secretField("gmail_app_password", "App password", s?.gmail_password_set, "abcd efgh ijkl mnop"),
           s?.gmail_password_set ? `<button type="button" class="text-button" data-action="messaging-clear" data-group="gmail">${icon("trash", 14)} Remove Gmail password</button>` : "")}
-        ${keyGroup("Texts through an Android phone", "broadcast", smsReady, "Ready", `The SMS Gateway app › Cloud server shows the username and password. Without them, texts go through Twilio.`,
+        ${keyGroup("Texts through an Android phone", "broadcast", smsReady, "Ready", `The AcciSense Gateway app › Cloud server shows the username and password. Without them, texts go through Twilio. Without Twilio, severe-crash calls ring from this phone.`,
           secretField("smsgate_user", "Username", s?.smsgate_set, "1ABC2D") + secretField("smsgate_password", "Password", s?.smsgate_set, "the code the app shows"),
-          `<div class="msgkey-test"><input id="test-sms-to" type="tel" inputmode="tel" placeholder="+639171234567" aria-label="Number for a test text"/><button type="button" class="button button-secondary" data-action="test-sms">${icon("broadcast", 15)} Send test text</button>${smsReady ? `<button type="button" class="text-button" data-action="messaging-clear" data-group="sms">${icon("trash", 14)} Remove</button>` : ""}</div>`)}
+          `<div class="msgkey-test"><input id="test-sms-to" type="tel" inputmode="tel" placeholder="+639171234567" aria-label="Number for a test text"/><button type="button" class="button button-secondary" data-action="test-sms">${icon("broadcast", 15)} Send test text</button><button type="button" class="button button-secondary" data-action="test-sms" data-call="1" title="Needs the AcciSense Gateway app on the phone">${icon("bell", 15)} Test call</button>${smsReady ? `<button type="button" class="text-button" data-action="messaging-clear" data-group="sms">${icon("trash", 14)} Remove</button>` : ""}</div>`)}
         <div class="msgkey-actions"><button class="button button-primary" type="submit">${icon("check", 15)} Save keys</button></div>
       </form></section>` : "";
     const mapsCard = can("admin") ? `<section class="panel settings-card gateway-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("pin", 17)}</span><div><h2>Google Maps</h2><p>Optional: lets the Maps page show Google's map, satellite and hybrid styles next to OpenStreetMap.</p></div><span class="integration-state"><i class="status-dot ${s?.google_maps_key ? "online" : "maintenance"}"></i>${s?.google_maps_key ? "Key saved" : "Not set up"}</span></div>
@@ -2678,9 +2678,10 @@ Their current password keeps working until they use the link.`)) staffAction({ a
         const to = ($("#test-sms-to")?.value || "").replace(/[\s()-]/g, "");
         if (!/^\+\d{8,15}$/.test(to)) { showToast("Enter a number", "In international format, like +639171234567."); break; }
         target.disabled = true;
-        window.ACCISENSE_DATA.alerts({ action: "test-sms", to })
-          .then(() => showToast("Test text sent", `The gateway phone is sending it to ${to}.`))
-          .catch((error) => showToast("Test text failed", error.message))
+        const call = target.dataset.call === "1";
+        window.ACCISENSE_DATA.alerts({ action: "test-sms", to, call })
+          .then(() => showToast(call ? "Test call sent" : "Test text sent", call ? `The gateway phone rings ${to} for 30 seconds.` : `The gateway phone is sending it to ${to}.`))
+          .catch((error) => showToast(call ? "Test call failed" : "Test text failed", error.message))
           .finally(() => { target.disabled = false; });
         break;
       }

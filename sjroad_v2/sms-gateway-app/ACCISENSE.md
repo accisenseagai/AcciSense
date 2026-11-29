@@ -12,8 +12,9 @@ see LICENSE), taken at upstream commit `6aacabe38b5421e62a97988024ddb18bec9ddd64
 - Its own app id, `ai.accisense.smsgateway` (name "AcciSense Gateway"), so it installs next to the official app.
 - No Firebase project: this build has no google-services.json, so push goes over the app's SSE connection instead of
   FCM (`PushService.register`). Messages arrive the same way, with a persistent notification while it runs.
-- A fixed signing key in the repo (`app/accisense-gateway.jks`, password `accisense`) so each build installs over the
-  last one. It is not secret; anyone could sign an APK with it.
+- Signing: the CI workflow writes `app/accisense-gateway.jks` (alias and passwords `accisense`) from the repo secret
+  `GATEWAY_KEYSTORE_B64`, or makes a new key when the secret is not set. The key is not in git. With the secret, each
+  build installs over the last one; without it, uninstall the old app before installing a newer APK.
 
 ## Build
 GitHub Actions (`.github/workflows/sms-gateway-app.yml`) builds `assembleDebug` on every change in this folder and

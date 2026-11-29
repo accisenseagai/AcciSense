@@ -24,7 +24,7 @@ android {
         viewBinding true
     }
     signingConfigs {
-        // AcciSense build: a fixed key kept in the repo, so each new build installs over the last one. Not secret.
+        // AcciSense build: the CI workflow writes this keystore (from a repo secret, else a fresh one); not in git.
         accisense {
             storeFile file("accisense-gateway.jks")
             storePassword "accisense"

@@ -23,6 +23,19 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+      # The signing key is not in the repo. With the secret GATEWAY_KEYSTORE_B64 (base64 of a PKCS12 keystore, alias and
+      # passwords "accisense") every build has the same key, so a new APK installs over the old one. Without it each
+      # build makes its own key, and installing a newer APK needs the old app uninstalled first.
+      - name: Signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.GATEWAY_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > app/accisense-gateway.jks
+          else
+            echo "::warning::GATEWAY_KEYSTORE_B64 is not set: this build has its own signing key"
+            keytool -genkeypair -keystore app/accisense-gateway.jks -storetype PKCS12 -alias accisense -storepass accisense               -keypass accisense -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=AcciSense Gateway"
+          fi
       - name: Build the APK
         run: |
           chmod +x gradlew
