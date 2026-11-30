@@ -151,6 +151,13 @@ STRAND_TEXTURE = 1.4   # ...the spot shows this much more contrast (std of grey 
                        # an undetected car and the spot is bare NOW. Normal traffic (57 min): <= 1.17, the tipped truck 1.7
 STRAND_AREA = 0.0026   # the spot must cover at least this share of the picture (less = a few pixels: dust, noise)
 STRAND_GRAY = 18       # grey levels (0-255) a pixel must differ by to count as changed
+# Under a dark night sky the single-vehicle PICTURE checks (trained model "crash scene", "rollover or wreck") are not
+# trusted; collisions between vehicles are judged as always. Live CAM-009 at a floodlit gate in Batangas raised such
+# false alarms on 30 Nov 2026 (cars stopping, a car lost in headlight glare). Median grey of the top fifth of the
+# small views (160x90) over the 5 s before the alert: 35 and 40 there; 55 (once) and 78-157 at every real crash-scene,
+# rollover and single-vehicle catch in labels.csv. Mean brightness does not show this night: floodlights and
+# headlights keep the picture bright. Sharpness did not separate (real crashes as soft as 75, false alarms 56-149).
+NIGHT_SKY = 48          # median grey of the top fifth of the picture below this = dark night sky
 VIEW_EVERY_S, VIEW_KEEP_S = 0.2, 8.0   # one small grey picture per 0.2 s is kept for 8 s
 STRAND_HIT_S = 0.5     # ...OR it drove (>= MIN_SPEED) into a vehicle that stood there all along, so there are no pictures
 STRAND_HIT_DIFF = 0.7  # of the empty road: it was touching another vehicle this soon before it vanished, and this share
@@ -381,13 +388,22 @@ class AccidentEngine:
         self.wheeled = set()    # tracker ids seen as a vehicle at least once (forgotten with the vehicle's track)
         self.dets = []          # this frame's detections without pedestrians
         self.views = deque()    # (t, grey picture, frame width, frame height, [(vehicle id or -1, box), ...]) of the last seconds
+        self.sky = deque(maxlen=25)     # per view: median grey of the top fifth (dark night sky, see NIGHT_SKY)
 
     def scene_cut(self):
         """The video jumped to a different camera/clip: every track, contact and pending candidate is meaningless now."""
         for d in (self.tracks, self.hits, self.muted, self.alias, self.contact, self.movers, self.scans, self.wheeled,
-                  self.views):
+                  self.views, self.sky):
             d.clear()
         self.pending, self.sites, self.scan_start, self.recent = [], [], None, []
+
+    @property
+    def night_sky(self):
+        return len(self.sky) >= 5 and float(np.median(self.sky)) < NIGHT_SKY
+
+    def _picture_untrusted(self):
+        """Why the single-vehicle picture checks are not trusted now, or ""."""
+        return "at night" if self.night_sky else ""
 
     def canon(self, tid):
         return self.alias.get(int(tid), int(tid))
@@ -456,6 +472,8 @@ class AccidentEngine:
         boxes = [(self.canon(d[4]) if int(d[4]) in self.wheeled else -1, tuple(float(v) for v in d[:4])) for d in everything]
         if view is not None and self.view_due(t):
             self.views.append((t, view[0].astype(np.int16), view[1], view[2], boxes))
+            g = cv2.resize(np.asarray(view[0], np.uint8), (160, 90), interpolation=cv2.INTER_AREA)
+            self.sky.append(float(np.median(g[:18])))
             while t - self.views[0][0] > VIEW_KEEP_S:
                 self.views.popleft()
         gone = [self.tracks.pop(k) for k in [k for k, v in self.tracks.items() if t - v.last_seen > 1.5]]
@@ -621,7 +639,13 @@ class AccidentEngine:
                                                                       kind="collision", vru=tr.vru))]
         if now[spot].std() < STRAND_TEXTURE * max(float(road[spot].std()), 1.0):
             return []                                   # the spot is as plain as the road was (or plainer): nothing lies there
-        if diff < STRAND_DIFF or moving > STRAND_STILL or not self._claim(box, (tr.id,), t):
+        if diff < STRAND_DIFF or moving > STRAND_STILL:
+            return []
+        if self._picture_untrusted():
+            self.events.append(f"[stranded] {tv:6.2f}s  #{tr.id} vanished and its spot changed, but {self._picture_untrusted()} "
+                               "headlights and glare change the road too: ignored")
+            return []
+        if not self._claim(box, (tr.id,), t):
             return []
         reasons = [f"#{tr.id} is no longer recognised as a vehicle, but something still lies where it vanished "
                    f"({diff:.0%} of the spot differs from the empty road)", "nothing there is moving",
@@ -831,6 +855,10 @@ class AccidentEngine:
                     continue
                 self.events.append(f"[damage]   {s['first']:6.2f}s  looks like a crash scene to the trained model, but no "
                                    "vehicle there stopped hard: ignored")
+                continue
+            if self._picture_untrusted():
+                self.events.append(f"[damage]   {s['first']:6.2f}s  looks like a crash scene to the trained model, but "
+                                   f"{self._picture_untrusted()} it is not trusted (it learned from daylight photos): ignored")
                 continue
             if any(t - r[0] <= COOLDOWN_S for r in self.recent):    # crashed vehicles roll on and stop elsewhere: damage
                 self.events.append(f"[damage]   {s['first']:6.2f}s  damaged vehicle at rest: part of the accident "
