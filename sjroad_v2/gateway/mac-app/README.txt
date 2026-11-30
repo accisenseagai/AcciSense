@@ -30,4 +30,5 @@ camera.txt, readable only by your Mac user).
 
 Voice box (spoken calls): turn it on in the app, run an audio cable from this Mac's headphone jack into the AcciSense
 Gateway phone's headset microphone (TRRS headset splitter), and enter the address and access code it shows in the
-phone app under Settings > Messages. When the phone calls a responder, this Mac reads the alert into the call.
+phone app under Settings > Texts and calls > Spoken calls, then tap Test voice box.
+Without a cable, place the phone next to this Mac's speakers instead (some room noise gets into the call). When the phone calls a responder, this Mac reads the alert into the call.
