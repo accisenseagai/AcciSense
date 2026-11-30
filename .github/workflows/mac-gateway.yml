@@ -6,7 +6,7 @@ name: Mac gateway app
 on:
   push:
     branches: [main]
-    paths: ["sjroad_v2/gateway/app/**", "sjroad_v2/gateway/mediamtx.yml", "sjroad_v2/detect_accidents.py", "sjroad_v2/upload_supabase.py", "sjroad_v2/demo_runner.py", "sjroad_v2/*.pt", ".github/workflows/mac-gateway.yml"]
+    paths: ["sjroad_v2/gateway/app/**", "sjroad_v2/gateway/mediamtx.yml", "sjroad_v2/detect_accidents.py", "sjroad_v2/upload_supabase.py", "sjroad_v2/demo_runner.py", "sjroad_v2/training_sync.py", "sjroad_v2/*.pt", ".github/workflows/mac-gateway.yml"]
   workflow_dispatch:
 permissions:
   contents: write
