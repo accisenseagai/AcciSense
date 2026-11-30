@@ -1,23 +1,30 @@
-//! This PC's load for the dashboard's System status panel: CPU, RAM (Windows API), GPU and VRAM (nvidia-smi).
+//! This PC's load for the dashboard's System status panel: CPU, RAM (Windows API; sysctl, vm_stat and ps on a
+//! Mac), GPU and VRAM (nvidia-smi).
 
-use std::os::windows::process::CommandExt;
 use std::process::Command;
+#[cfg(windows)]
 use std::sync::Mutex;
 
 use serde_json::{json, Value};
+#[cfg(windows)]
 use windows_sys::Win32::Foundation::FILETIME;
+#[cfg(windows)]
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+#[cfg(windows)]
 use windows_sys::Win32::System::Threading::GetSystemTimes;
 
-use crate::core::{now_iso, NO_WINDOW};
+use crate::core::{now_iso, Quiet};
 
+#[cfg(windows)]
 static CPU_LAST: Mutex<Option<(u64, u64)>> = Mutex::new(None); // (idle, total) at the previous call
 
+#[cfg(windows)]
 fn ticks(t: &FILETIME) -> u64 {
     ((t.dwHighDateTime as u64) << 32) | t.dwLowDateTime as u64
 }
 
 /// Share of CPU time busy since the previous call (None on the first call).
+#[cfg(windows)]
 fn cpu_percent() -> Option<f64> {
     let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
     let (mut idle, mut kernel, mut user) = (zero, zero, zero);
@@ -31,6 +38,7 @@ fn cpu_percent() -> Option<f64> {
     (dt > 0).then(|| (100.0 * (1.0 - idle.saturating_sub(i0) as f64 / dt as f64)).clamp(0.0, 100.0))
 }
 
+#[cfg(windows)]
 fn ram_mb() -> Option<(u64, u64)> {
     let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
     m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
@@ -38,6 +46,33 @@ fn ram_mb() -> Option<(u64, u64)> {
         return None;
     }
     Some(((m.ullTotalPhys - m.ullAvailPhys) >> 20, m.ullTotalPhys >> 20))
+}
+
+#[cfg(not(windows))]
+fn run(cmd: &str, args: &[&str]) -> Option<String> {
+    let out = Command::new(cmd).args(args).output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Sum of every process's CPU share, over the number of cores.
+#[cfg(not(windows))]
+fn cpu_percent() -> Option<f64> {
+    let cores: f64 = run("sysctl", &["-n", "hw.ncpu"])?.trim().parse().ok()?;
+    let sum: f64 = run("ps", &["-A", "-o", "%cpu="])?.lines().filter_map(|l| l.trim().replace(',', ".").parse::<f64>().ok()).sum();
+    Some((sum / cores).clamp(0.0, 100.0))
+}
+
+/// Used = total - (free + inactive + speculative pages), as Activity Monitor roughly counts it.
+#[cfg(not(windows))]
+fn ram_mb() -> Option<(u64, u64)> {
+    let total: u64 = run("sysctl", &["-n", "hw.memsize"])?.trim().parse().ok()?;
+    let vm = run("vm_stat", &[])?;
+    let page: u64 = vm.split("page size of ").nth(1)?.split_whitespace().next()?.parse().ok()?;
+    let pages = |key: &str| -> u64 {
+        vm.lines().find(|l| l.starts_with(key)).and_then(|l| l.rsplit(':').next()).and_then(|v| v.trim().trim_end_matches('.').parse().ok()).unwrap_or(0)
+    };
+    let free = (pages("Pages free") + pages("Pages inactive") + pages("Pages speculative")) * page;
+    Some((total.saturating_sub(free) >> 20, total >> 20))
 }
 
 /// First line of `nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits`.
@@ -52,7 +87,7 @@ fn parse_gpu(line: &str) -> Option<Value> {
 fn gpu() -> Option<Value> {
     let out = Command::new("nvidia-smi")
         .args(["--query-gpu=name,utilization.gpu,memory.used,memory.total", "--format=csv,noheader,nounits"])
-        .creation_flags(NO_WINDOW)
+        .quiet()
         .output()
         .ok()?;
     parse_gpu(String::from_utf8_lossy(&out.stdout).lines().next()?)

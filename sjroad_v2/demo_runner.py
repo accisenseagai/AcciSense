@@ -73,8 +73,13 @@ def download(db, url, path):
 def ai_stream(db, cam):
     """A MediaMTX path the detector publishes its AI view to, and its public HLS address; (None, None) without a gateway."""
     try:
-        rows = db.get("alert_settings", "select=stream_gateway_url&id=eq.1")
-        gateway = ((rows[0] if rows else {}).get("stream_gateway_url") or "").rstrip("/")
+        # this PC's gateway (several can run; see gateway/gateway_id.txt), else the single-gateway address
+        me = HERE / "gateway" / "gateway_id.txt"
+        rows = db.get("gateways", f"select=url&id=eq.{quote(me.read_text().strip())}") if me.exists() else []
+        gateway = ((rows[0] if rows else {}).get("url") or "").rstrip("/")
+        if not gateway:
+            rows = db.get("alert_settings", "select=stream_gateway_url&id=eq.1")
+            gateway = ((rows[0] if rows else {}).get("stream_gateway_url") or "").rstrip("/")
         if not gateway:
             return None, None
         name = f"{cam}-{secrets.token_hex(6)}-ai"

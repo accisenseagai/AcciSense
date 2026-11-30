@@ -4,7 +4,6 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, BufRead, BufReader, Read};
 use std::net::{SocketAddr, TcpStream};
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -20,16 +19,49 @@ use crate::rtsp::{normalize_rtsp, without_loc};
 use crate::scan::Scanner;
 
 const MTX_VERSION: &str = "v1.21.4";
-const MTX_ZIP_SHA256: &str = "835645b2700ffce4d2b6cb04bfa0aadce95335da6dfc0d7c2114e6da585734f8"; // from the GitHub release checksums
+// (file, SHA-256) from the GitHub release checksums
+const MTX_DOWNLOAD: (&str, &str) = if cfg!(windows) {
+    ("windows_amd64.zip", "835645b2700ffce4d2b6cb04bfa0aadce95335da6dfc0d7c2114e6da585734f8")
+} else if cfg!(target_arch = "aarch64") {
+    ("darwin_arm64.tar.gz", "20dfa23c1db149b935c2f23439ffbf0820a0ac1d6979a6eb9b21f74fc8376647")
+} else {
+    ("darwin_amd64.tar.gz", "c8e2423944731bfa11f29029786961492639ffbacd30c0013aa0556a37d112b8")
+};
 const MTX_YML: &str = include_str!("../../mediamtx.yml");
 const API: &str = "http://127.0.0.1:9997";
 pub const HLS_PORT: u16 = 8888;
 const INTERVAL: Duration = Duration::from_secs(10);
+#[cfg(windows)]
 pub const NO_WINDOW: u32 = 0x0800_0000; // CREATE_NO_WINDOW: child consoles stay hidden (and their children's too)
 // RFC 3986 unreserved characters stay; everything else in a user name or password is percent-encoded.
 const UNRESERVED: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
 
 pub type Res<T> = Result<T, String>;
+
+pub const PLATFORM: &str = if cfg!(windows) { "windows" } else if cfg!(target_os = "macos") { "macos" } else { "linux" };
+const EXE: &str = std::env::consts::EXE_SUFFIX;
+const YTDLP_VERSION: &str = "2026.11.23";
+// from the release's SHA2-256SUMS
+const YTDLP_SHA256: &str = if cfg!(windows) { "622ed48023cac1daa52a3bf3a6ac38f03514de214b5f0fa069389fd0f6d17e5c" } else { "57654854886d0398a798895aadf5173e2749fbb5e249b9f3728022ab376e11fb" };
+const YTDLP_ASSET: &str = if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp_macos" };
+const YOUTUBE_REFRESH_S: f64 = 3.0 * 3600.0; // YouTube's stream addresses expire after ~6 h: fetch a new one before
+const YOUTUBE_RETRY_S: f64 = 120.0;           // a stream that is not playing is looked up again at most this often
+
+/// Child processes start without a console window on Windows (CREATE_NO_WINDOW); elsewhere this does nothing.
+pub trait Quiet {
+    fn quiet(&mut self) -> &mut Self;
+}
+
+impl Quiet for Command {
+    fn quiet(&mut self) -> &mut Self {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            self.creation_flags(NO_WINDOW);
+        }
+        self
+    }
+}
 
 // ---------------------------------------------------------------- what the window shows
 
@@ -79,6 +111,15 @@ pub struct Hub {
     pub sjroad: Option<PathBuf>,                 // the sjroad_v2 folder (detector, venv), if found
     pub base: PathBuf,
     pub stopped: Option<String>,                 // setup ended with this error: the window offers Retry
+    pub me: Me,                                  // this gateway's id and name in the dashboard
+}
+
+/// This gateway in the dashboard's gateways table. The id is made once and kept in gateway_id.txt.
+#[derive(Clone, Default)]
+pub struct Me {
+    pub id: String,
+    pub name: String,
+    pub primary: bool, // the primary gateway also takes the cameras assigned to no gateway
 }
 
 pub type Shared = Arc<Mutex<Hub>>;
@@ -91,6 +132,7 @@ impl Hub {
             steps: titles.iter().map(|t| Step { title: t, state: St::Waiting, detail: String::new(), link: None }).collect(),
             log: VecDeque::new(), cams: Vec::new(), public_url: String::new(), console, need_key: None, key_reply: None,
             install_tailscale: false, scan_off: BTreeSet::new(), sjroad: None, base: PathBuf::new(), stopped: None,
+            me: Me::default(),
         }
     }
 }
@@ -120,7 +162,11 @@ pub fn step(hub: &Shared, i: usize, state: St, detail: &str, link: Option<(&str,
 }
 
 pub fn open_url(url: &str) {
-    let _ = Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).creation_flags(NO_WINDOW).spawn();
+    if cfg!(windows) {
+        let _ = Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).quiet().spawn();
+    } else {
+        let _ = Command::new("open").arg(url).spawn();
+    }
 }
 
 pub fn now_iso() -> String {
@@ -132,7 +178,7 @@ pub fn epoch() -> f64 {
 }
 
 fn agent(timeout_s: u64, redirects: u32) -> ureq::Agent {
-    let tls = native_tls::TlsConnector::new().expect("Windows TLS");
+    let tls = native_tls::TlsConnector::new().expect("system TLS");
     ureq::AgentBuilder::new().tls_connector(Arc::new(tls)).timeout(Duration::from_secs(timeout_s)).redirects(redirects).build()
 }
 
@@ -151,8 +197,12 @@ pub fn base_dir() -> PathBuf {
     let exe = env::current_exe().unwrap_or_default();
     let here = exe.parent().map(Path::to_path_buf).unwrap_or_default();
     let mut candidates = vec![here.clone()];
+    // macOS: .../gateway/AcciSense Gateway.app/Contents/MacOS/accisense-gateway -> .../gateway
+    candidates.extend(exe.ancestors().filter(|p| p.extension().is_some_and(|e| e == "app")).filter_map(|p| p.parent()).map(Path::to_path_buf));
     candidates.extend(exe.ancestors().filter(|p| p.ends_with("app")).filter_map(|p| p.parent()).map(Path::to_path_buf));
-    candidates.into_iter().find(|dir| dir.join("mediamtx.yml").exists()).unwrap_or(here)
+    let app_folder = exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")).and_then(Path::parent).map(Path::to_path_buf);
+    // first run of a Mac app outside sjroad_v2/gateway: the folder that holds the .app, never inside the bundle
+    candidates.into_iter().find(|dir| dir.join("mediamtx.yml").exists()).or(app_folder).unwrap_or(here)
 }
 
 // ---------------------------------------------------------------- setup + loop
@@ -177,7 +227,10 @@ fn setup_and_sync(hub: &Shared, once: bool, no_tailscale: bool) -> Res<()> {
 
     step(hub, SUPABASE, St::Busy, "Connecting...", None);
     let db = Supabase::connect(&base, hub)?;
-    step(hub, SUPABASE, St::Done, &db.url, None);
+    let mut me = identity(&base);
+    register(&db, &mut me, hub)?;
+    step(hub, SUPABASE, St::Done, &format!("{}  (this gateway: {}{})", db.url, me.name, if me.primary { ", primary" } else { "" }), None);
+    hub.lock().unwrap().me = me.clone();
 
     step(hub, MEDIAMTX, St::Busy, "Checking...", None);
     ensure_mediamtx(&base, hub)?;
@@ -188,11 +241,14 @@ fn setup_and_sync(hub: &Shared, once: bool, no_tailscale: bool) -> Res<()> {
         }
     } else {
         let public = tailscale_funnel(hub)?;
-        let current = db.get("alert_settings", "select=stream_gateway_url&id=eq.1")?;
-        let current = current.first().and_then(|s| s["stream_gateway_url"].as_str()).unwrap_or("").trim_end_matches('/').to_string();
-        if current != public {
-            db.patch("alert_settings", "id=eq.1", json!({ "stream_gateway_url": public }))?;
-            log(hub, &format!("dashboard gateway address set to {public}{}", if current.is_empty() { String::new() } else { format!(" (was {current})") }));
+        db.patch("gateways", &format!("id=eq.{}", me.id), json!({ "url": public }))?;
+        if me.primary {
+            let current = db.get("alert_settings", "select=stream_gateway_url&id=eq.1")?;
+            let current = current.first().and_then(|s| s["stream_gateway_url"].as_str()).unwrap_or("").trim_end_matches('/').to_string();
+            if current != public {
+                db.patch("alert_settings", "id=eq.1", json!({ "stream_gateway_url": public }))?;
+                log(hub, &format!("dashboard gateway address set to {public}{}", if current.is_empty() { String::new() } else { format!(" (was {current})") }));
+            }
         }
     }
     step(hub, ADDRESS, St::Busy, "Checking that the address reaches this PC...", None);
@@ -204,7 +260,7 @@ fn setup_and_sync(hub: &Shared, once: bool, no_tailscale: bool) -> Res<()> {
     let mut scanner = Scanner::new(hub.clone(), sjroad);
     let mut last = None;
     loop {
-        match sync(&db, &http, &checker, &mut state, &base, hub) {
+        match sync(&db, &http, &checker, &mut state, &base, hub, &mut me) {
             Ok(pass) => {
                 let counts = (pass.sources.len(), pass.streaming());
                 step(hub, SYNC, St::Done, &format!("{} of {} cameras with an RTSP address are streaming. Synced every 10 s.", counts.1, counts.0), None);
@@ -326,6 +382,12 @@ impl Supabase {
         response.into_json().map_err(|e| e.to_string())
     }
 
+    /// Inserts the row unless one with the same primary key exists (then nothing changes).
+    pub fn insert_new(&self, table: &str, body: Value) -> Res<()> {
+        self.request("POST", table, "").set("Prefer", "resolution=ignore-duplicates,return=minimal").send_json(body).map_err(|e| format!("{table}: {}", describe(e)))?;
+        Ok(())
+    }
+
     pub fn patch(&self, table: &str, query: &str, body: Value) -> Res<()> {
         self.request("PATCH", table, query).set("Prefer", "return=minimal").send_json(body).map_err(|e| format!("{table}: {}", describe(e)))?;
         Ok(())
@@ -355,23 +417,33 @@ fn ensure_mediamtx(base: &Path, hub: &Shared) -> Res<()> {
     if fs::read_to_string(&yml).map(|t| t != MTX_YML).unwrap_or(true) {
         fs::write(&yml, MTX_YML).map_err(|e| e.to_string())?;
     }
-    let exe = base.join("mediamtx.exe");
+    let exe = base.join(format!("mediamtx{EXE}"));
     if !exe.exists() {
-        let name = format!("mediamtx_{MTX_VERSION}_windows_amd64.zip");
+        let name = format!("mediamtx_{MTX_VERSION}_{}", MTX_DOWNLOAD.0);
         step(hub, MEDIAMTX, St::Busy, &format!("Downloading MediaMTX {MTX_VERSION} (once, about 20 MB)..."), None);
         let url = format!("https://github.com/bluenviron/mediamtx/releases/download/{MTX_VERSION}/{name}");
         let response = agent(180, 5).get(&url).call().map_err(|e| format!("MediaMTX download failed: {}", describe(e)))?;
         let mut zip = Vec::new();
         response.into_reader().take(200 << 20).read_to_end(&mut zip).map_err(|e| e.to_string())?;
         let actual = hex(&Sha256::digest(&zip));
-        if actual != MTX_ZIP_SHA256 {
+        if actual != MTX_DOWNLOAD.1 {
             return Err(format!("Checksum mismatch for {name} (got {actual}). Not installing."));
         }
-        let mut archive = zip::ZipArchive::new(io::Cursor::new(zip)).map_err(|e| e.to_string())?;
-        let mut file = archive.by_name("mediamtx.exe").map_err(|e| e.to_string())?;
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-        fs::write(&exe, bytes).map_err(|e| e.to_string())?;
+        if cfg!(windows) {
+            let mut archive = zip::ZipArchive::new(io::Cursor::new(zip)).map_err(|e| e.to_string())?;
+            let mut file = archive.by_name("mediamtx.exe").map_err(|e| e.to_string())?;
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+            fs::write(&exe, bytes).map_err(|e| e.to_string())?;
+        } else {
+            let archive = base.join(&name);
+            fs::write(&archive, zip).map_err(|e| e.to_string())?;
+            let ok = Command::new("tar").args(["-xzf", &name, "mediamtx"]).current_dir(base).status().map(|s| s.success()).unwrap_or(false);
+            let _ = fs::remove_file(&archive);
+            if !ok {
+                return Err(format!("Could not unpack {name}"));
+            }
+        }
         log(hub, "MediaMTX installed (checksum verified)");
     }
     step(hub, MEDIAMTX, St::Busy, "Installed, starting after Tailscale", None);
@@ -391,13 +463,13 @@ fn start_mediamtx(base: &Path, hub: &Shared) -> Res<Option<Child>> {
         return Ok(None);
     }
     let log_file = fs::File::create(base.join("mediamtx.log")).map_err(|e| e.to_string())?;
-    let mut child = Command::new(base.join("mediamtx.exe"))
+    let mut child = Command::new(base.join(format!("mediamtx{EXE}")))
         .arg(base.join("mediamtx.yml"))
         .current_dir(base)
         .stdin(Stdio::null())
         .stdout(log_file.try_clone().map_err(|e| e.to_string())?)
         .stderr(log_file)
-        .creation_flags(NO_WINDOW)
+        .quiet()
         .spawn()
         .map_err(|e| format!("Cannot start MediaMTX: {e}"))?;
     let started = Instant::now();
@@ -444,21 +516,21 @@ fn items(value: &Value) -> impl Iterator<Item = &Value> {
 // ---------------------------------------------------------------- Tailscale Funnel, step by step
 
 fn tailscale_exe() -> Option<PathBuf> {
-    let installed = PathBuf::from(r"C:\Program Files\Tailscale\tailscale.exe");
-    if installed.exists() {
-        return Some(installed);
+    let installed = [r"C:\Program Files\Tailscale\tailscale.exe", "/Applications/Tailscale.app/Contents/MacOS/Tailscale", "/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale"];
+    if let Some(found) = installed.iter().map(PathBuf::from).find(|p| p.exists()) {
+        return Some(found);
     }
-    Command::new("tailscale").arg("version").stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(NO_WINDOW).status().ok().filter(|s| s.success()).map(|_| PathBuf::from("tailscale"))
+    Command::new("tailscale").arg("version").stdout(Stdio::null()).stderr(Stdio::null()).quiet().status().ok().filter(|s| s.success()).map(|_| PathBuf::from("tailscale"))
 }
 
 fn tailscale_json(ts: &Path, args: &[&str]) -> Value {
-    Command::new(ts).args(args).creation_flags(NO_WINDOW).output().ok().and_then(|o| serde_json::from_slice(&o.stdout).ok()).unwrap_or(Value::Null)
+    Command::new(ts).args(args).quiet().output().ok().and_then(|o| serde_json::from_slice(&o.stdout).ok()).unwrap_or(Value::Null)
 }
 
 /// Runs a tailscale command that may print a login.tailscale.com link and wait until it is used. The link is shown
 /// in the step (and opened in the browser once). Returns whether it succeeded and everything it printed.
 fn tailscale_interactive(hub: &Shared, ts: &Path, args: &[&str], i: usize, button: &str, instructions: &str) -> (bool, String) {
-    let mut child = match Command::new(ts).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).creation_flags(NO_WINDOW).spawn() {
+    let mut child = match Command::new(ts).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).quiet().spawn() {
         Ok(child) => child,
         Err(e) => return (false, e.to_string()),
     };
@@ -491,6 +563,8 @@ fn tailscale_interactive(hub: &Shared, ts: &Path, args: &[&str], i: usize, butto
 
 /// Installs and signs in to Tailscale if needed (with a button and the steps to follow), publishes the HLS port
 /// with Funnel, and returns the public https address.
+const TS_DOWNLOAD: &str = if cfg!(windows) { "https://tailscale.com/download/windows" } else { "https://tailscale.com/download/mac" };
+
 fn tailscale_funnel(hub: &Shared) -> Res<String> {
     step(hub, TS_INSTALL, St::Busy, "Looking for Tailscale...", None);
     let mut installing: Option<Child> = None;
@@ -502,11 +576,13 @@ fn tailscale_funnel(hub: &Shared) -> Res<String> {
             return Err("Tailscale is not installed. Install it from https://tailscale.com/download, or run the gateway without options.".into());
         }
         let clicked = std::mem::take(&mut hub.lock().unwrap().install_tailscale);
-        if clicked && installing.is_none() {
+        if clicked && !cfg!(windows) {
+            open_url(TS_DOWNLOAD); // a Mac installs it from the App Store or the download page
+        } else if clicked && installing.is_none() {
             log(hub, "installing Tailscale with winget...");
             installing = Command::new("winget")
                 .args(["install", "--id", "Tailscale.Tailscale", "-e", "--silent", "--accept-source-agreements", "--accept-package-agreements"])
-                .creation_flags(NO_WINDOW)
+                .quiet()
                 .spawn()
                 .ok();
         }
@@ -514,12 +590,12 @@ fn tailscale_funnel(hub: &Shared) -> Res<String> {
         if installing.is_some() && !busy {
             installing = None;
             if tailscale_exe().is_none() {
-                step(hub, TS_INSTALL, St::Action, "The install did not finish (was the Windows prompt declined?). Click Install again, or install it from the download page.", Some(("Open download page", "https://tailscale.com/download/windows")));
+                step(hub, TS_INSTALL, St::Action, "The install did not finish (was the permission prompt declined?). Click Install again, or install it from the download page.", Some(("Open download page", TS_DOWNLOAD)));
             }
         } else if busy {
-            step(hub, TS_INSTALL, St::Busy, "Installing Tailscale... click Yes if Windows asks for permission.", None);
+            step(hub, TS_INSTALL, St::Busy, "Installing Tailscale... click Yes if asked for permission.", None);
         } else {
-            step(hub, TS_INSTALL, St::Action, "Tailscale publishes the camera video over HTTPS. Click \"Install Tailscale\", or install it yourself from the download page. This continues by itself once it is installed.", Some(("Open download page", "https://tailscale.com/download/windows")));
+            step(hub, TS_INSTALL, St::Action, "Tailscale publishes the camera video over HTTPS. Click \"Install Tailscale\", or install it yourself from the download page. This continues by itself once it is installed.", Some(("Open download page", TS_DOWNLOAD)));
         }
         thread::sleep(Duration::from_secs(2));
     };
@@ -594,6 +670,10 @@ struct State {
     public_check: Option<Value>,
     #[serde(default)]
     public_checked: f64,
+    #[serde(skip)]
+    youtube: BTreeMap<String, (String, String, f64)>, // camera id -> (YouTube link, stream address, when looked up)
+    #[serde(skip)]
+    was_up: BTreeMap<String, bool>,                   // stream name -> playing at the last pass
 }
 
 impl State {
@@ -687,12 +767,31 @@ fn check_public(checker: &ureq::Agent, gateway: &str) -> Value {
 }
 
 /// One pass: MediaMTX paths, the dashboard's camera rows, link health, the check-in and the public-address check.
-fn sync(db: &Supabase, http: &ureq::Agent, checker: &ureq::Agent, st: &mut State, base: &Path, hub: &Shared) -> Res<Pass> {
+fn sync(db: &Supabase, http: &ureq::Agent, checker: &ureq::Agent, st: &mut State, base: &Path, hub: &Shared, me: &mut Me) -> Res<Pass> {
+    let gateways = db.get("gateways", "select=id,name,url,is_primary")?;
+    let mine = gateways.iter().find(|g| g["id"].as_str() == Some(me.id.as_str()));
+    if mine.is_none() {
+        register(db, me, hub)?; // removed in the dashboard while running: come back
+    } else {
+        me.primary = mine.and_then(|g| g["is_primary"].as_bool()).unwrap_or(false);
+        me.name = mine.and_then(|g| g["name"].as_str()).unwrap_or(&me.name).to_string();
+        if !gateways.iter().any(|g| g["is_primary"].as_bool() == Some(true)) {
+            claim_primary(db, me, hub);
+        }
+    }
+    hub.lock().unwrap().me = me.clone();
     let settings = db.get("alert_settings", "select=stream_gateway_url&id=eq.1")?;
-    let gateway = settings.first().and_then(|s| s["stream_gateway_url"].as_str()).unwrap_or("").trim_end_matches('/').to_string();
+    let legacy = settings.first().and_then(|s| s["stream_gateway_url"].as_str()).unwrap_or("").trim_end_matches('/').to_string();
+    let own = mine.and_then(|g| g["url"].as_str()).unwrap_or("").trim_end_matches('/').to_string();
+    // --no-tailscale on the primary: the address typed in the dashboard's Settings
+    let gateway = if own.is_empty() && me.primary { legacy } else { own };
     let cameras: BTreeMap<String, Value> = db
-        .get("cameras", "select=id,name,stream_url,stream_ai_url,status&removed_at=is.null")?
+        .get("cameras", "select=id,name,stream_url,stream_ai_url,status,gateway_id&removed_at=is.null")?
         .into_iter()
+        .filter(|c| match c["gateway_id"].as_str() {
+            Some(id) => id == me.id,
+            None => me.primary, // cameras assigned to no gateway go to the primary one
+        })
         .filter_map(|c| Some((c["id"].as_str()?.to_string(), c)))
         .collect();
     let sources: BTreeMap<String, Value> = db
@@ -708,13 +807,45 @@ fn sync(db: &Supabase, http: &ureq::Agent, checker: &ureq::Agent, st: &mut State
     // 1. MediaMTX paths: add new cameras, update changed ones, remove cameras that lost their RTSP address
     let listed = mtx(http, "GET", "/v3/config/paths/list?itemsPerPage=1000", None)?;
     let configured: BTreeSet<String> = items(&listed).filter_map(|i| i["name"].as_str().map(String::from)).collect();
+    st.youtube.retain(|cam, _| sources.contains_key(cam));
     for (cam, src) in &sources {
         let name = st.streams[cam].clone();
-        let conf = json!({
-            "source": normalize_rtsp(&without_loc(src["rtsp_url"].as_str().unwrap_or(""))),
-            "sourceOnDemand": false, // always pulling: the status is real
-            "rtspTransport": if src["rtsp_tcp"].as_bool().unwrap_or(true) { "tcp" } else { "automatic" },
-        });
+        let link = src["rtsp_url"].as_str().unwrap_or("");
+        let conf = if is_youtube(link) {
+            // MediaMTX reads YouTube's HLS stream; its address comes from yt-dlp and expires, so it is looked up again
+            let now = epoch();
+            let cached = st.youtube.get(cam).filter(|(l, _, _)| l.as_str() == link).cloned();
+            let playing = st.was_up.get(&name).copied().unwrap_or(false);
+            let due = match &cached {
+                None => true,
+                Some((_, _, at)) => now - at >= YOUTUBE_REFRESH_S || (!playing && now - at >= YOUTUBE_RETRY_S),
+            };
+            let stream = if due {
+                match youtube_stream(base, link, hub) {
+                    Ok(stream) => {
+                        st.youtube.insert(cam.clone(), (link.to_string(), stream.clone(), now));
+                        Some(stream)
+                    }
+                    Err(e) => {
+                        log(hub, &format!("{cam}: YouTube: {e} (tried again in 2 min)"));
+                        st.youtube.insert(cam.clone(), (link.to_string(), cached.as_ref().map(|c| c.1.clone()).unwrap_or_default(), now));
+                        cached.map(|c| c.1).filter(|s| !s.is_empty())
+                    }
+                }
+            } else {
+                cached.map(|c| c.1)
+            };
+            match stream {
+                Some(stream) => json!({ "source": stream, "sourceOnDemand": false }),
+                None => continue, // not live, or yt-dlp failed: tried again in 2 min
+            }
+        } else {
+            json!({
+                "source": normalize_rtsp(&without_loc(link)),
+                "sourceOnDemand": false, // always pulling: the status is real
+                "rtspTransport": if src["rtsp_tcp"].as_bool().unwrap_or(true) { "tcp" } else { "automatic" },
+            })
+        };
         let sent = fingerprint(&conf);
         if !configured.contains(&name) {
             // new, or MediaMTX restarted and forgot it
@@ -748,6 +879,7 @@ fn sync(db: &Supabase, http: &ureq::Agent, checker: &ureq::Agent, st: &mut State
     let up: BTreeMap<String, bool> = items(&paths)
         .filter_map(|i| Some((i["name"].as_str()?.to_string(), i["available"].as_bool().or(i["ready"].as_bool()).unwrap_or(false))))
         .collect();
+    st.was_up = up.clone();
     for (cam, camera) in &cameras {
         let mut change = Map::new();
         if sources.contains_key(cam) {
@@ -793,7 +925,9 @@ fn sync(db: &Supabase, http: &ureq::Agent, checker: &ureq::Agent, st: &mut State
     st.link_written.retain(|cam, _| sources.contains_key(cam));
 
     // 4. check in, and check the public address when it changes and once a minute
-    let mut checkin = json!({ "stream_gateway_seen_at": now_iso(), "stream_gateway_stats": crate::machine::stats() });
+    let stats = crate::machine::stats();
+    let mut checkin = json!({ "stream_gateway_seen_at": now_iso(), "stream_gateway_stats": stats.clone() });
+    let mut row = json!({ "seen_at": now_iso(), "stats": stats, "platform": PLATFORM });
     let last_url = st.public_check.as_ref().and_then(|c| c["url"].as_str()).map(String::from);
     if !gateway.is_empty() && (last_url.as_deref() != Some(gateway.as_str()) || now - st.public_checked >= 60.0) {
         let check = check_public(checker, &gateway);
@@ -803,16 +937,21 @@ fn sync(db: &Supabase, http: &ureq::Agent, checker: &ureq::Agent, st: &mut State
             log(hub, &format!("public address {gateway}: {verdict}"));
         }
         checkin["stream_gateway_check"] = check.clone();
+        row["public_check"] = check.clone();
         st.public_check = Some(check);
         st.public_checked = now;
     } else if gateway.is_empty() && st.public_check.is_some() {
         st.public_check = None;
         checkin["stream_gateway_check"] = Value::Null;
+        row["public_check"] = Value::Null;
     }
-    db.patch("alert_settings", "id=eq.1", checkin)?;
+    db.patch("gateways", &format!("id=eq.{}", me.id), row)?;
+    if me.primary {
+        db.patch("alert_settings", "id=eq.1", checkin)?; // what single-gateway dashboards and demo_runner.py read
+    }
     st.save(base);
     match st.public_check.as_ref() {
-        _ if gateway.is_empty() => step(hub, ADDRESS, St::Failed, "No gateway address in the dashboard yet.", None),
+        _ if gateway.is_empty() => step(hub, ADDRESS, St::Failed, "No address for this gateway in the dashboard yet.", None),
         Some(c) if c["ok"] == json!(true) => step(hub, ADDRESS, St::Done, &format!("{gateway} reaches this PC"), None),
         Some(c) => step(hub, ADDRESS, St::Failed, &format!("{gateway}: {}", c["error"].as_str().unwrap_or("not reachable")), None),
         None => {}
@@ -820,9 +959,125 @@ fn sync(db: &Supabase, http: &ureq::Agent, checker: &ureq::Agent, st: &mut State
     Ok(Pass { cameras, sources, streams: st.streams.clone(), up })
 }
 
+// ---------------------------------------------------------------- this gateway in the dashboard
+
+fn computer_name() -> String {
+    let named = env::var("COMPUTERNAME").ok().filter(|n| !n.is_empty());
+    named
+        .or_else(|| Command::new("scutil").args(["--get", "ComputerName"]).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|n| !n.is_empty()))
+        .or_else(|| Command::new("hostname").quiet().output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|n| !n.is_empty()))
+        .unwrap_or_else(|| "gateway".into())
+}
+
+/// A dashboard id from a computer name: lower-case letters, digits and dashes, then a random suffix.
+fn new_id(name: &str) -> String {
+    let slug: String = name.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    let slug: String = slug.split('-').filter(|s| !s.is_empty()).collect::<Vec<_>>().join("-").chars().take(40).collect();
+    format!("{}-{}", if slug.len() >= 2 { slug } else { "gateway".into() }, token_hex(3))
+}
+
+pub fn identity(base: &Path) -> Me {
+    let name = computer_name();
+    let file = base.join("gateway_id.txt");
+    let id = fs::read_to_string(&file).ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).unwrap_or_else(|| {
+        let id = new_id(&name);
+        let _ = fs::write(&file, &id);
+        id
+    });
+    Me { id, name, primary: false }
+}
+
+/// Adds this gateway to the dashboard's list (once; a name an admin gave it is kept), and makes it the primary when
+/// there is none yet: the first gateway of a setup takes every camera that is not assigned to another one.
+fn register(db: &Supabase, me: &mut Me, hub: &Shared) -> Res<()> {
+    db.insert_new("gateways", json!({ "id": me.id, "name": me.name, "platform": PLATFORM }))?;
+    let rows = db.get("gateways", "select=id,name,is_primary")?;
+    if let Some(row) = rows.iter().find(|g| g["id"].as_str() == Some(me.id.as_str())) {
+        me.name = row["name"].as_str().unwrap_or(&me.name).to_string();
+        me.primary = row["is_primary"].as_bool().unwrap_or(false);
+    }
+    if !rows.iter().any(|g| g["is_primary"].as_bool() == Some(true)) {
+        claim_primary(db, me, hub);
+    }
+    Ok(())
+}
+
+fn claim_primary(db: &Supabase, me: &mut Me, hub: &Shared) {
+    // a unique index allows one primary: if another gateway claimed it at the same moment, this one fails
+    if db.patch("gateways", &format!("id=eq.{}", me.id), json!({ "is_primary": true })).is_ok() {
+        me.primary = true;
+        log(hub, "this is now the primary gateway: it also takes the cameras assigned to no gateway");
+    }
+}
+
+// ---------------------------------------------------------------- YouTube live streams
+
+pub fn is_youtube(url: &str) -> bool {
+    let u = url.trim().to_lowercase();
+    ["https://www.youtube.com/", "https://youtube.com/", "https://m.youtube.com/", "https://youtu.be/"].iter().any(|p| u.starts_with(p))
+}
+
+/// yt-dlp: the one on this computer's PATH, else a pinned copy downloaded next to the gateway (checksum checked).
+fn ytdlp(base: &Path, hub: &Shared) -> Res<PathBuf> {
+    if Command::new("yt-dlp").arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).quiet().status().is_ok_and(|s| s.success()) {
+        return Ok(PathBuf::from("yt-dlp"));
+    }
+    let exe = base.join(format!("yt-dlp{EXE}"));
+    if !exe.exists() {
+        log(hub, &format!("downloading yt-dlp {YTDLP_VERSION} (once, for YouTube cameras)..."));
+        let url = format!("https://github.com/yt-dlp/yt-dlp/releases/download/{YTDLP_VERSION}/{YTDLP_ASSET}");
+        let response = agent(180, 5).get(&url).call().map_err(|e| format!("yt-dlp download failed: {}", describe(e)))?;
+        let mut bytes = Vec::new();
+        response.into_reader().take(100 << 20).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+        let actual = hex(&Sha256::digest(&bytes));
+        if actual != YTDLP_SHA256 {
+            return Err(format!("checksum mismatch for {YTDLP_ASSET} (got {actual}): not installed"));
+        }
+        fs::write(&exe, bytes).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&exe, fs::Permissions::from_mode(0o755));
+        }
+        log(hub, "yt-dlp installed (checksum verified)");
+    }
+    Ok(exe)
+}
+
+/// The HLS address of a YouTube live stream (H.264, at most 720p: what the scanner and browsers play).
+fn youtube_stream(base: &Path, link: &str, hub: &Shared) -> Res<String> {
+    let exe = ytdlp(base, hub)?;
+    let out = Command::new(&exe)
+        .args(["-g", "--no-warnings", "--no-playlist", "-f",
+            "best[height<=720][vcodec^=avc1][protocol^=m3u8]/best[vcodec^=avc1][protocol^=m3u8]/best[protocol^=m3u8]", link.trim()])
+        .stdin(Stdio::null())
+        .quiet()
+        .output()
+        .map_err(|e| format!("cannot run {}: {e}", exe.display()))?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    match text.lines().map(str::trim).find(|l| l.starts_with("https://")) {
+        Some(url) => Ok(url.to_string()),
+        None => {
+            let err = String::from_utf8_lossy(&out.stderr);
+            let last = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("no stream address").trim().to_string();
+            Err(if last.to_lowercase().contains("not currently live") || last.contains("will begin") { "the stream is not live now".into() } else { last })
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn youtube_links_and_ids() {
+        assert!(is_youtube("https://www.youtube.com/watch?v=abc"));
+        assert!(is_youtube("https://youtu.be/abc"));
+        assert!(!is_youtube("rtsp://cam/stream"));
+        let id = new_id("JARED's Laptop (2)");
+        assert!(id.starts_with("jared-s-laptop-2-") && id.len() == "jared-s-laptop-2-".len() + 6, "{id}");
+        assert!(new_id("!").starts_with("gateway-"));
+    }
 
     #[test]
     fn fingerprint_ignores_key_order() {

@@ -8,14 +8,13 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::core::{epoch, log, Pass, Shared, NO_WINDOW};
+use crate::core::{epoch, log, Pass, Quiet, Shared};
 
 const UPLOAD_EVERY: Duration = Duration::from_secs(10);
 const KEEP_CHECKING: Duration = Duration::from_secs(180); // after an alert: its final values and clips come later
@@ -40,7 +39,7 @@ pub struct Scanner {
 
 impl Scanner {
     pub fn new(hub: Shared, sjroad: Option<PathBuf>) -> Self {
-        let python = sjroad.as_ref().map(|s| s.join(r"venv\Scripts\python.exe")).filter(|p| p.exists()).unwrap_or_else(|| PathBuf::from("python"));
+        let python = sjroad.as_ref().map(|s| s.join(if cfg!(windows) { r"venv\Scripts\python.exe" } else { "venv/bin/python" })).filter(|p| p.exists()).unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "python" } else { "python3" }));
         let alerts = Arc::new(Mutex::new(BTreeMap::new()));
         if let Some(sj) = sjroad.clone() {
             let (hub2, sj2, python2) = (hub.clone(), sj.clone(), python.clone());
@@ -226,7 +225,7 @@ fn spawn_detector(sj: &Path, python: &Path, cam: &str, stream: &str) -> Result<C
         .stdin(Stdio::null())
         .stdout(out)
         .stderr(err)
-        .creation_flags(NO_WINDOW)
+        .quiet()
         .spawn()
         .map_err(|e| format!("{}: {e}", python.display()))
 }
@@ -256,16 +255,16 @@ fn spawn_pipeline(sj: &Path, python: &Path, cams: &[(String, String)]) -> Result
         .stdin(Stdio::null())
         .stdout(out)
         .stderr(err)
-        .creation_flags(NO_WINDOW)
+        .quiet()
         .spawn()
         .map_err(|e| format!("{}: {e}", python.display()))
 }
 
 /// upload_supabase.py, or in Rust mode the Rust uploader (same options, same output lines) when it is built.
 fn run_upload(sj: &Path, python: &Path, args: &[&str]) -> Vec<String> {
-    let exe = sj.join(r"rust_core\uploader\target\release\accisense-upload.exe");
+    let exe = sj.join("rust_core").join("uploader").join("target").join("release").join(format!("accisense-upload{}", std::env::consts::EXE_SUFFIX));
     if rust_mode(sj) && exe.exists() {
-        return match Command::new(&exe).args(args).current_dir(sj).stdin(Stdio::null()).creation_flags(NO_WINDOW).output() {
+        return match Command::new(&exe).args(args).current_dir(sj).stdin(Stdio::null()).quiet().output() {
             Ok(out) => String::from_utf8_lossy(&out.stdout).lines().chain(String::from_utf8_lossy(&out.stderr).lines()).map(String::from).collect(),
             Err(e) => vec![format!("! cannot run {}: {e}", exe.display())],
         };
@@ -322,7 +321,7 @@ fn demo_loop(hub: &Shared, sj: &Path, python: &Path) {
     use std::io::{BufRead, BufReader};
     loop {
         match Command::new(python).args(["-u", "demo_runner.py"]).current_dir(sj).env("PYTHONIOENCODING", "utf-8")
-            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).creation_flags(NO_WINDOW).spawn()
+            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).quiet().spawn()
         {
             Ok(mut child) => {
                 if let Some(err) = child.stderr.take() {
@@ -341,7 +340,7 @@ fn demo_loop(hub: &Shared, sj: &Path, python: &Path) {
 }
 
 fn run_python(sj: &Path, python: &Path, args: &[&str]) -> Vec<String> {
-    match Command::new(python).args(args).current_dir(sj).env("PYTHONIOENCODING", "utf-8").stdin(Stdio::null()).creation_flags(NO_WINDOW).output() {
+    match Command::new(python).args(args).current_dir(sj).env("PYTHONIOENCODING", "utf-8").stdin(Stdio::null()).quiet().output() {
         Ok(out) => String::from_utf8_lossy(&out.stdout).lines().chain(String::from_utf8_lossy(&out.stderr).lines()).map(String::from).collect(),
         Err(e) => vec![format!("! cannot run {}: {e}", python.display())],
     }

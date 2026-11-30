@@ -53,7 +53,32 @@ The Mac app's source is `gateway\mac-app` (SwiftUI). It cannot be built on Windo
 
 ## Add a camera
 
-In the dashboard, open Footage › the camera's settings icon (or "Set up camera"). Type the camera's RTSP address, for example `rtsp://admin:password@192.168.1.64:554/Streaming/Channels/101`. Within about 10 seconds the gateway pulls it, fills in its stream address and marks it live. If the camera does not answer, it is marked offline and `mediamtx.log` says why, for example `dial tcp 192.168.1.64:554: i/o timeout` (this PC cannot reach the camera).
+In the dashboard, open Footage › the camera's settings icon (or "Set up camera"). Type the camera's RTSP address (or a YouTube live link, below), for example `rtsp://admin:password@192.168.1.64:554/Streaming/Channels/101`. Within about 10 seconds the gateway pulls it, fills in its stream address and marks it live. If the camera does not answer, it is marked offline and `mediamtx.log` says why, for example `dial tcp 192.168.1.64:554: i/o timeout` (this PC cannot reach the camera).
+
+### YouTube live streams (public cameras)
+
+Instead of an RTSP address, paste a YouTube live link (`https://www.youtube.com/watch?v=...`, `https://youtu.be/...`,
+`https://www.youtube.com/live/...` or a channel's `https://www.youtube.com/@name/live`). The gateway looks up the
+stream's HLS address with yt-dlp, has MediaMTX pull it like a camera, and scans it the same way. YouTube's addresses
+expire, so it looks them up again every 3 hours, and every 2 minutes while the stream is not playing (for example
+when it is not live). yt-dlp is taken from PATH, else downloaded once next to the gateway (a pinned version, checksum
+checked). When YouTube changes and lookups fail, update yt-dlp (`yt-dlp -U`, or bump `YTDLP_VERSION` in `core.rs`).
+
+## Several gateways (Windows and Mac)
+
+Run a gateway on every PC that should relay or scan cameras, for example one next to each group of cameras, or a
+second PC with a GPU to spread the accident scanning:
+
+- Each gateway registers itself in the `gateways` table under an id kept in `gateway_id.txt` (its name is the
+  computer's name). It checks in every 10 s with its CPU, RAM and GPU: the dashboard's
+  System status page shows one card per gateway.
+- A camera's settings have a **Gateway** choice once there are two. The chosen gateway pulls the camera, publishes it
+  under its own Funnel address and runs the scanner on it. Cameras with no choice go to the **primary** gateway, the
+  first one that was started (`gateways.is_primary`; only one can be primary).
+- The primary gateway also keeps `alert_settings.stream_gateway_*` up to date, as a single gateway did before.
+
+The Mac build is `AcciSense Gateway.app` (release `mac-gateway-latest`, built by `.github/workflows/mac-gateway.yml`
+from the same source; see `app/macos/README.txt`). It runs the scanner on the Mac's GPU (MPS) when it can.
 
 ## Notes
 
