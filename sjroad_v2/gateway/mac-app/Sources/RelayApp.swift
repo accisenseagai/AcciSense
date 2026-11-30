@@ -545,6 +545,7 @@ struct ContentView: View {
                 Card { steps }
                 if relay.state == .connected || relay.running { Card { addressCard } }
                 Card { VoiceBoxCard() }
+                Card { HandsFreeCard() }
                 Card { logCard }
             }
             .padding(20)
@@ -763,6 +764,7 @@ struct RelayApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @StateObject private var relay = Relay()
     @StateObject private var voiceBox = VoiceBox()
+    @StateObject private var handsFree = HandsFree()
 
     init() {
         if CommandLine.arguments.contains("--selftest") { exit(selfTest()) }
@@ -773,6 +775,7 @@ struct RelayApp: App {
             ContentView()
                 .environmentObject(relay)
                 .environmentObject(voiceBox)
+                .environmentObject(handsFree)
                 .onAppear {
                     delegate.relay = relay
                     applyTheme(UserDefaults.standard.string(forKey: "theme") ?? "system")

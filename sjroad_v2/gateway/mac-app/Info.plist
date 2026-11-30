@@ -14,6 +14,7 @@
   <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>NSBluetoothAlwaysUsageDescription</key><string>The voice box over Bluetooth makes this Mac the gateway phone's hands-free headset, so spoken alerts go straight into the call.</string>
   <key>NSLocalNetworkUsageDescription</key><string>The relay pulls the camera's video from your local network (and the voice box answers the gateway phone), then offers it to the AcciSense laptop over Tailscale.</string>
   <key>NSLocationUsageDescription</key><string>The relay puts this Mac's location in the address it shares, so the AcciSense dashboard can place the camera on the map.</string>
   <key>NSLocationWhenInUseUsageDescription</key><string>The relay puts this Mac's location in the address it shares, so the AcciSense dashboard can place the camera on the map.</string>

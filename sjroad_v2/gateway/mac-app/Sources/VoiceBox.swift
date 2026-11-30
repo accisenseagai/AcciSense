@@ -98,7 +98,7 @@ final class VoiceBox: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     let token: String
 
     private var listener: NWListener?
-    private let synth = AVSpeechSynthesizer()
+    private var synth = AVSpeechSynthesizer()
     private var text = ""
     private var until = Date.distantPast
 
@@ -116,6 +116,17 @@ final class VoiceBox: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         super.init()
         synth.delegate = self
         if enabled { start() }
+        NotificationCenter.default.addObserver(forName: .accisenseOutputChanged, object: nil, queue: .main) { [weak self] _ in self?.newSynth() }
+    }
+
+    /// The sound output moved (into a Bluetooth call or back): read on with a synthesizer that uses the new output.
+    private func newSynth() {
+        let reading = Date() < until && !text.isEmpty
+        synth.delegate = nil
+        synth.stopSpeaking(at: .immediate)
+        synth = AVSpeechSynthesizer()
+        synth.delegate = self
+        if reading { sayOnce() }
     }
 
     func start() {
