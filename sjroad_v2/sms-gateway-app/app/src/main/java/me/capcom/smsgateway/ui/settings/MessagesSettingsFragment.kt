@@ -68,9 +68,13 @@ class MessagesSettingsFragment : BasePreferenceFragment() {
             showToast(R.string.voice_box_testing)
             val appContext = requireContext().applicationContext
             Thread {
+                val started = android.os.SystemClock.elapsedRealtime()
                 val problem = me.capcom.smsgateway.modules.messages.VoiceBoxClient.speak(
                     url, token, "This is an AcciSense voice box test from the gateway phone.", 6
                 )
+                me.capcom.smsgateway.helpers.DebugLog.send(appContext, "voicebox_test", me.capcom.smsgateway.helpers.DebugLog.audioSnapshot(appContext)
+                    .put("url", me.capcom.smsgateway.modules.messages.VoiceBoxClient.normalize(url)).put("ok", problem == null)
+                    .put("problem", problem ?: "").put("ms", android.os.SystemClock.elapsedRealtime() - started).put("token_set", token.isNotBlank()))
                 android.os.Handler(android.os.Looper.getMainLooper()).post {
                     android.widget.Toast.makeText(
                         appContext,

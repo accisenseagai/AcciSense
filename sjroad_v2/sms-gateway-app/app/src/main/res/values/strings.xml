@@ -260,4 +260,9 @@
     <string name="voice_box_testing">Asking the voice box…</string>
     <string name="voice_box_test_ok">The voice box answered: it is reading the test sentence now</string>
     <string name="voice_box_test_failed">Voice box test failed: %1$s</string>
+    <string name="diagnostics_title">Send diagnostics</string>
+    <string name="diagnostics_summary">Calls and voice box results go to the AcciSense team for fixing problems. No passwords, codes or full numbers.</string>
+    <string name="diagnostics_report_title">Send diagnostics report now</string>
+    <string name="diagnostics_report_summary">Settings and audio devices of this phone, sent once</string>
+    <string name="diagnostics_report_sent">Diagnostics report sent</string>
 </resources>

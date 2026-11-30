@@ -33,12 +33,14 @@ internal class CallVoice(
 
     /** Speaks [text] over and over until SystemClock.elapsedRealtime() reaches [untilMs]; returns then. */
     suspend fun speakUntil(text: String, untilMs: Long) {
+        me.capcom.smsgateway.helpers.DebugLog.send(context, "call_audio", me.capcom.smsgateway.helpers.DebugLog.audioSnapshot(context).put("voice_mode", mode.name))
         if (mode == MessagesSettings.CallVoiceMode.Computer) {
             if (askComputer(text, untilMs)) {   // the computer speaks into the cable; the phone only keeps the call
                 waitUntil(untilMs)
                 return
             }
             mode = MessagesSettings.CallVoiceMode.Alarm   // voice box unreachable: try the phone's own speaker
+            me.capcom.smsgateway.helpers.DebugLog.send(context, "voicebox_fallback", JSONObject().put("now_using", "phone alarm voice (not heard in the call while the cable is plugged in)"))
         }
         val audio = context.getSystemService(AudioManager::class.java)
         val tts = withTimeoutOrNull(INIT_TIMEOUT_MS) { start() }
@@ -87,8 +89,12 @@ internal class CallVoice(
     private suspend fun askComputer(text: String, untilMs: Long): Boolean = withContext(Dispatchers.IO) {
         if (boxUrl.isBlank()) return@withContext false
         val seconds = ((untilMs - SystemClock.elapsedRealtime()) / 1000).coerceAtLeast(5)
+        val started = SystemClock.elapsedRealtime()
         val problem = VoiceBoxClient.speak(boxUrl, boxToken, text, seconds)
         if (problem != null) android.util.Log.w("CallVoice", "voice box: $problem")
+        me.capcom.smsgateway.helpers.DebugLog.send(context, "voicebox_request", JSONObject()
+            .put("url", VoiceBoxClient.normalize(boxUrl)).put("ok", problem == null).put("problem", problem ?: "")
+            .put("ms", SystemClock.elapsedRealtime() - started).put("seconds", seconds).put("token_set", boxToken.isNotBlank()))
         problem == null
     }
 

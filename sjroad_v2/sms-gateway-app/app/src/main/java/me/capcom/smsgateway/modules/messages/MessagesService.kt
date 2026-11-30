@@ -457,15 +457,20 @@ class MessagesService(
                 val number = decryptAndNormalizePhone(sourcePhoneNumber, request.message.isEncrypted, request.params.skipPhoneValidation)
                 val hangUpAt = android.os.SystemClock.elapsedRealtime() + CALL_RING_MS
                 telecom.placeCall(Uri.fromParts("tel", number, null), callExtras)
+                me.capcom.smsgateway.helpers.DebugLog.send(context, "call_placed", org.json.JSONObject()
+                    .put("to", me.capcom.smsgateway.helpers.DebugLog.maskNumber(number)).put("voice_mode", settings.callVoiceMode.name)
+                    .put("sim_account", callExtras.containsKey(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE)).put("ring_s", CALL_RING_MS / 1000))
                 machine.transitionRecipient(id, sourcePhoneNumber, ProcessingState.Processed)
                 logsService.insert(LogEntry.Priority.INFO, MODULE_NAME, "Calling $number for ${CALL_RING_MS / 1000} s, reading the alert on the speaker ($id)")
                 delay(CALL_SPEAK_AFTER_MS)   // the call connects and starts ringing first
                 voice.speakUntil(words, hangUpAt)
                 endCall(telecom)
+                me.capcom.smsgateway.helpers.DebugLog.send(context, "call_ended", me.capcom.smsgateway.helpers.DebugLog.audioSnapshot(context))
                 machine.transitionRecipient(id, sourcePhoneNumber, ProcessingState.Sent)
                 delay(CALL_GAP_MS)   // the line is free again before the next number
             } catch (th: Throwable) {
                 logsService.insert(LogEntry.Priority.ERROR, MODULE_NAME, "Can't place call: " + th.message, mapOf("stacktrace" to th.stackTraceToString()))
+                me.capcom.smsgateway.helpers.DebugLog.send(context, "call_error", org.json.JSONObject().put("error", th.toString().take(300)))
                 machine.transitionRecipient(id, sourcePhoneNumber, ProcessingState.Failed, "call: " + th.message)
             }
         }

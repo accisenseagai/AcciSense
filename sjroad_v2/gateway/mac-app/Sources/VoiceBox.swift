@@ -126,9 +126,12 @@ final class VoiceBox: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
             l.stateUpdateHandler = { [weak self] state in
                 DispatchQueue.main.async {
                     switch state {
-                    case .ready: self?.status = "Listening on port \(voiceBoxPort)"
+                    case .ready:
+                        self?.status = "Listening on port \(voiceBoxPort)"
+                        Diagnostics.send("voicebox_listener", ["status": "listening", "port": Int(voiceBoxPort), "addresses": localIPv4()])
                     case .failed(let error):
                         self?.status = "Cannot listen on port \(voiceBoxPort): \(error.localizedDescription)"
+                        Diagnostics.send("voicebox_listener", ["status": "failed", "error": error.localizedDescription])
                         self?.listener?.cancel()
                         self?.listener = nil
                     default: break
@@ -164,15 +167,18 @@ final class VoiceBox: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
                 return
             }
             let (code, request) = parseSpeakRequest(String(decoding: all, as: UTF8.self), token: self.token)
+            Diagnostics.send("voicebox_request", ["from": "\(conn.endpoint)", "code": code, "seconds": request?.seconds ?? 0,
+                                                  "text_start": String((request?.text ?? "").prefix(80)), "bytes": all.count])
             let body = code == 200 ? "AcciSense voice box: ok" : code == 401 ? "wrong access code" : "bad request"
             let reply = "HTTP/1.1 \(code) \(code == 200 ? "OK" : "Error")\r\nContent-Type: text/plain\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
             conn.send(content: Data(reply.utf8), completion: .contentProcessed { _ in conn.cancel() })
-            if let request { DispatchQueue.main.async { self.speak(request.text, seconds: request.seconds) } }
+            if let request { DispatchQueue.main.async { self.speak(request.text, seconds: request.seconds, from: "phone") } }
         }
     }
 
     /// Reads [text] aloud now, then again 1.5 s after each reading until [seconds] have passed.
-    func speak(_ text: String, seconds: Int) {
+    func speak(_ text: String, seconds: Int, from: String = "test_button") {
+        Diagnostics.sendWithAudio("voicebox_speak", ["from": from, "seconds": seconds, "chars": text.count])
         self.text = text
         until = Date().addingTimeInterval(TimeInterval(seconds))
         lastCall = "Last alert read at \(DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .medium)), for \(seconds) s"

@@ -60,6 +60,19 @@
     </PreferenceCategory>
 
     <PreferenceCategory app:title="@string/group_advanced">
+        <SwitchPreference
+            android:defaultValue="true"
+            android:icon="@drawable/ic_logs"
+            android:key="debug.diagnostics"
+            app:summary="@string/diagnostics_summary"
+            app:title="@string/diagnostics_title" />
+        <Preference
+            android:dependency="debug.diagnostics"
+            android:icon="@drawable/ic_send"
+            android:key="transient.diagnostics_report"
+            app:persistent="false"
+            app:summary="@string/diagnostics_report_summary"
+            app:title="@string/diagnostics_report_title" />
         <EditTextPreference
             app:icon="@drawable/ic_encryption"
             app:key="encryption.passphrase"

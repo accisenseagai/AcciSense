@@ -297,7 +297,11 @@ final class Relay: ObservableObject {
                 self.tailscaleName = name
                 self.tailscaleIP = ip
                 self.checking = false
-                if summary != self.lastTailscaleNote { self.say(summary); self.lastTailscaleNote = summary }
+                if summary != self.lastTailscaleNote {
+                    self.say(summary)
+                    self.lastTailscaleNote = summary
+                    Diagnostics.send("tailscale", ["summary": summary, "state": state, "cli": cli ?? "none", "installed": installed])
+                }
             }
         }
     }
@@ -372,6 +376,7 @@ final class Relay: ObservableObject {
         process = p
         state = .starting
         say("relay started: \(address)")
+        Diagnostics.send("relay_start", ["listen": tailscaleIP, "stream": stream, "port": relayPort])
         // keep the Mac awake (not the display) while relaying
         awake = ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled, .userInitiated], reason: "Relaying a camera to AcciSense")
     }
@@ -386,6 +391,7 @@ final class Relay: ObservableObject {
         awake = nil
         if case .stopped = state { } else { state = .idle }
         say("relay stopped (exit \(status))")
+        Diagnostics.send("relay_stopped", ["exit": Int(status)])
     }
 
     private func received(_ text: String) {
@@ -402,6 +408,7 @@ final class Relay: ObservableObject {
         if line.contains("[path \(stream)]") && line.contains("available and online") {
             if state != .connected {
                 state = .connected
+                Diagnostics.send("relay_connected", ["stream": stream])
                 copyAddress()
             }
         } else if line.contains("[path \(stream)]") && line.contains("ERR") {
@@ -409,6 +416,7 @@ final class Relay: ObservableObject {
             // macOS 15+: an app needs Local Network permission to reach a camera on the LAN (Terminal has its own,
             // which is why the old .command script worked); without it connections fail with "no route to host"
             let blocked = reason.lowercased().contains("no route to host") || reason.lowercased().contains("operation not permitted")
+            if case .waiting = state { } else { Diagnostics.send("relay_waiting", ["reason": hidePassword(reason), "local_network_blocked": blocked]) }
             state = .waiting(blocked
                 ? "macOS is blocking this app from the local network. Open System Settings > Privacy & Security > Local Network, turn on AcciSense Relay, then click Stop and Start relay again. (\(hidePassword(reason)))"
                 : hidePassword(reason))
@@ -510,7 +518,10 @@ struct StepRow<Extra: View>: View {
 
 struct ContentView: View {
     @EnvironmentObject var relay: Relay
+    @EnvironmentObject var voiceBox: VoiceBox
     @State private var showLog = false
+    @State private var reportSent = false
+    @AppStorage("diagnostics") private var diagnostics = true
     @AppStorage("theme") private var theme = "system"
 
     var banner: (String, String, Color) {
@@ -664,6 +675,16 @@ struct ContentView: View {
                     Spacer()
                     Text("\(relay.log.count) lines · passwords hidden").font(.system(size: 11)).foregroundColor(.muted)
                 }
+                Divider()
+                HStack {
+                    Toggle("Send diagnostics to the AcciSense team", isOn: $diagnostics).toggleStyle(.switch).font(.system(size: 12))
+                    Spacer()
+                    Button(reportSent ? "Report sent" : "Send report") { sendReport() }
+                        .buttonStyle(LimeButton(secondary: true))
+                        .disabled(!diagnostics || reportSent)
+                }
+                Text("Relay and voice box events (no passwords, access codes or camera address) go to the team's diagnostics log, so problems can be checked remotely.")
+                    .font(.system(size: 11)).foregroundColor(.muted).fixedSize(horizontal: false, vertical: true)
             }
             .padding(.top, 6)
         } label: {
@@ -674,6 +695,25 @@ struct ContentView: View {
                 }
             }
         }
+    }
+
+    /// One snapshot for the team: Tailscale, relay, voice box and sound output, plus the last log lines.
+    func sendReport() {
+        let stateText: String
+        switch relay.state {
+        case .idle: stateText = "idle"
+        case .starting: stateText = "starting"
+        case .connected: stateText = "connected"
+        case .waiting(let why): stateText = "waiting: " + why
+        case .stopped(let why): stateText = "stopped: " + why
+        }
+        Diagnostics.sendWithAudio("report", [
+            "tailscale": relay.tailscaleState, "tailscale_ip": relay.tailscaleIP, "relay": stateText, "relay_running": relay.running,
+            "voice_box_on": voiceBox.enabled, "voice_box_status": voiceBox.status, "voice_box_last": voiceBox.lastCall,
+            "addresses": localIPv4(), "log": Array(relay.log.suffix(80)),
+        ])
+        reportSent = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { reportSent = false }
     }
 
     var addressCard: some View {

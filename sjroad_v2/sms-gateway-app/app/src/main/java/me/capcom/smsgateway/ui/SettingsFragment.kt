@@ -70,6 +70,18 @@ class SettingsFragment : PreferenceFragmentCompat() {
     }
 
     override fun onPreferenceTreeClick(preference: Preference): Boolean {
+        if (preference.key == "transient.diagnostics_report") {
+            val prefs = preferenceManager.sharedPreferences
+            val url = prefs?.getString("messages.voice_box_url", "").orEmpty()
+            me.capcom.smsgateway.helpers.DebugLog.send(requireContext(), "report", me.capcom.smsgateway.helpers.DebugLog.audioSnapshot(requireContext())
+                .put("voice_mode", prefs?.getString("messages.call_voice_mode", "Alarm") ?: "Alarm")
+                .put("voice_box_url", me.capcom.smsgateway.modules.messages.VoiceBoxClient.normalize(url))
+                .put("voice_box_token_set", !prefs?.getString("messages.voice_box_token", "").isNullOrBlank())
+                .put("sim_mode", prefs?.getString("messages.sim_selection_mode", "OSDefault") ?: "OSDefault")
+                .put("battery_optimized", if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) !isIgnoringBatteryOptimizations() else false))
+            Toast.makeText(requireContext(), R.string.diagnostics_report_sent, Toast.LENGTH_SHORT).show()
+            return true
+        }
         if (preference.key == "system.disable_battery_optimizations") {
             requestIgnoreBatteryOptimizations()
             return true
