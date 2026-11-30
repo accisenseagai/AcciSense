@@ -39,6 +39,7 @@ codesign --verify --deep --strict --verbose=2 "$APP"
 
 echo "== checks"
 "$APP/Contents/MacOS/accisense-gateway" --help
+"$APP/Contents/MacOS/accisense-gateway" --tls-check https://ffaoqffqrydnyikjctph.supabase.co/rest/v1/   # HTTPS to Supabase from a Mac (401 = reached)
 mkdir -p macos/build/try && cp -R "$APP" macos/build/try/
 open "macos/build/try/AcciSense Gateway.app"
 sleep 8

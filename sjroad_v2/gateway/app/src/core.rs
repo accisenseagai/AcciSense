@@ -2,7 +2,7 @@
 //! window shows (or which prints to the console with --once).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::io::{self, BufRead, BufReader, Read};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -144,6 +144,12 @@ pub fn log(hub: &Shared, text: &str) {
     if h.console {
         println!("{line}");
     }
+    // also in gateway.log next to the gateway's settings: readable when the window cannot be seen or copied
+    if !h.base.as_os_str().is_empty() {
+        if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(h.base.join("gateway.log")) {
+            let _ = writeln!(file, "{line}");
+        }
+    }
     h.log.push_back(line);
     while h.log.len() > 400 {
         h.log.pop_front();
@@ -212,22 +218,31 @@ pub fn base_dir() -> PathBuf {
 // ---------------------------------------------------------------- setup + loop
 
 pub fn run(hub: Shared, once: bool, no_tailscale: bool) {
-    if let Err(error) = setup_and_sync(&hub, once, no_tailscale) {
-        log(&hub, &format!("stopped: {error}"));
-        hub.lock().unwrap().stopped = Some(error);
-    }
+    // a crash in setup must show as "Stopped" with its reason, not as a step that keeps loading
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| setup_and_sync(&hub, once, no_tailscale)));
+    let error = match result {
+        Ok(Ok(())) => return,
+        Ok(Err(error)) => error,
+        Err(panic) => format!("the gateway crashed: {}", panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default()),
+    };
+    hub.clear_poison();
+    log(&hub, &format!("stopped: {error}"));
+    hub.lock().unwrap().stopped = Some(error);
 }
 
 fn setup_and_sync(hub: &Shared, once: bool, no_tailscale: bool) -> Res<()> {
     let base = base_dir();
     let sjroad = base.parent().filter(|p| p.join("detect_accidents.py").exists()).map(Path::to_path_buf);
+    if fs::metadata(base.join("gateway.log")).is_ok_and(|m| m.len() > 5 << 20) {
+        let _ = fs::rename(base.join("gateway.log"), base.join("gateway.old.log"));
+    }
     {
         let mut h = hub.lock().unwrap();
         h.base = base.clone();
         h.sjroad = sjroad.clone();
         h.stopped = None;
     }
-    log(hub, &format!("AcciSense camera gateway in {}", base.display()));
+    log(hub, &format!("AcciSense camera gateway {} ({PLATFORM}) in {}", env!("CARGO_PKG_VERSION"), base.display()));
 
     step(hub, SUPABASE, St::Busy, "Connecting...", None);
     let db = Supabase::connect(&base, hub)?;
@@ -373,7 +388,21 @@ impl Supabase {
                 typed = true;
             }
             let db = Supabase { url: url.trim().trim_end_matches('/').to_string(), key: key.trim().to_string(), agent: agent(15, 5) };
-            match db.get("alert_settings", "select=id&id=eq.1") {
+            step(hub, SUPABASE, St::Busy, &format!("Connecting to {}...", db.url), None);
+            log(hub, &format!("checking the Supabase key at {}", db.url));
+            let (tx, rx) = std::sync::mpsc::channel();
+            let probe = Supabase { url: db.url.clone(), key: db.key.clone(), agent: db.agent.clone() };
+            thread::spawn(move || {
+                let _ = tx.send(probe.get("alert_settings", "select=id&id=eq.1"));
+            });
+            let answer = rx.recv_timeout(Duration::from_secs(25)).unwrap_or_else(|e| Err(match e {
+                std::sync::mpsc::RecvTimeoutError::Timeout => "no answer within 25 s".to_string(),
+                std::sync::mpsc::RecvTimeoutError::Disconnected => "the connection check crashed".to_string(),
+            }));
+            if let Err(e) = &answer {
+                log(hub, &format!("Supabase check failed: {e}"));
+            }
+            match answer {
                 Ok(_) => {
                     if typed || !env_file.exists() {
                         let target = base.parent().filter(|p| p.join("detect_accidents.py").exists()).map(|p| p.join("supabase.env")).unwrap_or(env_file.clone());

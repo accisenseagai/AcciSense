@@ -28,6 +28,18 @@ use std::sync::{Arc, Mutex};
 fn main() {
     kill_children_on_exit();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // CI: can this build reach an HTTPS address (the Supabase project) at all? Any HTTP answer, even 401, is a yes.
+    if let Some(i) = args.iter().position(|a| a == "--tls-check") {
+        attach_console();
+        let url = args.get(i + 1).cloned().unwrap_or_default();
+        let started = std::time::Instant::now();
+        let ok = match core::agent(20, 0).get(&url).call() {
+            Ok(r) => { println!("{url}: HTTP {} in {:.1} s", r.status(), started.elapsed().as_secs_f64()); true }
+            Err(ureq::Error::Status(code, _)) => { println!("{url}: HTTP {code} in {:.1} s", started.elapsed().as_secs_f64()); true }
+            Err(e) => { println!("{url}: FAILED after {:.1} s: {e}", started.elapsed().as_secs_f64()); false }
+        };
+        std::process::exit(if ok { 0 } else { 1 });
+    }
     if args.iter().any(|a| a == "--setup-scanner") {
         attach_console();
         std::process::exit(setup_scanner());
