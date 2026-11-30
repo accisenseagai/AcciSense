@@ -63,6 +63,11 @@ impl PyEngine {
         self.inner.scan_due(t)
     }
 
+    /// False when a damage-model look cannot lead to an alert now (no recent hard brake, no open site): skip the model.
+    fn damage_wanted(&self, t: f64) -> bool {
+        self.inner.damage_wanted(t)
+    }
+
     fn idle(&mut self, t: f64) -> bool {
         self.inner.idle(t)
     }

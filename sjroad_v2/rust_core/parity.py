@@ -8,6 +8,7 @@ confidence. Also prints evaluate.py's score (crashes caught / false alarms) for 
     venv\\Scripts\\python rust_core\\parity.py --events   also compare the engines' notes line by line
 """
 import argparse
+import itertools
 import csv
 import sys
 import time
@@ -21,8 +22,13 @@ import detect_accidents as da  # noqa: E402
 import evaluate as ev  # noqa: E402
 
 
-def replay(make, fps, dets, conds, scans, seen, rust):
+LOOKS = {"done": 0, "skipped": 0}
+GATE_SKIP = 1
+
+
+def replay(make, fps, dets, conds, scans, seen, rust, gate=False):
     eng, alerts, notes = make(), [], []
+    skip = itertools.cycle([True] * GATE_SKIP + [False])   # when not wanted: skip GATE_SKIP looks, run 1
     start = time.perf_counter()
     for k, (d, c) in enumerate(zip(dets, conds)):
         if c.get("cut"):
@@ -32,7 +38,8 @@ def replay(make, fps, dets, conds, scans, seen, rust):
         if rust and view is not None:
             view = (np.ascontiguousarray(view[0], np.uint8), float(view[1]), float(view[2]))
         found = list(eng.update(k / fps, d, c, view))
-        if scans and not c.get("shake") and eng.scan_due(k / fps):
+        if scans and not c.get("shake") and eng.scan_due(k / fps) and not (gate and not eng.damage_wanted(k / fps) and next(skip) and count("skipped")):
+            count("done") if gate else None
             boxes = scans[k] if len(eng.dets) else []
             if rust:
                 boxes = [(float(b[0]), float(b[1]), float(b[2]), float(b[3]), float(b[4]), int(b[5])) for b in boxes]
@@ -47,10 +54,16 @@ def replay(make, fps, dets, conds, scans, seen, rust):
     return alerts, notes, time.perf_counter() - start
 
 
+def count(key):
+    LOOKS[key] += 1
+    return True
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--labels", default="labels.csv")
     ap.add_argument("--events", action="store_true")
+    ap.add_argument("--gate", action="store_true", help="Rust engine skips damage-model looks damage_wanted() rejects")
     args = ap.parse_args()
     eargs = argparse.Namespace(weights=da.WEIGHTS, conf=da.CONF, imgsz=da.IMGSZ, redetect=False)
     tag = f"{Path(eargs.weights).name.removesuffix('.pt')}_c{eargs.conf}_s{eargs.imgsz}"
@@ -76,7 +89,7 @@ def main():
         seen = ev.views(video, fps, Path("cache") / f"{video.stem}_views_{max(1, round(fps * da.VIEW_EVERY_S))}.npz")
         results = {}
         for name, make, rust in (("python", da.AccidentEngine, False), ("rust", accisense_core.AccidentEngine, True)):
-            alerts, notes, secs = replay(make, fps, dets, conds, scans, seen, rust)
+            alerts, notes, secs = replay(make, fps, dets, conds, scans, seen, rust, args.gate and rust)
             results[name] = (alerts, notes)
             took[name] += secs
             hit = sum(any(ev.matches((a[0], a[2]), c) for a in alerts) for c in crashes)
@@ -100,6 +113,9 @@ def main():
             if len(pn) != len(rn):
                 print(f"        notes: python {len(pn)}, rust {len(rn)}")
     print(f"\n{same} clip(s) identical, {differ} different")
+    if args.gate:
+        n = LOOKS["done"] + LOOKS["skipped"]
+        print(f"  damage-model looks (rust): {LOOKS['done']} of {n} run, {LOOKS['skipped']} skipped ({LOOKS['skipped'] / max(n, 1):.0%})")
     for name, (c, t, f) in score.items():
         print(f"  {name:6s}: caught {c}/{t} crashes, {f} false alarm(s), engine time {took[name]:.2f} s")
 

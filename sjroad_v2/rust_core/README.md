@@ -62,7 +62,18 @@ So pipeline.py runs quiet cameras at 10 fps and gives a camera where two vehicle
 On the RTX 3050 laptop that is about one camera at full rate: motorcycle crashes like test_video_4 need a GPU with room
 for every camera at full rate (or TensorRT models, not yet checked for accuracy).
 
+## Speed-ups tried and rejected (30 Nov 2026, RTX 3050 Laptop)
+
+| Idea | Result | Kept? |
+| --- | --- | --- |
+| TensorRT FP16 vehicle model (yolo11s.engine), evaluate.py on labels.csv | 34/43 crashes instead of 35 (misses test.mp4) | no |
+| TensorRT FP16 damage model (accm.engine) | 34/43 and 1 false alarm (test_video_5) | no |
+| Skip damage-model looks when no vehicle braked hard and no site is open (`AccidentEngine.damage_wanted`, `parity.py --gate`) | 42% fewer looks, but loses the 334 s crash in test_video_14; skipping every other such look still loses it (damage sites must start before the brake) | no (method kept for experiments) |
+| GPU video decoding (`--hwaccel`), 3 file cameras for 40 s | CPU 25% to 15%, but AI throughput 30.5 to 24.7 frames/s: decoding competes with the models on this GPU | off by default |
+
+The quiet-camera cap (`--max-fps 10`, 3x for 3 s when two vehicles are close) stays the main way to fit more cameras.
+On a bigger GPU, GPU decoding and TensorRT are worth re-checking with evaluate.py.
+
 ## Next
 
-- Faster models (TensorRT) checked against labels.csv, so more cameras get full frame rate.
 - Run pipeline.py on the real cameras through the gateway (scanner.txt) before switching for good.

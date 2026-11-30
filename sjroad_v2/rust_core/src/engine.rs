@@ -1086,6 +1086,15 @@ impl Engine {
         due
     }
 
+    /// Whether a damage-model look can matter now. damage_scan() alerts only where a tracked vehicle lost >= DMG_BRAKE of
+    /// its speed within the last DMG_BRAKE_S, so with no such brake (and no site still being judged) a look is wasted
+    /// GPU time. The first look still happens (it starts the DMG_GRACE_S clock).
+    pub fn damage_wanted(&self, t: f64) -> bool {
+        self.scan_start.is_none()
+            || self.tracks.values().any(|tr| tr.braked.1 >= DMG_BRAKE && t - tr.braked.0 <= DMG_BRAKE_S)
+            || self.sites.iter().any(|s| !s.done && t - s.last <= DMG_FORGET_S)
+    }
+
     /// boxes: (x1, y1, x2, y2, conf, level 1-4) = damaged vehicles the damage model sees in this frame.
     pub fn damage_scan(&mut self, t: f64, boxes: &[(f64, f64, f64, f64, f64, i64)]) -> Vec<Alert> {
         if self.scan_start.is_none() {
