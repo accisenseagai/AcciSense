@@ -17,6 +17,10 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::core::{epoch, log, Pass, Quiet, Shared};
 
 const UPLOAD_EVERY: Duration = Duration::from_secs(10);
+const SAMPLE_EVERY: Duration = Duration::from_secs(600); // a 15 s sample of every live camera, for training
+const SAMPLE_SECONDS: &str = "15";
+const SAMPLES_GB: u64 = 20;                                // default cap: the oldest samples go first
+const TRAINING_EVERY: Duration = Duration::from_secs(600); // collect the incidents answered in the dashboard
 const KEEP_CHECKING: Duration = Duration::from_secs(180); // after an alert: its final values and clips come later
 
 struct Detector {
@@ -35,6 +39,8 @@ pub struct Scanner {
     pipeline: Detector,                  // rust mode: the one pipeline.py
     pipeline_cams: Vec<(String, String)>, // (camera, stream) it was started with
     alerts: Arc<Mutex<BTreeMap<String, String>>>, // camera id -> its last uploaded alert
+    next_sample: Instant,
+    samplers: Vec<Child>,
 }
 
 impl Scanner {
@@ -45,19 +51,23 @@ impl Scanner {
         if let Some(sj) = sjroad.clone() {
             let (hub2, sj2, python2) = (hub.clone(), sj.clone(), python.clone());
             thread::spawn(move || demo_loop(&hub2, &sj2, &python2));
+            let (hub3, sj3, python3) = (hub.clone(), sj.clone(), python.clone());
+            thread::spawn(move || training_loop(&hub3, &sj3, &python3));
             let (hub, python, alerts) = (hub.clone(), python.clone(), alerts.clone());
             thread::spawn(move || upload_loop(&hub, &sj, &python, &alerts));
         } else {
             log(&hub, "accident scanner off: put this program in sjroad_v2\\gateway (next to the detector) to scan cameras");
         }
         let pipeline = Detector { child: None, started: Instant::now(), restarts: 0, next_try: Instant::now(), note: String::new() };
-        Scanner { hub, sjroad, python, detectors: BTreeMap::new(), pipeline, pipeline_cams: Vec::new(), alerts }
+        let next_sample = Instant::now() + Duration::from_secs(60); // first samples a minute after the start
+        Scanner { hub, sjroad, python, detectors: BTreeMap::new(), pipeline, pipeline_cams: Vec::new(), alerts, next_sample, samplers: Vec::new() }
     }
 
     /// Starts a detector for each streaming camera (scanner on), restarts one that stopped (10 s, 20 s, ... up to
     /// 2 min apart: an RTSP link over a tunnel drops now and then), and stops those whose video went away.
     pub fn update(&mut self, pass: &Pass) {
         let Some(sj) = self.sjroad.clone() else { return };
+        self.sample(&sj, pass);
         if !ready(&sj) {
             return; // the Mac app's first-run setup is still installing the scanner
         }
@@ -200,6 +210,104 @@ impl Scanner {
     pub fn last_alert(&self, cam: &str) -> String {
         self.alerts.lock().unwrap().get(cam).cloned().unwrap_or_default()
     }
+}
+
+impl Scanner {
+    /// Every 10 minutes: 15 s of each live camera, copied as it streams (no re-encoding), into
+    /// training/samples/<camera>/<camera>_<date>_<time>.mp4 for training and testing. gateway/samples.txt holds "off"
+    /// or the size cap in GB (default 20): past it, the oldest samples are deleted.
+    fn sample(&mut self, sj: &Path, pass: &Pass) {
+        self.samplers.retain_mut(|c| matches!(c.try_wait(), Ok(None)));
+        if Instant::now() < self.next_sample || !ready(sj) {
+            return;
+        }
+        self.next_sample = Instant::now() + SAMPLE_EVERY;
+        let setting = fs::read_to_string(sj.join("gateway").join("samples.txt")).unwrap_or_default().trim().to_lowercase();
+        if setting == "off" {
+            return;
+        }
+        let cap_gb = setting.parse::<u64>().unwrap_or(SAMPLES_GB);
+        let stamp = chrono::Local::now().format("%Y%m%d_%H%M%S").to_string();
+        let mut started = 0;
+        for cam in pass.sources.keys().filter(|c| pass.live(c)) {
+            let folder = sj.join("training").join("samples").join(cam);
+            if fs::create_dir_all(&folder).is_err() {
+                continue;
+            }
+            let file = folder.join(format!("{cam}_{stamp}.mp4"));
+            let child = tool(&self.python, "ffmpeg")
+                .args(["-v", "error", "-rtsp_transport", "tcp", "-i", &format!("rtsp://127.0.0.1:8554/{}", pass.streams[cam]), "-t", SAMPLE_SECONDS,
+                    "-c", "copy", "-movflags", "+faststart", "-y"])
+                .arg(&file)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .quiet()
+                .spawn();
+            match child {
+                Ok(c) => {
+                    self.samplers.push(c);
+                    started += 1;
+                }
+                Err(e) => log(&self.hub, &format!("{cam}: training sample not recorded: ffmpeg: {e}")),
+            }
+        }
+        if started > 0 {
+            log(&self.hub, &format!("recording a {SAMPLE_SECONDS} s training sample of {started} camera(s) (every 10 min, into training/samples)"));
+        }
+        prune_samples(&sj.join("training").join("samples"), cap_gb << 30);
+    }
+}
+
+/// Deletes the oldest samples until all of them fit in `cap` bytes.
+fn prune_samples(root: &Path, cap: u64) {
+    let mut files: Vec<(SystemTime, u64, PathBuf)> = fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|d| fs::read_dir(d.path()).ok())
+        .flatten()
+        .flatten()
+        .filter_map(|f| {
+            let m = f.metadata().ok()?;
+            Some((m.modified().ok()?, m.len(), f.path()))
+        })
+        .collect();
+    let mut total: u64 = files.iter().map(|f| f.1).sum();
+    files.sort();
+    for (_, size, path) in files {
+        if total <= cap {
+            break;
+        }
+        if fs::remove_file(&path).is_ok() {
+            total -= size;
+        }
+    }
+}
+
+/// Every 10 minutes on the primary gateway: training_sync.py collects the incidents operators answered in the
+/// dashboard (real accident / false alarm) into training/incidents and the labels_reviewed_*.csv test sets.
+fn training_loop(hub: &Shared, sj: &Path, python: &Path) {
+    loop {
+        thread::sleep(TRAINING_EVERY);
+        if !ready(sj) || !hub.lock().unwrap().me.primary || !sj.join("training_sync.py").exists() {
+            continue;
+        }
+        for line in run_python(sj, python, &["training_sync.py"]) {
+            if line.starts_with("collected") || line.starts_with("removed") || line.starts_with('!') {
+                log(hub, &format!("training: {}", line.trim()));
+            }
+        }
+    }
+}
+
+/// A program from the scanner's Python folder when it has one (ffmpeg in the Mac app), else from PATH.
+fn tool(python: &Path, name: &str) -> Command {
+    let mut cmd = Command::new(name);
+    if let (false, Some(bin)) = (cfg!(windows), python.parent().filter(|p| !p.as_os_str().is_empty())) {
+        cmd.env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()));
+    }
+    cmd
 }
 
 /// The Mac app's scanner Python is installed (always true elsewhere).
@@ -372,5 +480,28 @@ fn run_python(sj: &Path, python: &Path, args: &[&str]) -> Vec<String> {
     match py(python).args(args).current_dir(sj).env("PYTHONIOENCODING", "utf-8").stdin(Stdio::null()).quiet().output() {
         Ok(out) => String::from_utf8_lossy(&out.stdout).lines().chain(String::from_utf8_lossy(&out.stderr).lines()).map(String::from).collect(),
         Err(e) => vec![format!("! cannot run {}: {e}", python.display())],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prune_samples_deletes_the_oldest_first() {
+        let root = std::env::temp_dir().join(format!("accisense-prune-{}", std::process::id()));
+        let cam = root.join("CAM-1");
+        fs::create_dir_all(&cam).unwrap();
+        let now = SystemTime::now();
+        for (i, name) in ["old.mp4", "mid.mp4", "new.mp4"].iter().enumerate() {
+            let path = cam.join(name);
+            fs::write(&path, vec![0u8; 100]).unwrap();
+            let file = fs::File::options().write(true).open(&path).unwrap();
+            file.set_modified(now - Duration::from_secs(300 - 100 * i as u64)).unwrap();
+        }
+        prune_samples(&root, 250); // 300 bytes: one file must go, the oldest
+        assert!(!cam.join("old.mp4").exists());
+        assert!(cam.join("mid.mp4").exists() && cam.join("new.mp4").exists());
+        let _ = fs::remove_dir_all(&root);
     }
 }

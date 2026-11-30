@@ -33,7 +33,7 @@ const PACKAGES: &[&str] = if cfg!(target_arch = "aarch64") {
 } else {
     &["torch==2.2.2", "torchvision==0.17.2", "numpy<2", "opencv-python<4.11", "ultralytics>=8.4", "requests", "imageio-ffmpeg", "yt-dlp"]
 };
-pub const SCANNER_FILES: &[&str] = &["detect_accidents.py", "upload_supabase.py", "demo_runner.py", "accm.pt", "damage.pt"];
+pub const SCANNER_FILES: &[&str] = &["detect_accidents.py", "upload_supabase.py", "demo_runner.py", "training_sync.py", "accm.pt", "damage.pt"];
 
 /// Contents/Resources/scanner of the running app, when there is one (the Mac app; never the Windows .exe).
 pub fn bundled_scanner() -> Option<PathBuf> {

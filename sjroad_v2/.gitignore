@@ -19,3 +19,9 @@ gateway/app/target/
 gateway/mediamtx.log
 gateway/dist/
 incidents_live/
+# training material collected on the gateway PC (samples, answered incidents) and its label files
+training/
+labels_reviewed_*.csv
+gateway/gateway_id.txt
+gateway/gateway*.log
+gateway/yt-dlp*

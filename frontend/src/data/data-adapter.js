@@ -58,7 +58,8 @@
       snapshotUrl: /^https?:\/\//.test(snapshot) ? snapshot : "",   // set by signMedia() for bucket paths
       clipUrl: "",
       clipAiUrl: "",
-      isTest: pick(row, "isTest") === true,       // added by hand in Settings > Hackathon
+      isTest: pick(row, "isTest") === true,
+      verdict: pick(row, "verdict") || "",         // "real" / "false_alarm" from an operator; collected for training       // added by hand in Settings > Hackathon
       time: pick(row, "time") || stamp.time || "",
       date: String(pick(row, "date") || stamp.date || "").slice(0, 10),
       location,

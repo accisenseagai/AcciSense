@@ -2200,6 +2200,7 @@
           <p class="drawer-when">${escapeHtml(relativeTime(incident))} · ${escapeHtml([incident.cameraId, camera?.name, incident.location].filter(Boolean).join(" · "))}</p>
           <div class="drawer-status-box"><span>Status</span>${statusPill(incident.dispatchStatus)}</div>
           ${drawerMedia(incident)}
+          ${verdictBox(incident)}
           ${medicalBox(incident)}
           ${emergencySection(incident)}
           <details class="drawer-more"><summary>${icon("chevronRight", 14)} Details</summary>
@@ -2386,6 +2387,28 @@
       else if (hadRtsp) await window.ACCISENSE_DATA.write("DELETE", "camera_sources", `?camera_id=eq.${encodeURIComponent(id)}`);
       if (moved) window.ACCISENSE_DATA.alerts({ action: "routes", camera_ids: [id] }).catch(() => {});   // road distances to responders from the new spot
     }, editing ? "Camera saved" : "Camera added");
+  }
+
+  // ===== Was it a real accident? The answer trains the system: the primary gateway collects answered incidents' clips
+  // every 10 minutes into its test sets (training_sync.py). Operators and admins answer; a second click clears it. =====
+  function verdictBox(incident) {
+    if (!isLive() || incident.isTest) return "";
+    const v = incident.verdict, edit = can("operator");
+    const button = (value, label, glyph) => `<button class="button ${v === value ? "button-primary" : "button-secondary"} verdict-${value}" data-action="set-verdict" data-id="${escapeHtml(incident.id)}" data-verdict="${value}" aria-pressed="${v === value}" ${edit ? "" : "disabled"}>${icon(glyph, 15)} ${label}</button>`;
+    const note = v === "real" ? "Marked as a real accident: its clip joins the crash examples." : v === "false_alarm" ? "Marked as a false alarm: its clip joins the no-accident examples."
+      : edit ? "Your answer teaches the system. Click again to undo." : "An operator answers this.";
+    return `<div class="drawer-section verdict-box"><h3>Was this a real accident?</h3><div class="verdict-buttons">${button("real", "Real accident", "alert")}${button("false_alarm", "False alarm", "close")}</div><small class="muted">${note}</small></div>`;
+  }
+  async function setVerdict(id, value) {
+    const incident = getIncident(id);
+    if (!incident) return;
+    const next = incident.verdict === value ? null : value;
+    try {
+      await window.ACCISENSE_DATA.rpc("set_incident_verdict", { p_id: id, p_verdict: next });
+      incident.verdict = next || "";
+      renderApp();
+      showToast(next ? "Answer saved" : "Answer removed", next ? `${id} is marked as ${next === "real" ? "a real accident" : "a false alarm"}.` : `${id} has no answer now.`);
+    } catch (error) { showToast("Could not save", String(error?.message || error)); }
   }
 
   function openIncident(id) {
@@ -2893,6 +2916,7 @@
     if (action === "close-modal" && target.classList?.contains("modal-backdrop") && event.target !== target) return;
     switch (action) {
       case "sign-out": signOutToGate(); break;
+      case "set-verdict": setVerdict(target.dataset.id, target.dataset.verdict); break;
       case "osm-import": importOsmResponders(); break;
       case "staff-active": { const row = state.staffList?.find((r) => r.user_id === target.dataset.user); if (row && (row.active ? window.confirm(`Remove ${row.full_name}'s access now?\n\nThey are signed out of the data at once and cannot sign in again until an admin restores access.`) : true)) staffAction({ action: "update-staff", user_id: row.user_id, active: !row.active }, row.active ? "Access removed" : "Access restored"); break; }
       case "staff-reset": { const row = state.staffList?.find((r) => r.user_id === target.dataset.user); if (row && window.confirm(`Send ${row.full_name || row.email} a link to set a new password?

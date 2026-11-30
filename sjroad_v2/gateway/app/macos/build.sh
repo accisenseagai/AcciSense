@@ -22,7 +22,7 @@ lipo -create target/aarch64-apple-darwin/release/accisense-gateway target/x86_64
 
 echo "== resources: the scanner"
 mkdir -p "$APP/Contents/Resources/scanner"
-for f in detect_accidents.py upload_supabase.py demo_runner.py accm.pt damage.pt; do
+for f in detect_accidents.py upload_supabase.py demo_runner.py training_sync.py accm.pt damage.pt; do
   cp "../../$f" "$APP/Contents/Resources/scanner/$f"
 done
 cp macos/Info.plist "$APP/Contents/Info.plist"

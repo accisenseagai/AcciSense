@@ -3367,3 +3367,9 @@ body.reduce-motion :is(.skeleton, .log-thumb) { animation: none; }
 .go-live i { width: 7px; height: 7px; border-radius: 50%; background: #e5484d; }
 .go-live.is-behind { color: var(--text-2); }
 .go-live.is-behind i { background: var(--text-3, #999); }
+
+/* ---- incident drawer: real accident / false alarm ---- */
+.verdict-box .verdict-buttons { display: flex; gap: 8px; margin: 6px 0 4px; flex-wrap: wrap; }
+.verdict-box .verdict-buttons .button { flex: 1 1 140px; justify-content: center; }
+.verdict-box .verdict-real.button-primary { background: #e5484d; border-color: #e5484d; color: #fff; }
+.verdict-box .verdict-false_alarm.button-primary { background: #30a46c; border-color: #30a46c; color: #fff; }
