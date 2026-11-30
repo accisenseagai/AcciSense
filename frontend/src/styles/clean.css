@@ -3319,3 +3319,21 @@ body.reduce-motion :is(.skeleton, .log-thumb) { animation: none; }
 .cam-place-tools .button { display: inline-flex; align-items: center; gap: 6px; }
 .cam-place-tools small { flex: 1 1 200px; }
 .cam-place-map { height: 220px; overflow: hidden; border-radius: 12px; cursor: crosshair; }
+
+/* dashboard: System status (camera gateway PC usage) */
+.system-panel { padding: 20px 24px; margin-bottom: 18px; }
+.system-panel .panel-header { margin-bottom: 14px; }
+.system-panel .panel-header p { margin: 2px 0 0; color: var(--text-2); font-size: 13px; }
+.system-meters { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+.system-meter { display: grid; gap: 8px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); --tone: var(--muted); }
+.system-meter.tone-green { --tone: #2fb56a; }
+.system-meter.tone-amber { --tone: #e39a2b; }
+.system-meter.tone-red { --tone: #e0524d; }
+.system-meter-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; color: var(--text-2); font-size: 13px; }
+.system-meter-top strong { color: var(--text); font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.system-meter .metric-bar { display: block; height: 6px; border-radius: 6px; background: var(--surface-3); overflow: hidden; }
+.system-meter .metric-bar i { display: block; height: 100%; width: var(--share); background: var(--tone); border-radius: inherit; transition: width .4s ease; animation: none; }
+.system-meter small { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.system-panel.is-stale .system-meter { opacity: .55; }
+@media (max-width: 900px) { .system-meters { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 480px) { .system-meters { grid-template-columns: minmax(0, 1fr); } }

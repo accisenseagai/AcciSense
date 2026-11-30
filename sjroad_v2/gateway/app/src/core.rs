@@ -793,7 +793,7 @@ fn sync(db: &Supabase, http: &ureq::Agent, checker: &ureq::Agent, st: &mut State
     st.link_written.retain(|cam, _| sources.contains_key(cam));
 
     // 4. check in, and check the public address when it changes and once a minute
-    let mut checkin = json!({ "stream_gateway_seen_at": now_iso() });
+    let mut checkin = json!({ "stream_gateway_seen_at": now_iso(), "stream_gateway_stats": crate::machine::stats() });
     let last_url = st.public_check.as_ref().and_then(|c| c["url"].as_str()).map(String::from);
     if !gateway.is_empty() && (last_url.as_deref() != Some(gateway.as_str()) || now - st.public_checked >= 60.0) {
         let check = check_public(checker, &gateway);

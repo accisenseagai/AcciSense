@@ -434,12 +434,51 @@
     const action = `<span class="fixture-label">${escapeHtml(datasetLabel())}</span><button class="button button-secondary" data-action="refresh-dashboard">${icon("refresh", 15)} Refresh view</button>`;
     return `${pageHeading("Dashboard", action)}
       <section class="metric-grid" aria-label="Incident summary">${cards.map(([label, value, glyph, tone, note, share, page]) => `<button class="metric-card tone-${tone}" data-page="${page}" aria-label="${escapeHtml(label)}: ${escapeHtml(String(value).replace(/<[^>]+>/g, ""))}. ${escapeHtml(note)}"><div class="metric-card-top"><span>${escapeHtml(label)}</span><span class="metric-icon">${icon(glyph, 17)}</span></div><div class="metric-value-row"><strong>${value}</strong></div><div class="metric-foot">${share != null ? `<span class="metric-bar"><i style="--share:${share}%"></i></span>` : ""}<small>${escapeHtml(note)}</small></div></button>`).join("")}</section>
+      ${systemPanel()}
       <section class="dashboard-main-grid">
         <div class="panel live-panel"><div class="panel-header"><div class="panel-title-wrap"><span class="panel-title-icon lime-icon">${icon("camera", 17)}</span><h2>Camera feeds</h2></div><button class="button button-quiet" data-page="footage">All cameras ${icon("arrow", 14)}</button></div><div class="live-camera-grid">${state.cameras.filter((camera) => camera.status === "live").slice(0, 4).map((camera) => cameraCard(camera)).join("")}</div><div class="panel-foot"><span><i class="status-dot online"></i> ${online} of ${state.cameras.length} ${isLive() ? "cameras" : "fixtures"} marked live</span><button data-page="footage" class="text-button">Camera list ${icon("arrow", 13)}</button></div></div>
       </section>
       <section class="dashboard-lower-grid"><div class="panel chart-panel"><div class="panel-header"><div class="panel-title-wrap"><span class="panel-title-icon blue-icon">${icon("layers", 17)}</span><div><h2>Detection and relay activity</h2><p>${escapeHtml(chart.caption)}</p></div></div><select class="select-compact" id="chart-range" aria-label="Incident activity range"><option ${state.chartRange === "Last 7 days" ? "selected" : ""}>Last 7 days</option><option ${state.chartRange === "Last 30 days" ? "selected" : ""}>Last 30 days</option><option ${state.chartRange === "This year" ? "selected" : ""}>This year</option></select></div><div class="chart-legend"><span><i></i> Detected</span><span><i></i> Auto-relayed</span></div><div class="activity-chart" role="img" aria-label="Incident detection and relay counts for ${escapeHtml(state.chartRange.toLowerCase())}">${chart.counts.map((item) => `<div class="chart-column" title="${escapeHtml(item.label)}: ${item.detected} detected, ${item.relayed} auto-relayed"><div class="chart-bars"><span class="chart-bar detected" style="height:${Math.max(item.detected ? 4 : 0, item.detected / chart.max * 100)}%"></span><span class="chart-bar relayed" style="height:${Math.max(item.relayed ? 4 : 0, item.relayed / chart.max * 100)}%"></span></div><small>${escapeHtml(item.label)}</small></div>`).join("")}</div></div>
         <div class="panel activity-panel"><div class="panel-header"><div class="panel-title-wrap"><span class="panel-title-icon purple-icon">${icon("clock", 17)}</span><h2>Recent activity</h2></div><button class="icon-button" data-action="activity-details" aria-label="Activity details">${icon("more", 16)}</button></div><div class="timeline-list">${activityItems().map((event) => `<div class="timeline-item"><span class="timeline-icon ${event.kind}">${icon(event.kind === "incident" ? "alert" : event.kind === "camera" ? "camera" : event.kind === "relayed" ? "check" : "shield", 14)}</span><span><strong>${escapeHtml(event.text)}</strong><small>${escapeHtml(event.time)} <i>·</i> ${isLive() ? "Detector note" : "Fixture activity"}</small></span></div>`).join("")}</div><button class="panel-full-link" data-action="activity-details">Activity details ${icon("arrow", 14)}</button></div></section>`;
   }
+
+  // ===== System status: the camera gateway PC's CPU, RAM, GPU and VRAM, which the gateway writes every 10 s
+  // (alert_settings.stream_gateway_stats); re-read every 10 s while the dashboard is open =====
+  function systemPanel() {
+    if (!isLive() || !state.alertSettings) return "";
+    const st = state.alertSettings.stream_gateway_stats;
+    const at = st?.at ? new Date(st.at) : null;
+    const age = at ? Math.max(0, Math.round((Date.now() - at.getTime()) / 1000)) : null;
+    const fresh = age != null && age < 60;
+    const gb = (mb) => (Number(mb) / 1024).toFixed(1);
+    const pct = (used, total) => (total ? Math.round((used / total) * 100) : null);
+    const meters = [
+      ["CPU", st?.cpu ? Math.round(st.cpu.percent) : null, "Processor load"],
+      ["RAM", st?.ram ? pct(st.ram.used_mb, st.ram.total_mb) : null, st?.ram ? `${gb(st.ram.used_mb)} of ${gb(st.ram.total_mb)} GB` : "Not reported"],
+      ["GPU", st?.gpu ? Math.round(st.gpu.percent) : null, st?.gpu?.name || "No NVIDIA GPU found"],
+      ["VRAM", st?.gpu ? pct(st.gpu.used_mb, st.gpu.total_mb) : null, st?.gpu ? `${gb(st.gpu.used_mb)} of ${gb(st.gpu.total_mb)} GB` : "No NVIDIA GPU found"]
+    ];
+    const tone = (v) => (v == null ? "none" : v >= 90 ? "red" : v >= 70 ? "amber" : "green");
+    const [dot, text] = !at ? ["maintenance", "Waiting for the camera gateway"]
+      : fresh ? ["online", `Updated ${age < 5 ? "just now" : `${age} s ago`}`]
+      : ["offline", `Gateway offline · last report ${at.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}`];
+    return `<section class="panel system-panel ${fresh ? "" : "is-stale"}" id="system-panel" aria-label="Gateway PC usage">
+      <div class="panel-header"><div class="panel-title-wrap"><span class="panel-title-icon blue-icon">${icon("monitor", 17)}</span><div><h2>System status</h2><p>The camera gateway PC that relays the cameras and runs the AI.</p></div></div><span class="integration-state"><i class="status-dot ${dot}"></i>${escapeHtml(text)}</span></div>
+      <div class="system-meters">${meters.map(([label, value, note]) => `<div class="system-meter tone-${tone(value)}" role="meter" aria-label="${label}" aria-valuemin="0" aria-valuemax="100" ${value != null ? `aria-valuenow="${value}"` : ""}><div class="system-meter-top"><span>${label}</span><strong>${value != null ? `${value}%` : "—"}</strong></div><span class="metric-bar"><i style="--share:${value ?? 0}%"></i></span><small title="${escapeHtml(note)}">${escapeHtml(note)}</small></div>`).join("")}</div>
+    </section>`;
+  }
+  let statsTimer = null;
+  async function refreshSystem() {
+    if (state.page !== "dashboard" || !isLive() || !state.alertSettings) return;
+    try {
+      const rows = await window.ACCISENSE_DATA.write("GET", "alert_settings", "?select=stream_gateway_stats&id=eq.1");
+      if (rows?.[0]) state.alertSettings.stream_gateway_stats = rows[0].stream_gateway_stats;
+    } catch { /* keep the last values; the panel shows how old they are */ }
+    const panel = $("#system-panel");
+    if (panel && state.page === "dashboard") panel.outerHTML = systemPanel();
+  }
+  function startStats() { if (statsTimer || !isLive()) return; statsTimer = setInterval(refreshSystem, 10000); }
+  function stopStats() { clearInterval(statsTimer); statsTimer = null; }
 
   // ===== Camera signal: how fast each stream answers from this browser (every 15 s on Footage), combined with
   // the camera link reported by the stream gateway (packet loss on the camera's own connection) =====
@@ -1530,6 +1569,7 @@
     }
     if (isLive()) attachStreams();
     if (state.page === "footage") startPings(); else stopPings();
+    if (state.page === "dashboard") startStats(); else stopStats();
     if (state.page === "settings") applyResponderFilter();
     placeSegments();
     document.body.dataset.theme = state.theme;

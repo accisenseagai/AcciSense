@@ -13,6 +13,7 @@
 #![windows_subsystem = "windows"]
 
 mod core;
+mod machine;
 mod gui;
 mod rtsp;
 mod scan;
