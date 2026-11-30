@@ -15,6 +15,7 @@
 //! From a terminal: --once (one sync pass, printed, no window), --no-tailscale (keep the dashboard's address).
 #![windows_subsystem = "windows"]
 
+mod bundle;
 mod core;
 mod machine;
 mod gui;
@@ -27,10 +28,14 @@ use std::sync::{Arc, Mutex};
 fn main() {
     kill_children_on_exit();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--setup-scanner") {
+        attach_console();
+        std::process::exit(setup_scanner());
+    }
     if args.iter().any(|a| a == "--once" || a == "--no-tailscale" || a == "-h" || a == "--help") {
         attach_console();
         if args.iter().any(|a| a == "-h" || a == "--help") {
-            println!("accisense-gateway [--once] [--no-tailscale]\n  (no options)    the setup window\n  --once          one sync pass, printed here, then exit\n  --no-tailscale  skip the Tailscale Funnel setup and keep the gateway address set in the dashboard");
+            println!("accisense-gateway [--once] [--no-tailscale]\n  (no options)    the setup window\n  --once          one sync pass, printed here, then exit\n  --no-tailscale  skip the Tailscale Funnel setup and keep the gateway address set in the dashboard\n  --setup-scanner (Mac app) install the scanner's Python and packages now, then check them");
             return;
         }
         let hub = Arc::new(Mutex::new(core::Hub::new(true)));
@@ -44,6 +49,43 @@ fn main() {
         eprintln!("{error}");
     }
     end_children();
+}
+
+/// The Mac app's first-run scanner setup, from a terminal (and CI): install, then check that the detector loads,
+/// PyTorch sees its device and ffmpeg can encode H.264. Exit code 0 when all is well.
+fn setup_scanner() -> i32 {
+    let hub = Arc::new(Mutex::new(core::Hub::new(true)));
+    let base = core::base_dir();
+    let Some(sj) = base.parent().filter(|p| p.join("detect_accidents.py").exists()).map(|p| p.to_path_buf()) else {
+        eprintln!("no detector next to {} (this is for the Mac app)", base.display());
+        return 1;
+    };
+    if let Err(e) = bundle::ensure_python(&sj, &hub) {
+        eprintln!("{e}");
+        return 1;
+    }
+    let python = bundle::venv_python(&sj);
+    let bin = python.parent().map(|p| p.display().to_string()).unwrap_or_default();
+    let check = "import torch, cv2, numpy, ultralytics, subprocess, detect_accidents\n\
+        mps = getattr(torch.backends, 'mps', None)\n\
+        print('torch', torch.__version__, 'cv2', cv2.__version__, 'numpy', numpy.__version__, 'ultralytics', ultralytics.__version__)\n\
+        print('device', 'mps' if mps and mps.is_available() else 'cpu')\n\
+        enc = subprocess.run(['ffmpeg', '-hide_banner', '-encoders'], capture_output=True, text=True).stdout\n\
+        print('h264 encoders', [e for e in ('h264_videotoolbox', 'libx264') if e in enc])\n\
+        assert 'libx264' in enc or 'h264_videotoolbox' in enc, 'ffmpeg has no H.264 encoder'\n\
+        import ultralytics as u; u.YOLO('accm.pt'); u.YOLO('damage.pt'); print('models load')";
+    let status = std::process::Command::new(&python)
+        .args(["-c", check])
+        .current_dir(&sj)
+        .env("PATH", format!("{bin}:{}", std::env::var("PATH").unwrap_or_default()))
+        .status();
+    match status {
+        Ok(s) if s.success() => 0,
+        other => {
+            eprintln!("scanner check failed: {other:?}");
+            1
+        }
+    }
 }
 
 /// Every process this one starts (MediaMTX, the scanners and their ffmpeg) joins its job object, and Windows ends

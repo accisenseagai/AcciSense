@@ -39,7 +39,8 @@ pub struct Scanner {
 
 impl Scanner {
     pub fn new(hub: Shared, sjroad: Option<PathBuf>) -> Self {
-        let python = sjroad.as_ref().map(|s| s.join(if cfg!(windows) { r"venv\Scripts\python.exe" } else { "venv/bin/python" })).filter(|p| p.exists()).unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "python" } else { "python3" }));
+        let bundled = crate::bundle::bundled_scanner().is_some(); // the Mac app: its venv may still be being set up
+        let python = sjroad.as_ref().map(|s| s.join(if cfg!(windows) { r"venv\Scripts\python.exe" } else { "venv/bin/python" })).filter(|p| bundled || p.exists()).unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "python" } else { "python3" }));
         let alerts = Arc::new(Mutex::new(BTreeMap::new()));
         if let Some(sj) = sjroad.clone() {
             let (hub2, sj2, python2) = (hub.clone(), sj.clone(), python.clone());
@@ -57,6 +58,9 @@ impl Scanner {
     /// 2 min apart: an RTSP link over a tunnel drops now and then), and stops those whose video went away.
     pub fn update(&mut self, pass: &Pass) {
         let Some(sj) = self.sjroad.clone() else { return };
+        if !ready(&sj) {
+            return; // the Mac app's first-run setup is still installing the scanner
+        }
         if rust_mode(&sj) {
             return self.update_pipeline(&sj, pass);
         }
@@ -167,6 +171,9 @@ impl Scanner {
         if self.hub.lock().unwrap().scan_off.contains(cam) {
             return "switched off".into();
         }
+        if self.sjroad.as_deref().is_some_and(|sj| !ready(sj)) {
+            return "waiting for the scanner setup (first run)".into();
+        }
         if self.sjroad.as_deref().is_some_and(rust_mode) {
             let d = &self.pipeline;
             return match () {
@@ -195,6 +202,22 @@ impl Scanner {
     }
 }
 
+/// The Mac app's scanner Python is installed (always true elsewhere).
+fn ready(sj: &Path) -> bool {
+    crate::bundle::bundled_scanner().is_none() || crate::bundle::python_ready(sj)
+}
+
+/// A Python command whose own folder (the venv's bin, which holds ffmpeg and yt-dlp in the Mac app) comes first on
+/// PATH, so the detector finds them.
+fn py(python: &Path) -> Command {
+    let mut cmd = Command::new(python);
+    if let (false, Some(bin)) = (cfg!(windows), python.parent().filter(|p| !p.as_os_str().is_empty())) {
+        let path = std::env::var("PATH").unwrap_or_default();
+        cmd.env("PATH", format!("{}:{path}", bin.display()));
+    }
+    cmd
+}
+
 fn minutes(s: u64) -> String {
     if s < 3600 { format!("{} min", s / 60) } else { format!("{} h {} min", s / 3600, s % 3600 / 60) }
 }
@@ -217,7 +240,7 @@ fn spawn_detector(sj: &Path, python: &Path, cam: &str, stream: &str) -> Result<C
     // "?run=" makes each run's source unique: alerts are matched by source + time in the stream, and that time
     // starts at 0 again whenever the scanner restarts
     let source = format!("rtsp://127.0.0.1:8554/{stream}?run={}", epoch() as u64);
-    Command::new(python)
+    py(python)
         .args(["-u", "detect_accidents.py", &source, "--no-show", "--no-sound", "--publish", &format!("rtsp://127.0.0.1:8554/{stream}-ai"), "--incidents"])
         .arg(&folder)
         .current_dir(sj)
@@ -241,7 +264,7 @@ fn spawn_pipeline(sj: &Path, python: &Path, cams: &[(String, String)]) -> Result
     let out = OpenOptions::new().create(true).append(true).open(folder.join("rust_pipeline.log")).map_err(|e| e.to_string())?;
     let err = out.try_clone().map_err(|e| e.to_string())?;
     let run = epoch() as u64; // makes each run's sources unique, as for the per-camera detectors
-    let mut cmd = Command::new(python);
+    let mut cmd = py(python);
     cmd.args(["-u", r"rust_core\pipeline.py"]);
     for (cam, stream) in cams {
         cmd.arg(format!("{cam}=rtsp://127.0.0.1:8554/{stream}?run={run}"));
@@ -284,6 +307,9 @@ fn upload_loop(hub: &Shared, sj: &Path, python: &Path, alerts: &Mutex<BTreeMap<S
     let mut seen: BTreeMap<PathBuf, (Option<SystemTime>, Instant)> = BTreeMap::new();
     loop {
         thread::sleep(UPLOAD_EVERY);
+        if !ready(sj) {
+            continue;
+        }
         let Ok(dirs) = fs::read_dir(sj.join("incidents_live")) else { continue };
         for dir in dirs.flatten().map(|d| d.path()).filter(|d| d.join("incidents.jsonl").exists()) {
             let cam = dir.file_name().unwrap_or_default().to_string_lossy().to_string();
@@ -319,8 +345,11 @@ fn upload_loop(hub: &Shared, sj: &Path, python: &Path, alerts: &Mutex<BTreeMap<S
 /// it is started again 30 s after it stops.
 fn demo_loop(hub: &Shared, sj: &Path, python: &Path) {
     use std::io::{BufRead, BufReader};
+    while !ready(sj) {
+        thread::sleep(Duration::from_secs(10));
+    }
     loop {
-        match Command::new(python).args(["-u", "demo_runner.py"]).current_dir(sj).env("PYTHONIOENCODING", "utf-8")
+        match py(python).args(["-u", "demo_runner.py"]).current_dir(sj).env("PYTHONIOENCODING", "utf-8")
             .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).quiet().spawn()
         {
             Ok(mut child) => {
@@ -340,7 +369,7 @@ fn demo_loop(hub: &Shared, sj: &Path, python: &Path) {
 }
 
 fn run_python(sj: &Path, python: &Path, args: &[&str]) -> Vec<String> {
-    match Command::new(python).args(args).current_dir(sj).env("PYTHONIOENCODING", "utf-8").stdin(Stdio::null()).quiet().output() {
+    match py(python).args(args).current_dir(sj).env("PYTHONIOENCODING", "utf-8").stdin(Stdio::null()).quiet().output() {
         Ok(out) => String::from_utf8_lossy(&out.stdout).lines().chain(String::from_utf8_lossy(&out.stderr).lines()).map(String::from).collect(),
         Err(e) => vec![format!("! cannot run {}: {e}", python.display())],
     }

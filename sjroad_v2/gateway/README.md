@@ -77,8 +77,10 @@ second PC with a GPU to spread the accident scanning:
   first one that was started (`gateways.is_primary`; only one can be primary).
 - The primary gateway also keeps `alert_settings.stream_gateway_*` up to date, as a single gateway did before.
 
-The Mac build is `AcciSense Gateway.app` (release `mac-gateway-latest`, built by `.github/workflows/mac-gateway.yml`
-from the same source; see `app/macos/README.txt`). It runs the scanner on the Mac's GPU (MPS) when it can.
+The Mac build is `AcciSense-Gateway-Mac.dmg` (release `mac-gateway-latest`, built by `.github/workflows/mac-gateway.yml`
+from the same source; see `app/macos/README.txt`). It carries the scanner (detector, uploader, models) and, on first
+run, installs its own Python, PyTorch, ultralytics, OpenCV and ffmpeg in `~/Library/Application Support/AcciSense`
+(`app/src/bundle.rs`), so a Mac needs nothing else. It scans on the Mac's GPU (MPS) on Apple silicon.
 
 ## Notes
 

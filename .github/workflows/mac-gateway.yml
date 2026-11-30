@@ -1,31 +1,31 @@
 # Builds the camera gateway for Mac (same Rust source as accisense-gateway.exe) on a real Mac and publishes
-# AcciSense-Gateway-Mac.zip as the release "mac-gateway-latest":
-# https://github.com/accisenseagai/Accisense/releases/download/mac-gateway-latest/AcciSense-Gateway-Mac.zip
+# AcciSense-Gateway-Mac.dmg (gateway + accident scanner) as the release "mac-gateway-latest":
+# https://github.com/accisenseagai/Accisense/releases/download/mac-gateway-latest/AcciSense-Gateway-Mac.dmg
 # A failed build publishes its log as the pre-release "mac-gateway-ci-log" instead (readable without signing in).
 name: Mac gateway app
 on:
   push:
     branches: [main]
-    paths: ["sjroad_v2/gateway/app/**", "sjroad_v2/gateway/mediamtx.yml", ".github/workflows/mac-gateway.yml"]
+    paths: ["sjroad_v2/gateway/app/**", "sjroad_v2/gateway/mediamtx.yml", "sjroad_v2/detect_accidents.py", "sjroad_v2/upload_supabase.py", "sjroad_v2/demo_runner.py", "sjroad_v2/*.pt", ".github/workflows/mac-gateway.yml"]
   workflow_dispatch:
 permissions:
   contents: write
 jobs:
   build:
     runs-on: macos-15-intel   # Apple-silicon runners were short of capacity on 30 Nov 2026; the build is universal either way
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
       - name: Build, check and pack
         run: bash sjroad_v2/gateway/app/macos/build.sh 2>&1 | tee build.log
-      - name: Publish the zip
+      - name: Publish the DMG
         run: |
           gh release delete mac-gateway-latest --yes --cleanup-tag || true
-          gh release create mac-gateway-latest sjroad_v2/gateway/app/macos/dist/AcciSense-Gateway-Mac.zip \
+          gh release create mac-gateway-latest sjroad_v2/gateway/app/macos/dist/AcciSense-Gateway-Mac.dmg \
             --title "AcciSense Camera Gateway for Mac" --latest=false \
-            --notes "Built from ${GITHUB_SHA::7}. Put the app in sjroad_v2/gateway. Unsigned: the first time, allow it in System Settings > Privacy & Security > Open Anyway."
+            --notes "Built from ${GITHUB_SHA::7}. Gateway + accident scanner; the scanner installs its Python on first run. Unsigned: the first time, allow it in System Settings > Privacy & Security > Open Anyway."
           gh release delete mac-gateway-ci-log --yes --cleanup-tag || true
       - name: Publish the log of a failed build
         if: failure()

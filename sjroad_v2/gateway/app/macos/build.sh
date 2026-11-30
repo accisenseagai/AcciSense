@@ -1,9 +1,9 @@
 #!/bin/bash
 # Builds "AcciSense Gateway.app" (universal: Apple silicon + Intel) from the same Rust source as
-# accisense-gateway.exe, checks it, and packs dist/AcciSense-Gateway-Mac.zip.
-# Runs on a Mac (GitHub Actions: .github/workflows/mac-gateway.yml).
-# The app goes in sjroad_v2/gateway on the Mac, next to the accident detector, like the .exe on Windows. MediaMTX and
-# (for YouTube cameras) yt-dlp are downloaded by the app itself on first run, checksums checked.
+# accisense-gateway.exe, with the accident scanner inside (detector, uploader, models), checks it, and packs
+# dist/AcciSense-Gateway-Mac.dmg. Runs on a Mac (GitHub Actions: .github/workflows/mac-gateway.yml).
+# On first run the app installs the scanner's Python and packages itself (see src/bundle.rs); MediaMTX is downloaded
+# by the app too. Checksums are checked for every download.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 APP="macos/build/AcciSense Gateway.app"
@@ -20,7 +20,11 @@ cargo test --release --locked --bin accisense-gateway
 lipo -create target/aarch64-apple-darwin/release/accisense-gateway target/x86_64-apple-darwin/release/accisense-gateway \
   -output "$APP/Contents/MacOS/accisense-gateway"
 
-echo "== resources"
+echo "== resources: the scanner"
+mkdir -p "$APP/Contents/Resources/scanner"
+for f in detect_accidents.py upload_supabase.py demo_runner.py accm.pt damage.pt; do
+  cp "../../$f" "$APP/Contents/Resources/scanner/$f"
+done
 cp macos/Info.plist "$APP/Contents/Info.plist"
 mkdir -p macos/build/AppIcon.iconset
 for s in 16 32 128 256 512; do
@@ -45,8 +49,17 @@ else
   echo "the app quit right after launch"; exit 1
 fi
 
-echo "== zip"
-cp macos/README.txt "macos/build/Read me first.txt"
-(cd macos/build && ditto -c -k --keepParent "AcciSense Gateway.app" ../dist/AcciSense-Gateway-Mac.zip && zip -q ../dist/AcciSense-Gateway-Mac.zip "Read me first.txt")
-unzip -l macos/dist/AcciSense-Gateway-Mac.zip | tail -3
+echo "== first-run scanner setup, as a Mac would do it (this runner: $(uname -m)), then the detector and models load"
+"$APP/Contents/MacOS/accisense-gateway" --setup-scanner
+du -sh "$HOME/Library/Application Support/AcciSense" || true
+
+echo "== dmg"
+mkdir -p macos/build/dmg
+cp -R "$APP" macos/build/dmg/
+ln -s /Applications macos/build/dmg/Applications
+cp macos/README.txt "macos/build/dmg/Read me first.txt"
+# explicit size with room to spare: hdiutil's own estimate from -srcfolder can come out too small ("No space left")
+size_mb=$(( $(du -sm macos/build/dmg | cut -f1) + 40 ))
+hdiutil create -volname "AcciSense Gateway" -srcfolder macos/build/dmg -size "${size_mb}m" -ov -format UDZO macos/dist/AcciSense-Gateway-Mac.dmg
+hdiutil verify macos/dist/AcciSense-Gateway-Mac.dmg
 ls -la macos/dist

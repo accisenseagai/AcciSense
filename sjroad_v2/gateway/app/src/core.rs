@@ -88,6 +88,7 @@ pub const TS_LOGIN: usize = 3;
 pub const FUNNEL: usize = 4;
 pub const ADDRESS: usize = 5;
 pub const SYNC: usize = 6;
+pub const SCANNER: usize = 7;
 
 #[derive(Clone, Default)]
 pub struct CamRow {
@@ -127,7 +128,7 @@ pub type Shared = Arc<Mutex<Hub>>;
 impl Hub {
     pub fn new(console: bool) -> Self {
         let titles = ["Supabase connection", "MediaMTX video server", "Tailscale installed", "Tailscale signed in",
-            "Tailscale Funnel (HTTPS)", "Dashboard address", "Camera sync"];
+            "Tailscale Funnel (HTTPS)", "Dashboard address", "Camera sync", "Accident scanner"];
         Hub {
             steps: titles.iter().map(|t| Step { title: t, state: St::Waiting, detail: String::new(), link: None }).collect(),
             log: VecDeque::new(), cams: Vec::new(), public_url: String::new(), console, need_key: None, key_reply: None,
@@ -177,7 +178,7 @@ pub fn epoch() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
 
-fn agent(timeout_s: u64, redirects: u32) -> ureq::Agent {
+pub fn agent(timeout_s: u64, redirects: u32) -> ureq::Agent {
     let tls = native_tls::TlsConnector::new().expect("system TLS");
     ureq::AgentBuilder::new().tls_connector(Arc::new(tls)).timeout(Duration::from_secs(timeout_s)).redirects(redirects).build()
 }
@@ -194,6 +195,9 @@ fn describe(error: ureq::Error) -> String {
 
 /// The folder holding mediamtx.yml: next to the exe, or sjroad_v2\gateway when run with `cargo run` from app\.
 pub fn base_dir() -> PathBuf {
+    if let Some(gateway) = crate::bundle::prepare() {
+        return gateway; // the Mac app: ~/Library/Application Support/AcciSense/sjroad_v2/gateway
+    }
     let exe = env::current_exe().unwrap_or_default();
     let here = exe.parent().map(Path::to_path_buf).unwrap_or_default();
     let mut candidates = vec![here.clone()];
@@ -256,6 +260,22 @@ fn setup_and_sync(hub: &Shared, once: bool, no_tailscale: bool) -> Res<()> {
     let mut mediamtx = start_mediamtx(&base, hub)?;
     let http = agent(10, 5);
     let checker = agent(8, 0); // the public-address check must see MediaMTX's own answer, not follow redirects
+    match (&sjroad, crate::bundle::bundled_scanner().is_some()) {
+        (Some(sj), true) if !once => {
+            // the Mac app sets up the scanner's Python on first run, while the cameras already stream
+            let (sj, hub) = (sj.clone(), hub.clone());
+            thread::spawn(move || {
+                while let Err(e) = crate::bundle::ensure_python(&sj, &hub) {
+                    log(&hub, &format!("scanner setup: {e}"));
+                    step(&hub, SCANNER, St::Failed, &format!("{e}\nTried again in 1 min (check the internet connection)."), None);
+                    thread::sleep(Duration::from_secs(60));
+                }
+            });
+        }
+        (Some(_), true) => step(hub, SCANNER, St::Done, "Set up with --setup-scanner", None),
+        (Some(sj), false) => step(hub, SCANNER, St::Done, &format!("Detector in {}", sj.display()), None),
+        (None, _) => step(hub, SCANNER, St::Done, "Off: put this program in sjroad_v2\\gateway, next to the detector, to scan cameras", None),
+    }
     let mut state = State::load(&base);
     let mut scanner = Scanner::new(hub.clone(), sjroad);
     let mut last = None;
@@ -1019,6 +1039,10 @@ pub fn is_youtube(url: &str) -> bool {
 
 /// yt-dlp: the one on this computer's PATH, else a pinned copy downloaded next to the gateway (checksum checked).
 fn ytdlp(base: &Path, hub: &Shared) -> Res<PathBuf> {
+    // the Mac app's scanner Python has one (see bundle.rs)
+    if let Some(own) = base.parent().map(|sj| sj.join("venv").join("bin").join("yt-dlp")).filter(|p| p.exists()) {
+        return Ok(own);
+    }
     if Command::new("yt-dlp").arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).quiet().status().is_ok_and(|s| s.success()) {
         return Ok(PathBuf::from("yt-dlp"));
     }

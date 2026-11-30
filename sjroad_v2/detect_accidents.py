@@ -1138,6 +1138,7 @@ class LivePublisher:
         self.frames = queue.Queue(maxsize=2)
         encoders = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, text=True).stdout
         self.codec = (["-c:v", "h264_nvenc", "-preset", "p1", "-tune", "ll", "-rc", "cbr", "-b:v", "2M", "-forced-idr", "1"] if "h264_nvenc" in encoders
+                      else ["-c:v", "h264_videotoolbox", "-realtime", "1", "-b:v", "2M"] if "h264_videotoolbox" in encoders   # a Mac
                       else ["-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-b:v", "2M"])
         threading.Thread(target=self._send, daemon=True).start()
         log(f"publishing the AI view live to {url} ({self.codec[1]})")
