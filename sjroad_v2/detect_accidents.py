@@ -1555,10 +1555,10 @@ def main():
                 label += f" [{names.get(int(cls), '')}]"
             cv2.putText(frame, label, (int(x1), int(y1) - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 220, 0), 2)
         for s in engine.sites if draw else ():          # what the damage model keeps seeing at one spot
-            if len(s["hits"]) >= DMG_MIN_SCANS:
+            if len(s["hits"]) >= DMG_MIN_SCANS and s["level"]:   # only a damage level, not an unconfirmed "accident?" guess
                 x1, y1, x2, y2 = (int(v) for v in s["box"])
                 cv2.rectangle(frame, (x1, y1), (x2, y2), SEV_COLOR[s["level"]], 3)
-                cv2.putText(frame, f"{SEVERITY_NAMES[s['level']].lower()} damage" if s["level"] else "accident?", (x1, y2 + 20),
+                cv2.putText(frame, f"{SEVERITY_NAMES[s['level']].lower()} damage", (x1, y2 + 20),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.6, SEV_COLOR[s["level"]], 2)
         if args.debug:
             for ubox, sc, ids, cl, o, dy, cs, nc in engine.last:
