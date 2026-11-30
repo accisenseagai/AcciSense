@@ -171,6 +171,7 @@
 
   const cameraState = (camera) => (isLive() ? titleCase(camera.status) : `Fixture · ${camera.status}`);
   const streamFor = (camera) => (state.clipView === "ai" && camera.streamAiUrl ? camera.streamAiUrl : camera.streamUrl);
+  const ZOOM_KEYS = /Mac|iPhone|iPad/.test(navigator.userAgentData?.platform || navigator.platform || "") ? "⌘" : "Ctrl";
   const isDemoFeed = (url) => /\/assets\/demo\//.test(url || "");
   function streamSurface(camera, compact = false) {
     const url = isLive() ? streamFor(camera) : "";
@@ -543,29 +544,39 @@
   function startStats() { if (statsTimer || !isLive()) return; statsTimer = setInterval(refreshSystem, 10000); }
   function stopStats() { clearInterval(statsTimer); statsTimer = null; }
 
-  // ===== Camera signal: how fast each stream answers from this browser (every 15 s on Footage), combined with
-  // the camera link reported by the stream gateway (packet loss on the camera's own connection) =====
+  // ===== Camera signal: the round trip from this browser to the server that streams the camera (every 15 s on
+  // Footage), combined with the camera link reported by the stream gateway (packet loss on the camera's own connection).
+  // A browser can only send HTTPS, which runs over TCP (no ICMP or UDP ping): it asks the stream server's bare address
+  // (one small answer: no playlist, no redirect, no video session) three times on the same connection and keeps the
+  // fastest, so a new connection's TLS handshake or a busy moment does not count as the network's delay. =====
   const pings = {};   // camera id -> { ms, ok, at }
   let pingTimer = null;
-  async function pingCamera(camera) {
-    const control = new AbortController();
-    const limit = setTimeout(() => control.abort(), 4000);
-    const started = performance.now();
-    let ok = false;
-    try {
-      // CORS first (a 404 from the gateway means no video); a server without CORS still answers "opaquely"
-      const response = await fetch(camera.streamUrl, { cache: "no-store", signal: control.signal })
-        .catch(() => fetch(camera.streamUrl, { cache: "no-store", signal: control.signal, mode: "no-cors" }));
-      ok = response.type === "opaque" || response.ok;
-    } catch { ok = false; }
-    const ms = Math.round(performance.now() - started);
-    control.abort();   // only the first answer matters; an MJPEG stream would never end
-    clearTimeout(limit);
-    pings[camera.id] = { ms, ok, at: Date.now() };
+  const pingTargets = new Map();   // stream server origin -> the last result, shared by its cameras
+  async function pingOrigin(origin) {
+    let best = null;
+    for (let i = 0; i < 3; i++) {
+      const control = new AbortController();
+      const limit = setTimeout(() => control.abort(), 4000);
+      const started = performance.now();
+      try {
+        await fetch(`${origin}/?ping=${Date.now()}`, { cache: "no-store", mode: "no-cors", signal: control.signal });   // any answer, even 404, counts
+        const ms = performance.now() - started;
+        best = best == null ? ms : Math.min(best, ms);
+      } catch { /* no answer, blocked, or over 4 s */ }
+      clearTimeout(limit);
+    }
+    return best == null ? { ok: false, ms: null } : { ok: true, ms: Math.max(1, Math.round(best)) };
   }
   async function pingCameras() {
     if (state.page !== "footage" || !isLive()) return;
-    await Promise.all(state.cameras.filter((c) => c.streamUrl).map(pingCamera));
+    const cameras = state.cameras.filter((c) => c.streamUrl && !isDemoFeed(c.streamUrl));
+    const originOf = (camera) => { try { return new URL(camera.streamUrl).origin; } catch { return null; } };
+    const origins = [...new Set(cameras.map(originOf).filter(Boolean))];
+    await Promise.all(origins.map(async (origin) => pingTargets.set(origin, await pingOrigin(origin))));
+    for (const camera of cameras) {
+      const result = pingTargets.get(originOf(camera));
+      if (result) pings[camera.id] = { ...result, at: Date.now() };
+    }
     refreshSignals();
   }
   function startPings() { if (pingTimer || !isLive()) return; pingCameras(); pingTimer = setInterval(pingCameras, 15000); }
@@ -578,14 +589,15 @@
     const ping = pings[camera.id], link = camera.linkStats;
     if (link?.state === "error") return { level: 0, tone: "bad", label: "Camera unreachable", note: link.error || "" };
     if (!ping) return { level: null, tone: "none", label: "Checking…" };
-    if (!ping.ok) return { level: 0, tone: "bad", label: "No answer", ms: ping.ms };
-    let level = ping.ms <= 150 ? 4 : ping.ms <= 400 ? 3 : ping.ms <= 1000 ? 2 : 1;
+    if (!ping.ok) return { level: 0, tone: "bad", label: "No answer", note: "this browser cannot reach the stream server (offline, blocked by the network, or a local-network permission)" };
+    // round trip over HTTPS/TCP: under 100 ms feels instant, 250 ms is fine for live video, past 600 ms it lags
+    let level = ping.ms <= 100 ? 4 : ping.ms <= 250 ? 3 : ping.ms <= 600 ? 2 : 1;
     if (link?.loss_pct > 5) level = Math.min(level, 1); else if (link?.loss_pct > 1) level = Math.min(level, 2);
     return { level, tone: SIGNAL_TONES[level], label: SIGNAL_NAMES[level], ms: ping.ms };
   }
   function signalBadge(camera, full = false) {
     const s = signalOf(camera), link = camera.linkStats;
-    const details = [s.label, s.ms != null && `ping ${s.ms} ms`, link?.loss_pct != null && `${link.loss_pct}% packet loss`,
+    const details = [s.label, s.ms != null && `ping ${s.ms} ms (HTTPS over TCP, this browser to the stream server)`, link?.loss_pct != null && `${link.loss_pct}% packet loss`,
       link?.kbps && `${(link.kbps / 1000).toFixed(1)} Mbps from the camera`, s.note].filter(Boolean).join(" · ");
     const bars = [1, 2, 3, 4].map((n) => `<i class="${s.level != null && n <= s.level ? "on" : ""}"></i>`).join("");
     const text = full ? (s.ms != null ? `${s.ms} ms · ${s.label}` : s.label) : (s.ms != null ? `${s.ms} ms` : s.level === 0 ? "—" : "");
@@ -628,8 +640,8 @@
       <div class="toolbar footage-toolbar"><div class="segmented pill-tabs" data-seg="camera-status" aria-label="Filter camera status"><span class="seg-indicator" aria-hidden="true"></span><span class="seg-hover" aria-hidden="true"></span><button class="${state.cameraStatus === "all" ? "selected" : ""}" data-action="camera-filter-status" data-status="all">All cameras <span>${state.cameras.length}</span></button><button class="${state.cameraStatus === "online" ? "selected" : ""}" data-action="camera-filter-status" data-status="online">Online <span>${state.cameras.filter((item) => item.status === "live").length}</span></button><button class="${state.cameraStatus === "attention" ? "selected" : ""}" data-action="camera-filter-status" data-status="attention">Needs attention <span>${state.cameras.filter((item) => item.status !== "live").length}</span></button></div>${state.footageLive ? "" : `<label class="toolbar-select">${icon("clock", 15)}<select id="footage-range" aria-label="Recording time range"><option ${state.footageRange === "Last 24 hours" ? "selected" : ""}>Last 24 hours</option><option ${state.footageRange === "Last 7 days" ? "selected" : ""}>Last 7 days</option><option ${state.footageRange === "Last 30 days" ? "selected" : ""}>Last 30 days</option></select>${icon("chevron", 13)}</label>`}<label class="toolbar-search">${icon("search", 15)}<input id="camera-filter" type="search" value="${escapeHtml(state.footageSearch)}" placeholder="Search cameras…"/></label><button class="button button-quiet" data-action="export-footage">${icon("download", 15)} Export frame</button></div>
       <div class="footage-layout"><section class="panel camera-list-panel"><div class="panel-header"><div><h2>Camera list</h2><p>${cameraList.length} configured</p></div><button class="icon-button" data-action="refresh-cameras" aria-label="Refresh camera list">${icon("refresh", 15)}</button></div><div class="camera-list">${cameraList.length ? cameraList.map((item) => `<div class="camera-list-row"><button class="camera-list-item ${state.selectedCamera === item.id ? "selected" : ""}" data-action="select-camera" data-camera="${escapeHtml(item.id)}"><span class="camera-row-icon">${icon("camera", 16)}</span><span class="camera-row-copy"><strong>${escapeHtml(item.id)} <i class="status-dot ${item.status === "live" ? "online" : item.status === "offline" ? "offline" : "maintenance"}"></i>${signalBadge(item)}</strong><small>${escapeHtml(item.location)} · ${escapeHtml(item.name)}</small></span>${icon("chevronRight", 14)}</button>${can("admin") ? `<button class="camera-delete" data-action="ask-delete-camera" data-camera="${escapeHtml(item.id)}" aria-label="Delete ${escapeHtml(item.id)}" title="Delete camera">${icon("trash", 15)}</button>` : ""}</div>`).join("") : '<div class="empty-state small-empty"><span class="empty-icon">' + icon("search", 19) + '</span><strong>No cameras found</strong><small>Try a different search or filter.</small></div>'}</div><div class="camera-list-footer"><span class="status-dot online"></span> ${state.cameras.filter((item) => item.status === "live").length} live</div></section>
         <section class="panel video-panel"><div class="video-panel-header"><div><div class="video-title-row"><span class="live-indicator ${camera.status !== "live" ? "is-offline" : ""}"><i></i>${escapeHtml(cameraState(camera))}</span><span class="camera-ref">${escapeHtml(camera.id)}</span>${signalBadge(camera, true)}<span class="stream-mode-badge">${state.footageLive ? "Live view" : `Recordings · ${escapeHtml(state.footageRange)}`}</span></div><h2>${escapeHtml(camera.name)} <span>· ${escapeHtml(camera.location)}</span></h2><p class="location-context">${escapeHtml(camera.locationDescription || "")}</p></div><button class="icon-button" data-action="camera-details" aria-label="${detailsLabel}" title="${detailsLabel}">${icon(detailsLabel === "Camera settings" ? "settings" : "more", 17)}</button></div>
-        <div class="video-frame" data-camera-id="${escapeHtml(camera.id)}">${frame}</div>
-        <div class="video-controls"><button class="video-control-button primary-control" data-action="toggle-play" aria-label="${state.footagePlaying ? "Pause" : "Play"}">${icon(state.footagePlaying ? "pause" : "play", 17)}</button><span class="video-time" data-video-position>--:--</span><input class="scrubber" id="footage-seek" type="range" min="0" max="100" value="${state.footageProgress}" aria-label="Seek video" disabled/><span class="video-time" data-video-duration>--:--</span><button class="video-control-button" data-action="toggle-volume" aria-label="Toggle audio">${icon(state.footageVolume ? "volume" : "volumeOff", 16)}</button>${state.footageLive ? `<button class="video-control-button go-live" data-action="go-live" title="Back to live" aria-label="Back to live"><i></i>LIVE</button>` : ""}<span class="video-control-sep" aria-hidden="true"></span><button class="video-control-button" data-action="zoom" data-step="-1" aria-label="Zoom out" title="Zoom out">${icon("zoomOut", 16)}</button><button class="video-zoom-level" data-action="zoom" data-step="0" title="Reset zoom (scroll on the video to zoom, drag to move)" aria-label="Reset zoom">1×</button><button class="video-control-button" data-action="zoom" data-step="1" aria-label="Zoom in" title="Zoom in">${icon("zoomIn", 16)}</button><button class="video-control-button record-control" data-action="record-footage" aria-label="Record" title="Record what is playing (saved to your computer)">${icon("record", 15)}<span class="rec-time"></span></button><button class="video-control-button" data-action="fullscreen">${icon("fullscreen", 16)}<span class="sr-only">Toggle full screen</span></button></div>
+        <div class="video-frame" data-camera-id="${escapeHtml(camera.id)}">${frame}<div class="zoom-rail" aria-label="Zoom"><span>6×</span><input id="zoom-rail-input" type="range" min="1" max="6" step="0.1" value="1" aria-label="Zoom level" title="${ZOOM_KEYS} + scroll on the video to zoom"/><span>1×</span></div></div>
+        <div class="video-controls"><button class="video-control-button primary-control" data-action="toggle-play" aria-label="${state.footagePlaying ? "Pause" : "Play"}">${icon(state.footagePlaying ? "pause" : "play", 17)}</button><span class="video-time" data-video-position>--:--</span><input class="scrubber" id="footage-seek" type="range" min="0" max="100" value="${state.footageProgress}" aria-label="Seek video" disabled/><span class="video-time" data-video-duration>--:--</span><button class="video-control-button" data-action="toggle-volume" aria-label="Toggle audio">${icon(state.footageVolume ? "volume" : "volumeOff", 16)}</button>${state.footageLive ? `<button class="video-control-button go-live" data-action="go-live" title="Back to live" aria-label="Back to live"><i></i>LIVE</button>` : ""}<span class="video-control-sep" aria-hidden="true"></span><button class="video-control-button" data-action="zoom" data-step="-1" aria-label="Zoom out" title="Zoom out">${icon("zoomOut", 16)}</button><button class="video-zoom-level" data-action="zoom" data-step="0" title="Reset zoom (${ZOOM_KEYS} + scroll on the video to zoom, drag to move)" aria-label="Reset zoom">1×</button><button class="video-control-button" data-action="zoom" data-step="1" aria-label="Zoom in" title="Zoom in">${icon("zoomIn", 16)}</button><button class="video-control-button record-control" data-action="record-footage" aria-label="Record" title="Record what is playing (saved to your computer)">${icon("record", 15)}<span class="rec-time"></span></button><button class="video-control-button" data-action="fullscreen">${icon("fullscreen", 16)}<span class="sr-only">Toggle full screen</span></button></div>
         ${clipList}
         ${linked ? `<button class="linked-incident" data-action="open-incident" data-id="${linked.id}">${icon("alert", 15)}<span><strong>${escapeHtml(linked.id)}</strong><small>${state.footageLive ? "Latest incident · " : ""}${escapeHtml(linked.type)} · ${escapeHtml(relativeTime(linked))}</small></span>${severityPill(linked.severity)}${icon("chevronRight", 15)}</button>` : ""}
         <div class="video-panel-footer"><span><i class="status-dot ${camera.status === "live" ? "online" : camera.status === "offline" ? "offline" : "maintenance"}"></i>${escapeHtml(footerText)}</span><button class="text-button" data-action="open-camera-map">${icon("pin", 14)} View on map</button></div></section></div>`;
@@ -2802,10 +2814,14 @@
     frame.classList.toggle("is-zoomed", scale > 1);
     const level = $(".video-zoom-level");
     if (level) level.textContent = `${Math.round(scale * 10) / 10}×`;
+    const rail = $("#zoom-rail-input");
+    if (rail && document.activeElement !== rail) rail.value = String(scale);
+    $(".zoom-rail")?.classList.toggle("is-zoomed", scale > 1);
   }
-  function zoomFootage(step, around = null) {
+  function zoomFootage(step, around = null) { if (step === 0) zoomBy(0); else zoomBy(step > 0 ? 1.25 : 0.8, around); showZoomRail(); }
+  function zoomBy(factor, around = null) {
     const before = footageZoom.scale;
-    const scale = step === 0 ? 1 : Math.max(1, Math.min(6, before * (step > 0 ? 1.25 : 0.8)));
+    const scale = factor === 0 ? 1 : Math.max(1, Math.min(6, before * factor));
     if (around && scale !== before) {   // zoom toward the mouse pointer
       const k = scale / before;
       footageZoom.x = around.x - (around.x - footageZoom.x) * k;
@@ -2815,17 +2831,33 @@
     footageZoom.scale = scale;
     applyZoom();
   }
+  // plain scrolling scrolls the page; Ctrl + scroll (Windows) or Cmd + scroll (Mac), and a trackpad pinch, zoom
   document.addEventListener("wheel", (event) => {
     const frame = event.target.closest?.(".video-frame");
-    if (!frame || state.page !== "footage") return;
-    event.preventDefault();
+    if (!frame || state.page !== "footage" || !(event.ctrlKey || event.metaKey)) return;
+    event.preventDefault();   // also keeps the browser's own page zoom out of it
     const box = frame.getBoundingClientRect();
-    zoomFootage(event.deltaY < 0 ? 1 : -1, { x: event.clientX - box.left - box.width / 2, y: event.clientY - box.top - box.height / 2 });
+    const steps = Math.max(-1, Math.min(1, -event.deltaY / 100));   // a pinch sends small deltas: zoom smoothly
+    zoomBy(Math.pow(1.25, steps), { x: event.clientX - box.left - box.width / 2, y: event.clientY - box.top - box.height / 2 });
+    showZoomRail();
   }, { passive: false });
+  let railTimer = null;
+  function showZoomRail() {
+    const rail = $(".zoom-rail");
+    if (!rail) return;
+    rail.classList.add("is-shown");
+    clearTimeout(railTimer);
+    railTimer = setTimeout(() => rail.classList.remove("is-shown"), 1600);
+  }
+  document.addEventListener("input", (event) => {
+    if (event.target.id !== "zoom-rail-input") return;
+    zoomBy(Number(event.target.value) / footageZoom.scale);
+    showZoomRail();
+  });
   let zoomDrag = null;
   document.addEventListener("pointerdown", (event) => {
     const frame = event.target.closest?.(".video-frame.is-zoomed");
-    if (!frame || event.target.closest("button")) return;
+    if (!frame || event.target.closest("button, .zoom-rail")) return;
     zoomDrag = { x: event.clientX - footageZoom.x, y: event.clientY - footageZoom.y };
     frame.setPointerCapture?.(event.pointerId);
     frame.classList.add("is-dragging");

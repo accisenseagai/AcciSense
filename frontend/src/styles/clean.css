@@ -3373,3 +3373,8 @@ body.reduce-motion :is(.skeleton, .log-thumb) { animation: none; }
 .verdict-box .verdict-buttons .button { flex: 1 1 140px; justify-content: center; }
 .verdict-box .verdict-real.button-primary { background: #e5484d; border-color: #e5484d; color: #fff; }
 .verdict-box .verdict-false_alarm.button-primary { background: #30a46c; border-color: #30a46c; color: #fff; }
+
+/* ---- zoom bar on the right of the video: shows while Ctrl/Cmd-scrolling and while zoomed in ---- */
+.video-frame .zoom-rail { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); z-index: 4; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 8px 6px; border-radius: 999px; background: rgba(10, 14, 18, .62); color: #fff; font-size: 10px; font-variant-numeric: tabular-nums; opacity: 0; pointer-events: none; transition: opacity .2s ease; backdrop-filter: blur(6px); }
+.video-frame .zoom-rail.is-shown, .video-frame .zoom-rail.is-zoomed, .video-frame:hover .zoom-rail.is-zoomed { opacity: 1; pointer-events: auto; }
+.video-frame .zoom-rail input { writing-mode: vertical-lr; direction: rtl; width: 18px; height: 120px; margin: 0; accent-color: #fff; cursor: ns-resize; }
