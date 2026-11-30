@@ -265,4 +265,8 @@
     <string name="diagnostics_report_title">Send diagnostics report now</string>
     <string name="diagnostics_report_summary">Settings and audio devices of this phone, sent once</string>
     <string name="diagnostics_report_sent">Diagnostics report sent</string>
+    <string name="copy_username">Copy username</string>
+    <string name="copy_password">Copy password</string>
+    <string name="username_copied">Username copied</string>
+    <string name="password_copied">Password copied</string>
 </resources>

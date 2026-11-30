@@ -160,6 +160,8 @@ class HomeFragment : Fragment() {
 
         binding.textLocalIP.movementMethod = LinkMovementMethod.getInstance()
         binding.textPublicIP.movementMethod = LinkMovementMethod.getInstance()
+        binding.buttonCopyUsername.setOnClickListener { remoteLogin?.let { copyText(it, R.string.username_copied) } }
+        binding.buttonCopyPassword.setOnClickListener { remotePassword?.let { copyText(it, R.string.password_copied) } }
         binding.textLocalUsername.movementMethod = LinkMovementMethod.getInstance()
         binding.textLocalPassword.movementMethod = LinkMovementMethod.getInstance()
         binding.textLocalDeviceId.movementMethod = LinkMovementMethod.getInstance()
@@ -210,6 +212,10 @@ class HomeFragment : Fragment() {
                             "<a href>${event.login}</a>"
                         )
                 )
+                remoteLogin = event.login
+                remotePassword = event.password
+                binding.layoutRemoteCopy.visibility = View.VISIBLE
+                binding.buttonCopyPassword.isEnabled = event.password != null   // the server shows it only once
 
                 binding.textRemotePassword.text = when (event.password) {
                     null -> getString(R.string.password_hidden)
@@ -237,6 +243,9 @@ class HomeFragment : Fragment() {
 
                 binding.textRemoteUsername.text = getString(R.string.not_registered)
                 binding.textRemotePassword.text = getString(R.string.n_a)
+                remoteLogin = null
+                remotePassword = null
+                binding.layoutRemoteCopy.visibility = View.GONE
 
                 // Set Cloud Server Device ID (even for failure cases)
                 binding.textRemoteDeviceId.text = gatewaySettings.deviceId?.let {
@@ -329,6 +338,15 @@ class HomeFragment : Fragment() {
                 }
             }
         }
+    }
+
+    private var remoteLogin: String? = null
+    private var remotePassword: String? = null
+
+    private fun copyText(text: String, done: Int) {
+        val clipboard = requireContext().getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("", text))
+        Toast.makeText(context, done, Toast.LENGTH_SHORT).show()
     }
 
     private fun makeCopyableLink(source: Spanned): Spanned {
