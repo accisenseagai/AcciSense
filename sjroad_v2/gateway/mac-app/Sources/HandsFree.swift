@@ -34,6 +34,7 @@ final class HandsFree: NSObject, ObservableObject, IOBluetoothHandsFreeDeviceDel
     private var device: IOBluetoothHandsFreeDevice?
     private var previousOutput: AudioDeviceID?
     private var retry: Timer?
+    private var watchdog: Timer?
 
     override init() {
         selected = UserDefaults.standard.string(forKey: "handsFreePhone") ?? ""
@@ -62,6 +63,12 @@ final class HandsFree: NSObject, ObservableObject, IOBluetoothHandsFreeDeviceDel
             return
         }
         device?.disconnect()
+        // the basic Bluetooth link first: the hands-free connection rides on it, and a phone that only "remembers" the
+        // Mac (paired, not connected) never answers a hands-free request
+        let link = phone.isConnected() ? kIOReturnSuccess : phone.openConnection()
+        // does the phone offer the hands-free service a headset connects to (Handsfree Audio Gateway, UUID 0x111F)?
+        _ = phone.performSDPQuery(nil)
+        let gateway = phone.getServiceRecord(for: IOBluetoothSDPUUID(uuid16: 0x111F)) != nil
         guard let hf = IOBluetoothHandsFreeDevice(device: phone, delegate: self) else {
             status = "macOS refused to create a hands-free link for \(phone.name ?? selected)"
             Diagnostics.send("hf_connect", ["ok": false, "phone": phone.name ?? selected, "why": "IOBluetoothHandsFreeDevice init returned nil"])
@@ -70,11 +77,25 @@ final class HandsFree: NSObject, ObservableObject, IOBluetoothHandsFreeDeviceDel
         device = hf
         hf.connect()
         status = "Connecting to \(phone.name ?? selected)…"
-        Diagnostics.send("hf_connect", ["ok": true, "phone": phone.name ?? selected, "phone_connected_to_mac": phone.isConnected()])
+        Diagnostics.send("hf_connect", ["ok": true, "phone": phone.name ?? selected, "phone_connected_to_mac": phone.isConnected(),
+                                        "open_link_result": Int(link), "phone_offers_handsfree_gateway": gateway,
+                                        "services": (phone.services as? [IOBluetoothSDPServiceRecord] ?? []).compactMap { $0.getServiceName() }])
+        // no answer from the phone at all: say so instead of "Connecting…" forever, then try again
+        watchdog?.invalidate()
+        watchdog = Timer.scheduledTimer(withTimeInterval: 20, repeats: false) { [weak self] _ in
+            guard let self, self.enabled, !self.connected else { return }
+            self.status = gateway
+                ? "The phone did not answer the headset connection. On the phone: Bluetooth > this Mac > turn on \"Calls\" (or \"Phone calls\"), then wait for the retry."
+                : "The phone does not offer calls to this Mac over Bluetooth. On the phone: Bluetooth > this Mac > turn on \"Calls\" if it is there; otherwise use the speakers or the cable."
+            Diagnostics.send("hf_timeout", ["phone_connected_to_mac": phone.isConnected(), "hf_connected": hf.isConnected])
+            hf.disconnect()
+            self.scheduleRetry()
+        }
     }
 
     func disconnect() {
         retry?.invalidate()
+        watchdog?.invalidate()
         device?.disconnect()
         device = nil
         restoreOutput()
@@ -88,6 +109,7 @@ final class HandsFree: NSObject, ObservableObject, IOBluetoothHandsFreeDeviceDel
     func handsFree(_ device: IOBluetoothHandsFree!, connected status: NSNumber!) {
         DispatchQueue.main.async {
             let ok = (status?.intValue ?? -1) == 0
+            self.watchdog?.invalidate()
             self.connected = ok
             self.status = ok ? "Connected as the phone's headset. Calls will use this Mac." : "Could not connect (error \(status?.intValue ?? -1)). Retrying in 15 s."
             Diagnostics.send("hf_connected", ["status": status?.intValue ?? -1])
