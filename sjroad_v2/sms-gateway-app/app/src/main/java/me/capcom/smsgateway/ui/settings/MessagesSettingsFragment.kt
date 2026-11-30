@@ -34,6 +34,11 @@ class MessagesSettingsFragment : BasePreferenceFragment() {
     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
         setPreferencesFromResource(R.xml.messages_preferences, rootKey)
         labelSims()
+        // the voice box access code is a secret: never shown on screen
+        findPreference<EditTextPreference>("messages.voice_box_token")?.summaryProvider =
+            Preference.SummaryProvider<EditTextPreference> { p ->
+                getString(if (p.text.isNullOrEmpty()) R.string.not_set else R.string.hidden_value_set)
+            }
     }
 
     // AcciSense: "SIM 1" -> "SIM 1 · Smart", and "(not in this phone)" for an empty slot
@@ -52,6 +57,16 @@ class MessagesSettingsFragment : BasePreferenceFragment() {
 
     override fun onDisplayPreferenceDialog(preference: Preference) {
         when (preference.key) {
+            "messages.voice_box_token" -> (preference as EditTextPreference).setOnBindEditTextListener {
+                it.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                it.setSelectAllOnFocus(true)
+                it.selectAll()
+            }
+
+            "messages.voice_box_url" -> (preference as EditTextPreference).setOnBindEditTextListener {
+                it.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            }
+
             "messages.limit_value",
             "messages.log_lifetime_days",
             "messages.send_interval_min",

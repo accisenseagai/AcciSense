@@ -184,7 +184,7 @@
     <string name="receiver_content_provider_monitoring_summary">Also detect incoming SMS via content
         provider</string>
     <string name="queue_status">📊 Queue Status</string>
-    <string name="incoming_messages">INCOMING</string>
+    <string name="incoming_messages">Incoming</string>
     <string name="incoming_messages_status">📥 Incoming Status</string>
     <string name="jwt">JWT</string>
     <string name="jwt_default_ttl_seconds">JWT default TTL (seconds)</string>
@@ -198,7 +198,7 @@
         This will invalidate all existing JWT signatures immediately.</string>
     <string name="confirm">Confirm</string>
     <string name="cancel">Cancel</string>
-    <string name="outgoing_messages">OUTGOING</string>
+    <string name="outgoing_messages">Outgoing</string>
     <string name="incoming_type_sms" translatable="false">SMS</string>
     <string name="incoming_type_data_sms" translatable="false">Data SMS</string>
     <string name="incoming_type_mms" translatable="false">MMS</string>
@@ -225,4 +225,34 @@
     <string name="unregister_device">Unregister device</string>
     <string name="confirm_unregister_device">Are you sure you want to unregister this device?
         You will need to sign up or sign in again to use the cloud server.</string>
+    <!-- AcciSense: navigation and settings groups -->
+    <string name="app_title">AcciSense Gateway</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_messages">Messages</string>
+    <string name="nav_settings">Settings</string>
+    <string name="nav_back">Back</string>
+    <string name="group_alerts">Alerts and calls</string>
+    <string name="group_connection">Connection</string>
+    <string name="group_incoming">Incoming messages</string>
+    <string name="group_app">This phone</string>
+    <string name="group_advanced">Advanced</string>
+    <string name="group_about">About</string>
+    <string name="texts_and_calls">Texts and calls</string>
+    <string name="texts_and_calls_summary">SIM, spoken calls, delays, limits, working hours</string>
+    <string name="device_title">Device</string>
+    <string name="local_server_title">Local server</string>
+    <string name="cloud_server_title">Cloud server</string>
+    <string name="inbox_title">Inbox</string>
+    <string name="webhooks_title">Webhooks</string>
+    <string name="encryption_passphrase_title">Encryption passphrase</string>
+    <string name="ping_interval_title">Online ping (seconds)</string>
+    <string name="ping_interval_summary">How often the phone reports it is online. Shorter uses more battery.</string>
+    <string name="view_logs">View logs</string>
+    <string name="logs_lifetime_title">Delete logs after (days)</string>
+    <string name="msg_group_sim">SIM card</string>
+    <string name="msg_group_calls">Spoken calls</string>
+    <string name="msg_group_calls_summary">The voice box address and code are needed only for the Computer mode</string>
+    <string name="msg_group_history">History</string>
+    <string name="msg_history_title">Delete sent messages after (days)</string>
+    <string name="hidden_value_set">Set (hidden)</string>
 </resources>

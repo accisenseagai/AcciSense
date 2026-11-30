@@ -1,6 +1,6 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
     <!-- Base application theme. -->
-    <style name="Theme.SmsGateway" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+    <style name="Theme.SmsGateway" parent="Theme.Material3.DayNight.NoActionBar">
         <!-- AcciSense look -->
         <item name="colorPrimary">@color/as_green</item>
         <item name="colorPrimaryVariant">@color/as_ink</item>
@@ -19,5 +19,16 @@
         <item name="android:windowLightStatusBar" tools:targetApi="m">false</item>
         <item name="materialCardViewStyle">@style/AcciSenseCard</item>
         <item name="tabStyle">@style/AcciSenseTabs</item>
+        <!-- Material 3: soft green containers (selected bottom-bar item, toggles), rounded buttons -->
+        <item name="colorPrimaryContainer">@color/as_green_soft</item>
+        <item name="colorOnPrimaryContainer">@color/as_ink</item>
+        <item name="colorSecondaryContainer">@color/as_green_soft</item>
+        <item name="colorOnSecondaryContainer">@color/as_ink</item>
+        <item name="colorSurfaceVariant">@color/as_page</item>
+        <item name="colorOnSurfaceVariant">@color/as_muted</item>
+        <item name="colorOutline">@color/as_line</item>
+        <item name="bottomNavigationStyle">@style/AcciSenseBottomNav</item>
+        <item name="android:navigationBarColor" tools:targetApi="l">@color/as_surface</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="o_mr1">false</item>
     </style>
 </resources>

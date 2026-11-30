@@ -1,16 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- AcciSense: top bar with the screen's name (and a back arrow inside settings), the screens, a bottom bar -->
 <androidx.appcompat.widget.LinearLayoutCompat xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="vertical"
-    android:gravity="center"
     tools:context=".MainActivity">
 
-    <com.google.android.material.tabs.TabLayout
-        android:id="@+id/tabLayout"
+    <com.google.android.material.appbar.MaterialToolbar
+        android:id="@+id/toolbar"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content" />
+        android:layout_height="?attr/actionBarSize"
+        android:background="@color/as_page"
+        app:titleTextAppearance="@style/AcciSenseToolbarTitle"
+        tools:title="@string/nav_settings" />
 
     <FrameLayout
         android:layout_width="match_parent"
@@ -21,6 +25,14 @@
             android:id="@+id/viewPager"
             android:layout_width="match_parent"
             android:layout_height="match_parent" />
+
+        <!-- a settings sub-screen opens here, over the three main screens -->
+        <FrameLayout
+            android:id="@+id/detailHost"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="@color/as_page"
+            android:visibility="gone" />
 
         <FrameLayout
             android:id="@+id/progressBar"
@@ -40,5 +52,11 @@
         </FrameLayout>
     </FrameLayout>
 
+    <com.google.android.material.bottomnavigation.BottomNavigationView
+        android:id="@+id/bottomNav"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        app:labelVisibilityMode="labeled"
+        app:menu="@menu/bottom_nav" />
 
 </androidx.appcompat.widget.LinearLayoutCompat>

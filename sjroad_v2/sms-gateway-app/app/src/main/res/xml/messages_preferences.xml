@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto">
-    <PreferenceCategory app:title="@string/messages_header">
+    <PreferenceCategory app:title="@string/msg_group_sim">
         <DropDownPreference
             android:icon="@drawable/ic_sim_selection"
             android:defaultValue="OSDefault"
@@ -10,8 +10,13 @@
             android:key="messages.sim_selection_mode"
             app:title="@string/if_sim_number_is_not_specified_use"
             app:useSimpleSummaryProvider="true" />
+    </PreferenceCategory>
+
+    <PreferenceCategory
+        app:summary="@string/msg_group_calls_summary"
+        app:title="@string/msg_group_calls">
         <DropDownPreference
-            android:icon="@drawable/ic_sim_selection"
+            android:icon="@drawable/ic_notifications"
             android:defaultValue="Alarm"
             android:entries="@array/call_voice_modes_titles"
             android:entryValues="@array/call_voice_modes_values"
@@ -19,20 +24,22 @@
             app:title="@string/call_voice_mode_title"
             app:useSimpleSummaryProvider="true" />
         <EditTextPreference
-            app:icon="@drawable/ic_sim_selection"
+            app:icon="@drawable/ic_server"
             app:key="messages.voice_box_url"
             app:title="@string/voice_box_url_title"
             app:useSimpleSummaryProvider="true" />
         <EditTextPreference
-            app:icon="@drawable/ic_sim_selection"
+            app:icon="@drawable/ic_token"
             app:key="messages.voice_box_token"
-            app:title="@string/voice_box_token_title"
-            app:useSimpleSummaryProvider="true" />
+            app:title="@string/voice_box_token_title" />
+    </PreferenceCategory>
+
+    <PreferenceCategory app:title="@string/msg_group_history">
         <EditTextPreference
             app:icon="@drawable/ic_log_lifetime"
             app:key="messages.log_lifetime_days"
-            app:useSimpleSummaryProvider="true"
-            app:title="@string/delete_after_days" />
+            app:title="@string/msg_history_title"
+            app:useSimpleSummaryProvider="true" />
     </PreferenceCategory>
 
     <PreferenceCategory app:title="@string/processing">

@@ -66,8 +66,7 @@ class HolderFragment : Fragment() {
     }
 
     private fun updateButtonStates() {
-        binding.buttonOutgoing.isEnabled = !isOutgoingSelected
-        binding.buttonIncoming.isEnabled = isOutgoingSelected
+        binding.directionToggle.check(if (isOutgoingSelected) R.id.buttonOutgoing else R.id.buttonIncoming)
     }
 
     private fun selectOutgoing() {
