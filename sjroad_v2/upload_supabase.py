@@ -35,6 +35,24 @@ from pathlib import Path
 from urllib.parse import quote
 
 import requests
+import urllib3.connection
+import urllib3.util.ssl_
+
+
+def _small_tls_hello(*args, **kwargs):
+    # OpenSSL 3.5 adds a post-quantum key share that makes the TLS hello span two packets; on this network that hello
+    # to Supabase is dropped (handshake timeout / SSLEOFError) while X25519 alone connects in 0.2 s. Every HTTPS request
+    # in this process (uploader, demo runner) offers X25519 only.
+    ctx = _plain_context(*args, **kwargs)
+    try:
+        ctx.set_ecdh_curve("X25519")
+    except (ValueError, AttributeError):
+        pass
+    return ctx
+
+
+_plain_context = urllib3.util.ssl_.create_urllib3_context
+urllib3.util.ssl_.create_urllib3_context = urllib3.connection.create_urllib3_context = _small_tls_hello
 
 HERE = Path(__file__).resolve().parent
 CLIP_PRE_S, CLIP_POST_S = 10.0, 15.0     # same window as detect_accidents.py
