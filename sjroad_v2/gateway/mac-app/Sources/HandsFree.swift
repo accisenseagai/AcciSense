@@ -90,7 +90,7 @@ final class HandsFree: NSObject, ObservableObject, IOBluetoothHandsFreeDeviceDel
         let host = IOBluetoothHostController.default()
         let selectors = ["handsFree:connected:", "handsFree:disconnected:", "handsFree:scoConnectionOpened:", "handsFree:scoConnectionClosed:"]
         return [
-            "host_power_on": host.map { $0.powerState == 1 } ?? false,   // kBluetoothHCIPowerStateON
+            "host_power_state": host.map { String(describing: $0.powerState) } ?? "no controller",
             "host_address": host?.addressAsString() ?? "?",
             "phone_paired": phone.isPaired(),
             "phone_connected": phone.isConnected(),
