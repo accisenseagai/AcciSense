@@ -1,0 +1,120 @@
+/* New interface (Settings > Appearance > New interface): everything here applies only under body.ui-modern, so
+   turning it off gives back the current look exactly. */
+
+/* ---- type: San Francisco on Apple devices (system font), Inter elsewhere ------------------------------------ */
+body.ui-modern {
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, "Segoe UI", Roboto, sans-serif;
+  --display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, "Segoe UI", Roboto, sans-serif;
+  font-family: var(--font);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-feature-settings: "cv11", "ss01";   /* Inter: straight-sided "a" and simpler digits, closer to SF */
+}
+body.ui-modern :is(h1, h2, h3, .metric-value-row strong, .brand-name) { font-family: var(--display); letter-spacing: -0.015em; }
+body.ui-modern :is(button, input, select, textarea) { font-family: inherit; }
+
+/* ---- dropdowns ------------------------------------------------------------------------------------------- */
+body.ui-modern .ui-select-native { display: none !important; }
+body.ui-modern .ui-select { position: relative; display: inline-flex; }
+body.ui-modern .ui-select-button {
+  display: inline-flex; align-items: center; gap: 8px; min-height: 38px; padding: 0 12px 0 12px;
+  border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--text);
+  font-size: 13px; font-weight: 550; line-height: 1; cursor: pointer; white-space: nowrap;
+  box-shadow: 0 1px 2px rgba(16, 32, 26, .05);
+  transition: border-color .15s, box-shadow .15s, background-color .15s;
+}
+body.ui-modern .ui-select-button:hover { border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); background: var(--surface-2); }
+body.ui-modern .ui-select-button:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
+body.ui-modern .ui-select-button > svg:first-child { color: var(--text-2); flex: none; }
+body.ui-modern .ui-select-chevron { color: var(--muted); flex: none; transition: transform .18s var(--ease, ease); }
+body.ui-modern .ui-select.is-open .ui-select-chevron { transform: rotate(180deg); }
+body.ui-modern .ui-select.is-open .ui-select-button { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
+
+body.ui-modern .ui-select-list {
+  position: absolute; z-index: 60; top: calc(100% + 6px); right: 0; min-width: max(100%, 220px); max-height: 320px; overflow-y: auto;
+  padding: 6px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface);
+  box-shadow: 0 12px 32px rgba(16, 32, 26, .14), 0 2px 6px rgba(16, 32, 26, .06);
+  opacity: 0; transform: translateY(-4px) scale(.98); transform-origin: top right;
+  transition: opacity .14s ease, transform .14s var(--ease, ease);
+  overscroll-behavior: contain;
+}
+body.ui-modern .ui-select.opens-up .ui-select-list { top: auto; bottom: calc(100% + 6px); transform-origin: bottom right; transform: translateY(4px) scale(.98); }
+body.ui-modern .ui-select.is-open .ui-select-list { opacity: 1; transform: none; }
+body.ui-modern .ui-select-heading { padding: 6px 10px 6px; color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: .02em; }
+body.ui-modern .ui-select-option {
+  display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 6px 10px 6px 6px; border-radius: 9px;
+  color: var(--text); font-size: 13px; cursor: pointer;
+}
+body.ui-modern .ui-select-option.is-active { background: var(--surface-3); }
+body.ui-modern .ui-select-option.is-selected { font-weight: 600; }
+body.ui-modern .ui-select-option[aria-disabled="true"] { cursor: not-allowed; color: var(--muted); }
+body.ui-modern .ui-select-check { display: inline-grid; place-items: center; width: 18px; color: var(--accent); flex: none; }
+body.ui-modern .ui-select-text { display: grid; gap: 1px; }
+body.ui-modern .ui-select-text small { color: var(--muted); font-size: 11px; font-weight: 400; }
+body.reduce-motion.ui-modern .ui-select-list, body.reduce-motion.ui-modern .ui-select-chevron { transition: none; }
+
+/* ---- activity chart -------------------------------------------------------------------------------------- */
+body.ui-modern .mchart-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 2px 0 14px; }
+body.ui-modern .mchart-summary > div { display: grid; gap: 2px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); }
+body.ui-modern .mchart-summary span { color: var(--text-2); font-size: 12px; }
+body.ui-modern .mchart-summary strong { color: var(--text); font-family: var(--display); font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; }
+body.ui-modern .mchart-summary small { color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+body.ui-modern .mchart-legend { display: flex; gap: 16px; margin: 0 0 8px; color: var(--text-2); font-size: 12px; }
+body.ui-modern .mchart-legend span { display: inline-flex; align-items: center; gap: 6px; }
+body.ui-modern .mchart-key { display: inline-block; width: 10px; height: 10px; border-radius: 3px; }
+body.ui-modern .mchart-key.detected, body.ui-modern .mchart-bar.detected { background: var(--accent); }
+/* second series striped as well as coloured: readable with colour blindness and in grey print */
+body.ui-modern .mchart-key.relayed, body.ui-modern .mchart-bar.relayed {
+  background: repeating-linear-gradient(135deg, #5b9fb0 0 3px, color-mix(in srgb, #5b9fb0 55%, var(--surface)) 3px 6px);
+}
+
+body.ui-modern .mchart { position: relative; height: 220px; margin-left: 28px; }
+body.ui-modern .mchart-grid { position: absolute; inset: 0 0 26px 0; display: flex; flex-direction: column; justify-content: space-between; }
+body.ui-modern .mchart-line { position: relative; border-top: 1px dashed color-mix(in srgb, var(--line) 85%, transparent); }
+body.ui-modern .mchart-line:last-child { border-top: 1px solid var(--line); }   /* zero baseline */
+body.ui-modern .mchart-line span { position: absolute; right: calc(100% + 8px); top: -7px; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+body.ui-modern .mchart-cols { position: absolute; inset: 0; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 6px; }
+body.ui-modern .mchart-col {
+  position: relative; display: grid; grid-template-rows: 1fr 26px; min-width: 0; padding: 0; border: 0; border-radius: 10px;
+  background: transparent; color: inherit; cursor: default;
+}
+body.ui-modern .mchart-col:hover, body.ui-modern .mchart-col:focus-visible { background: color-mix(in srgb, var(--accent) 6%, transparent); outline: none; }
+body.ui-modern .mchart-col:focus-visible { box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent) inset; }
+body.ui-modern .mchart-bars { display: flex; align-items: flex-end; justify-content: center; gap: 4px; height: 100%; padding: 0 4px; }
+body.ui-modern .mchart-bar { position: relative; width: min(18px, 38%); min-height: 0; border-radius: 5px 5px 0 0; transition: height .35s var(--ease, ease); }
+body.ui-modern .mchart-bar b { position: absolute; bottom: calc(100% + 3px); left: 50%; transform: translateX(-50%); color: var(--text-2); font-size: 10px; font-weight: 600; }
+body.ui-modern .mchart-label { align-self: center; color: var(--text-2); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+body.ui-modern .mchart-tip {
+  position: absolute; z-index: 5; bottom: calc(100% - 20px); left: 50%; display: grid; gap: 4px; min-width: 170px; padding: 10px 12px;
+  border: 1px solid var(--line); border-radius: 12px; background: var(--surface); box-shadow: 0 10px 28px rgba(16, 32, 26, .16);
+  color: var(--text); font-size: 12px; text-align: left; pointer-events: none;
+  opacity: 0; transform: translate(-50%, 4px); transition: opacity .12s ease, transform .12s ease;
+}
+body.ui-modern .mchart-tip strong { font-size: 13px; }
+body.ui-modern .mchart-tip span { display: flex; align-items: center; gap: 6px; }
+body.ui-modern .mchart-tip b { margin-left: auto; font-variant-numeric: tabular-nums; }
+body.ui-modern .mchart-tip small { color: var(--muted); }
+body.ui-modern .mchart-col:hover .mchart-tip, body.ui-modern .mchart-col:focus-visible .mchart-tip { opacity: 1; transform: translate(-50%, 0); }
+body.ui-modern .mchart-col:first-child .mchart-tip { left: 0; transform: translate(0, 4px); }
+body.ui-modern .mchart-col:first-child:is(:hover, :focus-visible) .mchart-tip { transform: none; }
+body.ui-modern .mchart-col:last-child .mchart-tip { left: auto; right: 0; transform: translate(0, 4px); }
+body.ui-modern .mchart-col:last-child:is(:hover, :focus-visible) .mchart-tip { transform: none; }
+body.ui-modern .mchart-empty { position: absolute; inset: 0 0 26px; display: grid; place-items: center; color: var(--muted); font-size: 13px; pointer-events: none; }
+body.reduce-motion.ui-modern :is(.mchart-bar, .mchart-tip) { transition: none; }
+
+@media (max-width: 640px) {
+  body.ui-modern .mchart-summary { grid-template-columns: 1fr 1fr; }
+  body.ui-modern .mchart-summary > div:last-child { grid-column: 1 / -1; }
+  body.ui-modern .mchart { height: 190px; }
+}
+
+/* the old chart dropdown draws its arrow on the panel header; the new dropdown has its own */
+body.ui-modern .chart-panel .panel-header:has(.ui-select)::after { content: none; }
+
+/* an open menu stays above the map (Leaflet panes use z-index 400-1000) and neighbouring panels */
+body.ui-modern :is(.map-toolbar, .toolbar, .panel-header, .logs-toolbar, .page-heading):has(.ui-select.is-open) { position: relative; z-index: 1100; }
+body.ui-modern .panel:has(.ui-select.is-open) { position: relative; z-index: 30; }
+
+/* light theme: lime is too faint on white for chart marks (WCAG 1.4.11 asks 3:1), so "Detected" uses the deep green */
+body.ui-modern[data-theme="light"] :is(.mchart-key.detected, .mchart-bar.detected) { background: #15965f; }

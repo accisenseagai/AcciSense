@@ -13,7 +13,7 @@
   const DEFAULT_SETTINGS = {
     refreshInterval: "1 minute", defaultMap: "Traffic", realTimeAlerts: true,
     autoReports: true, videoClips: true, quietHours: false, emailAlerts: true,
-    soundAlerts: false, twoFactor: true, compactMode: false, glassUI: false, reduceMotion: false, depthUI: true,
+    soundAlerts: false, twoFactor: true, compactMode: false, glassUI: false, reduceMotion: false, depthUI: true, modernUI: false,
     quietHoursStart: "22:00", quietHoursEnd: "07:00"
   };
 
@@ -350,6 +350,37 @@
     return { counts, max: Math.max(1, ...counts.map((item) => item.detected)), caption: `${range} · ${counts.reduce((sum, item) => sum + item.detected, 0)} ${isLive() ? "detector" : "fixture"} records` };
   }
 
+  /* New interface chart (best practice: zero baseline, light gridlines with round numbers, the totals people look for
+   * first above the chart, exact values on hover or keyboard focus, and a striped second series so the two are told
+   * apart without colour). */
+  function modernChart(chart) {
+    const total = chart.counts.reduce((sum, c) => sum + c.detected, 0);
+    const relayed = chart.counts.reduce((sum, c) => sum + c.relayed, 0);
+    const pct = (n, of) => (of ? Math.round((n / of) * 100) : 0);
+    const busiest = chart.counts.reduce((best, c) => (c.detected > best.detected ? c : best), chart.counts[0] || { label: "—", detected: 0 });
+    const raw = chart.max / 4;
+    const pow = 10 ** Math.floor(Math.log10(Math.max(raw, 1e-9)));
+    const step = Math.max(1, Math.ceil([1, 2, 5, 10].find((n) => n * pow >= raw) * pow));
+    const top = step * 4;
+    const ticks = [4, 3, 2, 1, 0].map((i) => i * step);
+    const range = state.chartRange.toLowerCase();
+    return `<div class="mchart-summary">
+        <div><span>Detected</span><strong>${total}</strong><small>${escapeHtml(state.chartRange)}</small></div>
+        <div><span>Auto-relayed</span><strong>${relayed}</strong><small>${pct(relayed, total)}% of detections</small></div>
+        <div><span>Busiest</span><strong>${total ? escapeHtml(busiest.label) : "—"}</strong><small>${total ? `${busiest.detected} detected` : "No incidents yet"}</small></div>
+      </div>
+      <div class="mchart-legend" aria-hidden="true"><span><i class="mchart-key detected"></i>Detected</span><span><i class="mchart-key relayed"></i>Auto-relayed</span></div>
+      <div class="mchart" role="group" aria-label="Detected and auto-relayed incidents, ${escapeHtml(range)}">
+        <div class="mchart-grid" aria-hidden="true">${ticks.map((t) => `<div class="mchart-line"><span>${t}</span></div>`).join("")}</div>
+        <div class="mchart-cols">${chart.counts.map((c) => `<button type="button" class="mchart-col" aria-label="${escapeHtml(c.label)}: ${c.detected} detected, ${c.relayed} auto-relayed">
+          <span class="mchart-bars" aria-hidden="true"><span class="mchart-bar detected" style="height:${(c.detected / top) * 100}%">${c.detected ? `<b>${c.detected}</b>` : ""}</span><span class="mchart-bar relayed" style="height:${(c.relayed / top) * 100}%"></span></span>
+          <span class="mchart-label" aria-hidden="true">${escapeHtml(c.label)}</span>
+          <span class="mchart-tip" aria-hidden="true"><strong>${escapeHtml(c.label)}</strong><span><i class="mchart-key detected"></i>Detected<b>${c.detected}</b></span><span><i class="mchart-key relayed"></i>Auto-relayed<b>${c.relayed}</b></span><small>${c.detected ? `${pct(c.relayed, c.detected)}% relayed automatically` : "No incidents"}</small></span>
+        </button>`).join("")}</div>
+        ${total ? "" : `<div class="mchart-empty">No incidents in this period</div>`}
+      </div>`;
+  }
+
   const EVENT_KIND = { verified: "incident", damage: "incident", solo: "incident", stranded: "incident", rejected: "system", merged: "relayed", relink: "camera" };
   function activityItems() {
     if (!isLive()) return MOCKS.activity;
@@ -437,7 +468,7 @@
       <section class="dashboard-main-grid">
         <div class="panel live-panel"><div class="panel-header"><div class="panel-title-wrap"><span class="panel-title-icon lime-icon">${icon("camera", 17)}</span><h2>Camera feeds</h2></div><button class="button button-quiet" data-page="footage">All cameras ${icon("arrow", 14)}</button></div><div class="live-camera-grid">${state.cameras.filter((camera) => camera.status === "live").slice(0, 4).map((camera) => cameraCard(camera)).join("")}</div><div class="panel-foot"><span><i class="status-dot online"></i> ${online} of ${state.cameras.length} ${isLive() ? "cameras" : "fixtures"} marked live</span><button data-page="footage" class="text-button">Camera list ${icon("arrow", 13)}</button></div></div>
       </section>
-      <section class="dashboard-lower-grid"><div class="panel chart-panel"><div class="panel-header"><div class="panel-title-wrap"><span class="panel-title-icon blue-icon">${icon("layers", 17)}</span><div><h2>Detection and relay activity</h2><p>${escapeHtml(chart.caption)}</p></div></div><select class="select-compact" id="chart-range" aria-label="Incident activity range"><option ${state.chartRange === "Last 7 days" ? "selected" : ""}>Last 7 days</option><option ${state.chartRange === "Last 30 days" ? "selected" : ""}>Last 30 days</option><option ${state.chartRange === "This year" ? "selected" : ""}>This year</option></select></div><div class="chart-legend"><span><i></i> Detected</span><span><i></i> Auto-relayed</span></div><div class="activity-chart" role="img" aria-label="Incident detection and relay counts for ${escapeHtml(state.chartRange.toLowerCase())}">${chart.counts.map((item) => `<div class="chart-column" title="${escapeHtml(item.label)}: ${item.detected} detected, ${item.relayed} auto-relayed"><div class="chart-bars"><span class="chart-bar detected" style="height:${Math.max(item.detected ? 4 : 0, item.detected / chart.max * 100)}%"></span><span class="chart-bar relayed" style="height:${Math.max(item.relayed ? 4 : 0, item.relayed / chart.max * 100)}%"></span></div><small>${escapeHtml(item.label)}</small></div>`).join("")}</div></div>
+      <section class="dashboard-lower-grid"><div class="panel chart-panel"><div class="panel-header"><div class="panel-title-wrap"><span class="panel-title-icon blue-icon">${icon("layers", 17)}</span><div><h2>Detection and relay activity</h2><p>${escapeHtml(chart.caption)}</p></div></div><select class="select-compact" id="chart-range" aria-label="Incident activity range"><option ${state.chartRange === "Last 7 days" ? "selected" : ""}>Last 7 days</option><option ${state.chartRange === "Last 30 days" ? "selected" : ""}>Last 30 days</option><option ${state.chartRange === "This year" ? "selected" : ""}>This year</option></select></div>${state.settings.modernUI ? modernChart(chart) : `<div class="chart-legend"><span><i></i> Detected</span><span><i></i> Auto-relayed</span></div><div class="activity-chart" role="img" aria-label="Incident detection and relay counts for ${escapeHtml(state.chartRange.toLowerCase())}">${chart.counts.map((item) => `<div class="chart-column" title="${escapeHtml(item.label)}: ${item.detected} detected, ${item.relayed} auto-relayed"><div class="chart-bars"><span class="chart-bar detected" style="height:${Math.max(item.detected ? 4 : 0, item.detected / chart.max * 100)}%"></span><span class="chart-bar relayed" style="height:${Math.max(item.relayed ? 4 : 0, item.relayed / chart.max * 100)}%"></span></div><small>${escapeHtml(item.label)}</small></div>`).join("")}</div>`}</div>
         <div class="panel activity-panel"><div class="panel-header"><div class="panel-title-wrap"><span class="panel-title-icon purple-icon">${icon("clock", 17)}</span><h2>Recent activity</h2></div><button class="icon-button" data-action="activity-details" aria-label="Activity details">${icon("more", 16)}</button></div><div class="timeline-list">${activityItems().map((event) => `<div class="timeline-item"><span class="timeline-icon ${event.kind}">${icon(event.kind === "incident" ? "alert" : event.kind === "camera" ? "camera" : event.kind === "relayed" ? "check" : "shield", 14)}</span><span><strong>${escapeHtml(event.text)}</strong><small>${escapeHtml(event.time)} <i>·</i> ${isLive() ? "Detector note" : "Fixture activity"}</small></span></div>`).join("")}</div><button class="panel-full-link" data-action="activity-details">Activity details ${icon("arrow", 14)}</button></div></section>`;
   }
 
@@ -1100,6 +1131,13 @@
     document.body.classList.toggle("glass-ui", Boolean(state.settings.glassUI));
     document.body.classList.toggle("reduce-motion", Boolean(state.settings.reduceMotion));
     document.body.classList.toggle("depth-ui", state.settings.depthUI !== false);
+    document.body.classList.toggle("ui-modern", Boolean(state.settings.modernUI));
+    // New interface: San Francisco on Apple devices (system font, not shipped: Apple's licence forbids web use);
+    // Inter, the closest free match, everywhere else, loaded only once someone turns the new interface on
+    if (state.settings.modernUI && !document.getElementById("modern-font")) {
+      document.head.append(Object.assign(document.createElement("link"), { id: "modern-font", rel: "stylesheet",
+        href: "https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" }));
+    }
   }
 
   function switchSetting(key, value) {
@@ -1126,7 +1164,7 @@
     if (state.settingsTab === "Integrations") return `<div class="integration-intro"><span class="settings-card-icon info-icon">${icon("layers", 17)}</span><div><h2>Connected services</h2><p>Connect tools to enhance your traffic monitoring workflow. Connections are visual demo states only.</p></div></div><div class="integration-grid">${[
       ["City emergency services", "Share incident summaries with response teams.", "shield", "Emergency"], ["Map data provider", "Traffic and road context for the incident map.", "pin", "Mapping"], ["Email notifications", "Send incident alerts and scheduled summaries.", "bell", "Notifications"], ["Video storage", "Organize and retain relevant footage clips.", "camera", "Storage"]
     ].map(([name, description, glyph, type], index) => { const connected = state.connectedIntegrations.includes(name); return `<article class="panel integration-card"><div class="integration-card-top"><span class="integration-icon integration-${index}">${icon(glyph, 20)}</span><span class="integration-type">${type}</span></div><h3>${name}</h3><p>${description}</p><div class="integration-card-footer"><span class="integration-state ${connected ? "connected" : ""}"><i></i>${connected ? "Connected (demo)" : "Not connected"}</span><button class="button ${connected ? "button-secondary" : "button-primary"}" data-action="toggle-integration" data-integration="${name}">${connected ? "Disconnect" : "Connect"}</button></div></article>`; }).join("")}</div>`;
-    return `<div class="panel appearance-panel"><div class="settings-card-heading"><span class="settings-card-icon">${icon("sun", 17)}</span><div><h2>Appearance</h2><p>Personalize the AcciSense workspace to your preference.</p></div></div><div class="appearance-options three">${[["light", "Light", "Clear and bright"], ["dark", "Dark", "Focused and low glare"], ["system", "System", "Follows this device"]].map(([value, label, note]) => `<button class="theme-option ${state.themePref === value ? "selected" : ""}" data-action="set-theme" data-theme="${value}"><span class="theme-preview ${value}-preview"><i></i><i></i><i></i></span><strong>${label}</strong><small>${note}</small>${state.themePref === value ? `<span class="option-check">${icon("check", 13)}</span>` : ""}</button>`).join("")}</div><div class="setting-line compact-setting"><span><strong>Compact tables</strong><small>Reduce row spacing in incident records.</small></span><button class="switch ${state.settings.compactMode ? "on" : ""}" role="switch" aria-checked="${state.settings.compactMode}" data-action="toggle-setting" data-setting="compactMode" aria-label="Compact tables"><span></span></button></div>${toggleControl("Glass interface", "glassUI", `<span class="beta-tag">Beta</span> Frosted, see-through sidebar, top bar and menus. Still being tested.`)}<div class="performance-block"><div class="settings-card-heading"><span class="settings-card-icon">${icon("spark", 17)}</span><div><h2>Performance</h2><p>Turn effects down on slower computers.</p></div></div>${toggleControl("Reduce motion", "reduceMotion", "Stops page, menu and theme animations and eased scrolling.")}${toggleControl("3D depth", "depthUI", "Soft shadows and raised buttons and tabs. Turn off for a flat, lighter interface.")}</div><div class="appearance-footnote">Your appearance preferences are saved in this browser.</div></div>`;
+    return `<div class="panel appearance-panel"><div class="settings-card-heading"><span class="settings-card-icon">${icon("sun", 17)}</span><div><h2>Appearance</h2><p>Personalize the AcciSense workspace to your preference.</p></div></div>${toggleControl("New interface", "modernUI", `<span class="beta-tag">New</span> San Francisco font (Inter on Windows and Android), redesigned dropdown menus and a clearer activity chart. Turn off to go back to the current look.`)}<div class="appearance-options three">${[["light", "Light", "Clear and bright"], ["dark", "Dark", "Focused and low glare"], ["system", "System", "Follows this device"]].map(([value, label, note]) => `<button class="theme-option ${state.themePref === value ? "selected" : ""}" data-action="set-theme" data-theme="${value}"><span class="theme-preview ${value}-preview"><i></i><i></i><i></i></span><strong>${label}</strong><small>${note}</small>${state.themePref === value ? `<span class="option-check">${icon("check", 13)}</span>` : ""}</button>`).join("")}</div><div class="setting-line compact-setting"><span><strong>Compact tables</strong><small>Reduce row spacing in incident records.</small></span><button class="switch ${state.settings.compactMode ? "on" : ""}" role="switch" aria-checked="${state.settings.compactMode}" data-action="toggle-setting" data-setting="compactMode" aria-label="Compact tables"><span></span></button></div>${toggleControl("Glass interface", "glassUI", `<span class="beta-tag">Beta</span> Frosted, see-through sidebar, top bar and menus. Still being tested.`)}<div class="performance-block"><div class="settings-card-heading"><span class="settings-card-icon">${icon("spark", 17)}</span><div><h2>Performance</h2><p>Turn effects down on slower computers.</p></div></div>${toggleControl("Reduce motion", "reduceMotion", "Stops page, menu and theme animations and eased scrolling.")}${toggleControl("3D depth", "depthUI", "Soft shadows and raised buttons and tabs. Turn off for a flat, lighter interface.")}</div><div class="appearance-footnote">Your appearance preferences are saved in this browser.</div></div>`;
   }
 
   // Live: the real state of each service the dashboard depends on (read-only; each is changed where it lives).
@@ -1588,6 +1626,7 @@
     document.body.dataset.theme = state.theme;
     document.body.classList.toggle("compact-mode", state.settings.compactMode);
     applyBodyPrefs();
+    window.AcciSenseSelects?.enhance(content);   // after the body classes: it only runs with the new interface on
   }
 
   // The selected pill slides from where it was (the tabs are redrawn, so the old place is remembered by group).
