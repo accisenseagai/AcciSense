@@ -3340,3 +3340,6 @@ body.reduce-motion :is(.skeleton, .log-thumb) { animation: none; }
 .server-card.is-stale .system-meter { opacity: .55; }
 @media (max-width: 900px) { .system-meters { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 480px) { .system-meters { grid-template-columns: minmax(0, 1fr); } }
+
+/* popups taller than the window (camera settings with its map) scroll inside instead of running off screen */
+.modal-card { max-height: calc(100dvh - 40px); overflow-y: auto; }
