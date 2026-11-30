@@ -12,7 +12,9 @@ import kotlinx.coroutines.Dispatchers
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -36,7 +38,8 @@ internal class CallVoice(
         me.capcom.smsgateway.helpers.DebugLog.send(context, "call_audio", me.capcom.smsgateway.helpers.DebugLog.audioSnapshot(context).put("voice_mode", mode.name))
         if (mode == MessagesSettings.CallVoiceMode.Computer) {
             if (askComputer(text, untilMs)) {   // the computer speaks into the cable; the phone only keeps the call
-                waitUntil(untilMs)
+                waitWhileInCall(untilMs)
+                withContext(Dispatchers.IO) { VoiceBoxClient.stop(boxUrl, boxToken) }   // the call is over: the Mac stops too
                 return
             }
             mode = MessagesSettings.CallVoiceMode.Alarm   // voice box unreachable: try the phone's own speaker
@@ -69,9 +72,16 @@ internal class CallVoice(
             } catch (_: Throwable) {   // Do Not Disturb can refuse; speak at the volume it has
             }
             restoreVolume = { try { audio.setStreamVolume(stream, volumeBefore, 0) } catch (_: Throwable) {} }
-            while (SystemClock.elapsedRealtime() < untilMs) {
-                withTimeoutOrNull(SPEAK_TIMEOUT_MS) { say(tts, text) }
-                delay(PAUSE_MS)
+            // until the time is up or the person hangs up, whichever comes first (a reading is cut off mid-sentence)
+            while (SystemClock.elapsedRealtime() < untilMs && inCall()) {
+                coroutineScope {
+                    val reading = launch { withTimeoutOrNull(SPEAK_TIMEOUT_MS) { say(tts, text) } }
+                    while (reading.isActive) {
+                        if (!inCall()) { tts.stop(); reading.cancel() }
+                        delay(300)
+                    }
+                }
+                if (inCall()) delay(PAUSE_MS)
             }
         } finally {
             if (mode != MessagesSettings.CallVoiceMode.Alarm) speakerOff(audio)
@@ -96,6 +106,17 @@ internal class CallVoice(
             .put("url", VoiceBoxClient.normalize(boxUrl)).put("ok", problem == null).put("problem", problem ?: "")
             .put("ms", SystemClock.elapsedRealtime() - started).put("seconds", seconds).put("token_set", boxToken.isNotBlank()))
         problem == null
+    }
+
+    /** A call is still going (dialling, ringing or talking). */
+    private fun inCall(): Boolean = try {
+        context.getSystemService(android.telecom.TelecomManager::class.java).isInCall
+    } catch (_: SecurityException) {   // no phone-state permission: the audio mode tells the same
+        context.getSystemService(AudioManager::class.java).mode.let { it == AudioManager.MODE_IN_CALL || it == AudioManager.MODE_IN_COMMUNICATION }
+    }
+
+    private suspend fun waitWhileInCall(untilMs: Long) {
+        while (SystemClock.elapsedRealtime() < untilMs && inCall()) delay(500)
     }
 
     private suspend fun waitUntil(untilMs: Long) {

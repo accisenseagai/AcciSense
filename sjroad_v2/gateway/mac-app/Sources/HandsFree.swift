@@ -45,8 +45,9 @@ final class HandsFree: NSObject, ObservableObject, IOBluetoothHandsFreeDeviceDel
 
     func refreshPhones() {
         let paired = (IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice]) ?? []
+        var seen = Set<String>()   // macOS can list the same phone twice
         phones = paired.compactMap { d in
-            guard let address = d.addressString else { return nil }
+            guard let address = d.addressString, seen.insert(address).inserted else { return nil }
             return PairedPhone(id: address, name: d.name ?? address)
         }
         if selected.isEmpty, let first = phones.first { selected = first.id }
@@ -57,6 +58,7 @@ final class HandsFree: NSObject, ObservableObject, IOBluetoothHandsFreeDeviceDel
         retry?.invalidate()
         guard !selected.isEmpty, let phone = IOBluetoothDevice(addressString: selected) else {
             status = "Pick the gateway phone (pair it with this Mac in System Settings > Bluetooth first)"
+            Diagnostics.send("hf_connect", ["ok": false, "why": selected.isEmpty ? "no phone picked" : "macOS does not know the address \(selected)"])
             return
         }
         device?.disconnect()

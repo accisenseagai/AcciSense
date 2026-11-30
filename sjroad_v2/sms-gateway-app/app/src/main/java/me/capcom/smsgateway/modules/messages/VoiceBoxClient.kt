@@ -29,16 +29,22 @@ object VoiceBoxClient {
     }
 
     /** Asks the voice box to read [text] for [seconds]. Returns null when it said OK, otherwise why not. */
-    fun speak(rawUrl: String, token: String, text: String, seconds: Long): String? {
+    fun speak(rawUrl: String, token: String, text: String, seconds: Long): String? =
+        post(rawUrl, token, "/speak", JSONObject().put("text", text).put("seconds", seconds).toString())
+
+    /** Tells the voice box the call is over, so it stops reading. */
+    fun stop(rawUrl: String, token: String): String? = post(rawUrl, token, "/stop", "")
+
+    private fun post(rawUrl: String, token: String, path: String, json: String): String? {
         val url = normalize(rawUrl)
         if (url.isEmpty()) return "no voice box address set"
         val uri = URI(url)
-        val body = JSONObject().put("text", text).put("seconds", seconds).toString().toByteArray(Charsets.UTF_8)
+        val body = json.toByteArray(Charsets.UTF_8)
         return try {
             Socket().use { socket ->
                 socket.connect(InetSocketAddress(uri.host, uri.port), 4_000)
                 socket.soTimeout = 4_000
-                val head = "POST /speak HTTP/1.1\r\n" +
+                val head = "POST $path HTTP/1.1\r\n" +
                         "Host: ${uri.host}:${uri.port}\r\n" +
                         "Content-Type: application/json\r\n" +
                         "Authorization: Bearer ${token.trim()}\r\n" +

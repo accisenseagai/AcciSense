@@ -35,10 +35,11 @@ func parseSpeakRequest(_ raw: String, token: String) -> (Int, SpeakRequest?) {
     let parts = (lines.first ?? "").split(separator: " ")
     guard parts.count >= 2 else { return (400, nil) }
     if parts[0] == "GET" { return (200, nil) }
-    guard parts[0] == "POST", parts[1] == "/speak" else { return (404, nil) }
+    guard parts[0] == "POST", parts[1] == "/speak" || parts[1] == "/stop" else { return (404, nil) }
     let auth = lines.dropFirst().first { $0.lowercased().hasPrefix("authorization:") }
         .map { String($0.dropFirst("authorization:".count)).trimmingCharacters(in: .whitespaces) } ?? ""
     guard !token.isEmpty, auth == "Bearer \(token)" else { return (401, nil) }
+    if parts[1] == "/stop" { return (200, SpeakRequest(text: "", seconds: 0)) }   // the call ended: stop reading
     guard let data = String(raw[headEnd.upperBound...]).data(using: .utf8),
           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
           let text = (json["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty
@@ -83,6 +84,9 @@ func voiceBoxSelfTest() -> Int32 {
     check(parseSpeakRequest(good, token: "other").0 == 401, "wrong code")
     check(parseSpeakRequest("GET / HTTP/1.1\r\n\r\n", token: "abc12345").0 == 200, "status check")
     check(parseSpeakRequest("POST /speak HTTP/1.1\r\nAuthorization: Bearer abc12345\r\n\r\n{}", token: "abc12345").0 == 400, "empty text")
+    let stop = parseSpeakRequest("POST /stop HTTP/1.1\r\nAuthorization: Bearer abc12345\r\nContent-Length: 0\r\n\r\n", token: "abc12345")
+    check(stop.0 == 200 && stop.1 == SpeakRequest(text: "", seconds: 0), "stop request")
+    check(parseSpeakRequest("POST /stop HTTP/1.1\r\nContent-Length: 0\r\n\r\n", token: "abc12345").0 == 401, "stop needs the code")
     return failed
 }
 
@@ -183,7 +187,11 @@ final class VoiceBox: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
             let body = code == 200 ? "AcciSense voice box: ok" : code == 401 ? "wrong access code" : "bad request"
             let reply = "HTTP/1.1 \(code) \(code == 200 ? "OK" : "Error")\r\nContent-Type: text/plain\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
             conn.send(content: Data(reply.utf8), completion: .contentProcessed { _ in conn.cancel() })
-            if let request { DispatchQueue.main.async { self.speak(request.text, seconds: request.seconds, from: "phone") } }
+            if let request {
+                DispatchQueue.main.async {
+                    if request.text.isEmpty { self.stopReading() } else { self.speak(request.text, seconds: request.seconds, from: "phone") }
+                }
+            }
         }
     }
 
@@ -195,6 +203,14 @@ final class VoiceBox: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
         lastCall = "Last alert read at \(DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .medium)), for \(seconds) s"
         synth.stopSpeaking(at: .immediate)
         sayOnce()
+    }
+
+    /// The call ended: stop now instead of reading on until the time the phone first asked for.
+    func stopReading() {
+        until = .distantPast
+        synth.stopSpeaking(at: .immediate)
+        lastCall += " (stopped when the call ended)"
+        Diagnostics.send("voicebox_stop")
     }
 
     private func sayOnce() {
