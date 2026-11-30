@@ -86,22 +86,10 @@ internal class CallVoice(
      */
     private suspend fun askComputer(text: String, untilMs: Long): Boolean = withContext(Dispatchers.IO) {
         if (boxUrl.isBlank()) return@withContext false
-        try {
-            val seconds = ((untilMs - SystemClock.elapsedRealtime()) / 1000).coerceAtLeast(5)
-            val conn = URL(boxUrl.trimEnd('/') + "/speak").openConnection() as HttpURLConnection
-            conn.requestMethod = "POST"
-            conn.connectTimeout = 4_000
-            conn.readTimeout = 4_000
-            conn.doOutput = true
-            conn.setRequestProperty("Content-Type", "application/json")
-            conn.setRequestProperty("Authorization", "Bearer $boxToken")
-            conn.outputStream.use { it.write(JSONObject().put("text", text).put("seconds", seconds).toString().toByteArray()) }
-            val ok = conn.responseCode == 200
-            conn.disconnect()
-            ok
-        } catch (_: Throwable) {
-            false
-        }
+        val seconds = ((untilMs - SystemClock.elapsedRealtime()) / 1000).coerceAtLeast(5)
+        val problem = VoiceBoxClient.speak(boxUrl, boxToken, text, seconds)
+        if (problem != null) android.util.Log.w("CallVoice", "voice box: $problem")
+        problem == null
     }
 
     private suspend fun waitUntil(untilMs: Long) {

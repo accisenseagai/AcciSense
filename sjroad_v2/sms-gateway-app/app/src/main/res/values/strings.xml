@@ -255,4 +255,9 @@
     <string name="msg_group_history">History</string>
     <string name="msg_history_title">Delete sent messages after (days)</string>
     <string name="hidden_value_set">Set (hidden)</string>
+    <string name="voice_box_test_title">Test voice box</string>
+    <string name="voice_box_test_summary">The computer reads a short test sentence (no call is made)</string>
+    <string name="voice_box_testing">Asking the voice box…</string>
+    <string name="voice_box_test_ok">The voice box answered: it is reading the test sentence now</string>
+    <string name="voice_box_test_failed">Voice box test failed: %1$s</string>
 </resources>

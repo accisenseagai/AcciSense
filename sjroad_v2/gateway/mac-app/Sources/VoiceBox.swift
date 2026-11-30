@@ -47,6 +47,12 @@ func parseSpeakRequest(_ raw: String, token: String) -> (Int, SpeakRequest?) {
     return (200, SpeakRequest(text: String(text.prefix(1000)), seconds: seconds))
 }
 
+/// A Tailscale address (100.64.0.0/10) as text.
+func isTailscaleAddress(_ ip: String) -> Bool {
+    let p = ip.split(separator: ".").compactMap { UInt32($0) }
+    return p.count == 4 && isTailscaleIPv4(p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3])
+}
+
 /// This Mac's IPv4 addresses (Wi-Fi, Ethernet, Tailscale), for the phone app's "Voice box address".
 func localIPv4() -> [String] {
     var out = Set<String>()
@@ -201,9 +207,13 @@ struct VoiceBoxCard: View {
                 .font(.system(size: 11)).foregroundColor(.muted).fixedSize(horizontal: false, vertical: true)
             if box.enabled {
                 Text(box.status).font(.system(size: 12)).foregroundColor(.muted)
-                Text("Voice box address (one of these):").font(.system(size: 12)).foregroundColor(.muted)
-                ForEach(localIPv4(), id: \.self) { ip in
-                    Text("http://\(ip):\(voiceBoxPort)").font(.system(size: 13, design: .monospaced)).textSelection(.enabled).foregroundColor(.ink)
+                Text("Voice box address: type the Wi-Fi one into the phone, exactly as shown").font(.system(size: 12)).foregroundColor(.muted)
+                // verbatim: a number in a SwiftUI Text is otherwise shown with a thousands separator ("8,766")
+                ForEach(localIPv4().sorted { (isTailscaleAddress($0) ? 1 : 0, $0) < (isTailscaleAddress($1) ? 1 : 0, $1) }, id: \.self) { ip in
+                    HStack(spacing: 8) {
+                        Text(verbatim: "http://\(ip):\(voiceBoxPort)").font(.system(size: 13, design: .monospaced)).textSelection(.enabled).foregroundColor(.ink)
+                        Text(isTailscaleAddress(ip) ? "Tailscale (only if the phone has Tailscale)" : "Wi-Fi / local network").font(.system(size: 11)).foregroundColor(.muted)
+                    }
                 }
                 HStack {
                     Text("Access code").font(.system(size: 12)).foregroundColor(.muted)
@@ -216,8 +226,10 @@ struct VoiceBoxCard: View {
                 }
                 .padding(10)
                 .background(RoundedRectangle(cornerRadius: 10).fill(Color.field))
-                Text("On the phone: AcciSense Gateway › Settings › Messages › How calls play the spoken alert › Audio cable from a computer; then enter an address above and the access code. Use the address on the same Wi-Fi as the phone. Set this Mac's sound output to the headphone jack and start at about 25% volume: a microphone input is far more sensitive than headphones.")
+                Text("On the phone: AcciSense Gateway › Settings › Texts and calls › Spoken calls: set \"How calls play the spoken alert\" to \"Audio cable from a computer\", enter the Wi-Fi address above and the access code, then tap \"Test voice box\". The phone and this Mac must be on the same Wi-Fi.")
                     .font(.system(size: 11)).foregroundColor(.muted).fixedSize(horizontal: false, vertical: true)
+                Text("Volume: set this Mac's sound output to the headphone jack and start at 5-10%. If the phone changes its volume or opens Google Assistant, Gemini or Alexa when this Mac speaks, the signal is too strong: the phone takes it for headset button presses. Turn the Mac down, or put a line-to-microphone attenuator in the cable.")
+                    .font(.system(size: 11)).foregroundColor(.warn).fixedSize(horizontal: false, vertical: true)
                 if !box.lastCall.isEmpty {
                     Text(box.lastCall).font(.system(size: 11)).foregroundColor(.good)
                 }

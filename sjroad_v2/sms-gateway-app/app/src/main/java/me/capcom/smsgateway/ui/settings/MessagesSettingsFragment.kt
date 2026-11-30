@@ -34,6 +34,11 @@ class MessagesSettingsFragment : BasePreferenceFragment() {
     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
         setPreferencesFromResource(R.xml.messages_preferences, rootKey)
         labelSims()
+        // the voice box address is stored cleaned up: "192.168.1.8:8,766" -> "http://192.168.1.8:8766"
+        findPreference<EditTextPreference>("messages.voice_box_url")?.setOnPreferenceChangeListener { pref, value ->
+            (pref as EditTextPreference).text = me.capcom.smsgateway.modules.messages.VoiceBoxClient.normalize(value as String)
+            false
+        }
         // the voice box access code is a secret: never shown on screen
         findPreference<EditTextPreference>("messages.voice_box_token")?.summaryProvider =
             Preference.SummaryProvider<EditTextPreference> { p ->
@@ -53,6 +58,31 @@ class MessagesSettingsFragment : BasePreferenceFragment() {
                 else -> "SIM ${slot + 1} (not in this phone)"
             }
         }.toTypedArray()
+    }
+
+    override fun onPreferenceTreeClick(preference: Preference): Boolean {
+        if (preference.key == "transient.voice_box_test") {
+            val prefs = preferenceManager.sharedPreferences
+            val url = prefs?.getString("messages.voice_box_url", "").orEmpty()
+            val token = prefs?.getString("messages.voice_box_token", "").orEmpty()
+            showToast(R.string.voice_box_testing)
+            val appContext = requireContext().applicationContext
+            Thread {
+                val problem = me.capcom.smsgateway.modules.messages.VoiceBoxClient.speak(
+                    url, token, "This is an AcciSense voice box test from the gateway phone.", 6
+                )
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    android.widget.Toast.makeText(
+                        appContext,
+                        if (problem == null) appContext.getString(R.string.voice_box_test_ok)
+                        else appContext.getString(R.string.voice_box_test_failed, problem),
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                }
+            }.start()
+            return true
+        }
+        return super.onPreferenceTreeClick(preference)
     }
 
     override fun onDisplayPreferenceDialog(preference: Preference) {

@@ -32,6 +32,12 @@
             app:icon="@drawable/ic_token"
             app:key="messages.voice_box_token"
             app:title="@string/voice_box_token_title" />
+        <Preference
+            app:icon="@drawable/ic_send"
+            app:key="transient.voice_box_test"
+            app:persistent="false"
+            app:summary="@string/voice_box_test_summary"
+            app:title="@string/voice_box_test_title" />
     </PreferenceCategory>
 
     <PreferenceCategory app:title="@string/msg_group_history">
