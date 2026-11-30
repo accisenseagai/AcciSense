@@ -198,7 +198,7 @@
     return `<aside class="sidebar" id="sidebar">
       <button class="brand" data-page="dashboard" aria-label="AcciSense dashboard"><img class="brand-logo" src="src/assets/accisense-logo-cropped.png" alt=""/><span class="brand-name">Acci<span>Sense</span></span><span class="brand-caption">Every second seen, every life matters.</span></button>
       <div class="workspace-label">Workspace <button class="icon-button tiny" data-action="workspace-menu" aria-label="Workspace options">${icon("chevron", 13)}</button></div>
-      <nav class="primary-nav" aria-label="Main navigation"><span class="nav-indicator" aria-hidden="true"></span>${items.map(([page, glyph, label]) => `<button class="nav-link ${state.page === page ? "active" : ""}" data-page="${page}" ${state.page === page ? 'aria-current="page"' : ""}>${icon(glyph, 18)}<span>${label}</span>${page === "logs" ? `<span class="nav-count">${state.incidents.length}</span>${state.notifications.some((n) => n.unread) ? '<span class="alert-dot nav-alert-dot" title="New incidents" aria-label="New incidents"></span>' : ""}` : ""}</button>`).join("")}</nav>
+      <nav class="primary-nav" aria-label="Main navigation"><span class="nav-indicator" aria-hidden="true"></span>${items.map(([page, glyph, label]) => `<button class="nav-link ${state.page === page ? "active" : ""}" data-page="${page}" ${state.page === page ? 'aria-current="page"' : ""}>${icon(glyph, 18)}<span>${label}</span>${page === "logs" ? `<span class="nav-count">${state.incidents.length}</span>` : ""}</button>`).join("")}</nav>
       <div class="sidebar-bottom">
         ${themeSwitch()}
         ${window.ACCISENSE_DATA?.enabled ? `<button class="sidebar-logout" data-action="sign-out">${icon("logout", 17)}<span>Log out</span></button>` : ""}
@@ -2508,13 +2508,7 @@
     safeStore.set("seenIncidents", [...seen].filter((id) => getIncident(id)));   // only ids still loaded: the list stays small
     syncTitle();
   }
-  const syncTitle = () => {
-    const unread = state.notifications.filter((n) => n.unread).length;
-    document.title = unread ? `(${unread}) ${APP_TITLE}` : APP_TITLE;
-    const link = $('.nav-link[data-page="logs"]');   // the sidebar's red dot follows without a redraw
-    if (link && !unread) $(".nav-alert-dot", link)?.remove();
-    else if (link && unread && !$(".nav-alert-dot", link)) link.insertAdjacentHTML("beforeend", '<span class="alert-dot nav-alert-dot" title="New incidents" aria-label="New incidents"></span>');
-  };
+  const syncTitle = () => { const unread = state.notifications.filter((n) => n.unread).length; document.title = unread ? `(${unread}) ${APP_TITLE}` : APP_TITLE; };
   function syncIncidentFeed() {
     if (!safeStore.get("seenIncidents", null)) safeStore.set("seenIncidents", state.incidents.map((i) => i.id));   // first visit: nothing is new yet
     const seen = new Set(safeStore.get("seenIncidents", []));
