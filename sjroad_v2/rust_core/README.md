@@ -27,6 +27,11 @@ Watch the whole scanner work (every camera's AI view tiled in one window, q to q
 venv\Scripts\python rust_core\pipeline.py A=test_videos\test_video_1.mp4 B=test_videos\test_video_6.mp4 C=test_videos\test_video_2.mp4 --show --no-clips --no-sound
 ```
 
+Video files play in real time like a camera, so a frame the GPU is too slow for is skipped. To check every frame instead
+(like `detect_accidents.py --no-show`, on the video's own clock, no rate cap), add `--every-frame`. One camera,
+RTX 3050: test_video_1 27.5 fps (22.4 in real-time mode), test_video_4 and test_video_6 25.5 fps, 0 frames skipped,
+all crashes caught (test_video_4's motorcycle crash is missed below ~30 fps of video). Live cameras are unaffected.
+
 GNU Rust toolchain: keep `C:\msys64\ucrt64\bin` on PATH. Scheduler tests:
 `rustc --edition 2021 --test src/sched.rs -o target/sched_test.exe && target\sched_test.exe`
 

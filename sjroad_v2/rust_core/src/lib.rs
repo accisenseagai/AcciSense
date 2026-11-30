@@ -40,6 +40,10 @@ struct Slot {
     status: String,
     priority: u8,
     last_served: Option<Instant>,
+    /// Some(fps): a file read frame by frame: the reader waits until its frame is taken (nothing dropped) and frame
+    /// times are video time (start + frame number / fps), so the engine sees the video's own speeds.
+    every: Option<f64>,
+    start: f64,
 }
 
 struct Shared {
@@ -114,6 +118,9 @@ fn run_camera(shared: Arc<Shared>, name: String, args: Vec<String>, len: usize, 
                         set_status(&shared, &name, "live");
                     }
                     let mut slots = shared.slots.lock().unwrap();
+                    while slots.get(&name).is_some_and(|s| s.every.is_some() && s.latest.is_some()) && !stop.load(Ordering::Relaxed) {
+                        slots = shared.fresh.wait_timeout(slots, Duration::from_millis(50)).unwrap().0;
+                    }
                     let Some(s) = slots.get_mut(&name) else { break };
                     if s.latest.is_some() {
                         s.dropped += 1; // the scheduler did not take the previous one in time: only the newest counts
@@ -121,7 +128,11 @@ fn run_camera(shared: Arc<Shared>, name: String, args: Vec<String>, len: usize, 
                     let seq = s.next_seq;
                     s.next_seq += 1;
                     s.received += 1;
-                    s.latest = Some(Frame { seq, at: now(), data: std::mem::replace(&mut buf, vec![0u8; len]) });
+                    let at = match s.every {
+                        Some(fps) => s.start + seq as f64 / fps,
+                        None => now(),
+                    };
+                    s.latest = Some(Frame { seq, at, data: std::mem::replace(&mut buf, vec![0u8; len]) });
                     drop(slots);
                     shared.fresh.notify_all();
                 }
@@ -187,9 +198,14 @@ impl StreamManager {
     }
 
     /// Starts reading a camera (rtsp://...) or a video file. Files play at real time and loop by default, so they
-    /// stand in for cameras in tests.
-    #[pyo3(signature = (name, source, width=1280, height=720, realtime=true, loop_file=true, hwaccel=false))]
-    fn add(&mut self, name: String, source: String, width: usize, height: usize, realtime: bool, loop_file: bool, hwaccel: bool) -> PyResult<()> {
+    /// stand in for cameras in tests. realtime=False with the file's fps: every frame, as fast as they are taken.
+    #[pyo3(signature = (name, source, width=1280, height=720, realtime=true, loop_file=true, hwaccel=false, fps=0.0))]
+    #[allow(clippy::too_many_arguments)]
+    fn add(&mut self, name: String, source: String, width: usize, height: usize, realtime: bool, loop_file: bool, hwaccel: bool, fps: f64) -> PyResult<()> {
+        let is_file = !source.contains("://");
+        if !realtime && is_file && fps <= 0.0 {
+            return Err(PyValueError::new_err("a file read frame by frame (realtime=False) needs its fps"));
+        }
         if self.cameras.contains_key(&name) {
             return Err(PyValueError::new_err(format!("camera {name} is already added")));
         }
@@ -199,6 +215,7 @@ impl StreamManager {
         self.shared.slots.lock().unwrap().insert(name.clone(), Slot {
             width, height, latest: None, next_seq: 0, received: 0, served: 0, dropped: 0, reconnects: 0,
             status: "starting".into(), priority: 0, last_served: None,
+            every: if !realtime && is_file { Some(fps) } else { None }, start: now(),
         });
         let stop = Arc::new(AtomicBool::new(false));
         let child = Arc::new(Mutex::new(None));
@@ -258,16 +275,18 @@ impl StreamManager {
                 let full = max_batch.max(1).min(names.len());
                 let gather = *gather_until.get_or_insert_with(|| Instant::now() + Duration::from_millis(gather_ms));
                 if !chosen.is_empty() && (chosen.len() >= full || Instant::now() >= gather || Instant::now() >= deadline) {
-                    return chosen
+                    let got: Vec<_> = chosen
                         .into_iter()
                         .map(|i| {
                             let s = slots.get_mut(&names[i]).expect("listed camera");
-                            let f = s.latest.take().expect("fresh frame");
+                            let f = s.latest.take().expect("fresh frame"); // a frame-by-frame reader waits for this
                             s.served += 1;
                             s.last_served = Some(Instant::now());
                             (names[i].clone(), f.seq, f.at, s.height, s.width, f.data)
                         })
                         .collect();
+                    shared.fresh.notify_all(); // wakes a frame-by-frame reader waiting for its frame to be taken
+                    return got;
                 }
                 if chosen.is_empty() {
                     gather_until = None; // the gathering window starts when the first frame is ready

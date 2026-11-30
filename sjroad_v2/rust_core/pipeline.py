@@ -282,10 +282,14 @@ def main():
     ap.add_argument("--publish", action="append", default=[], metavar="CAM=rtsp://...",
                     help="stream this camera's AI view live to an RTSP server (repeat per camera)")
     ap.add_argument("--hwaccel", action="store_true", help="decode on the GPU (NVDEC)")
+    ap.add_argument("--every-frame", action="store_true", help="video files: check every frame as fast as the GPU allows, "
+                    "on the video's own clock (like detect_accidents.py --no-show); no rate cap. Live cameras unaffected")
     ap.add_argument("--show", action="store_true", help="show every camera's AI view in a window (q to quit)")
     ap.add_argument("--upload", action="store_true", help="send alerts to the dashboard with the Rust uploader")
     args = ap.parse_args()
     width, height = (int(v) for v in args.size.lower().split("x"))
+    if args.every_frame:
+        args.max_fps = 0
 
     model, vopts = da.load_yolo(da.WEIGHTS, classes=da.CLASSES, conf=da.CONF, imgsz=da.IMGSZ)   # half precision on the GPU
     names = model.names
@@ -303,7 +307,8 @@ def main():
             raise SystemExit(f"give each source a camera id: CAM-001={src}")
         publish = dict(p.split("=", 1) for p in args.publish).get(name)
         cams[name] = Camera(name, url, HERE / args.folder / name, names, not args.no_clips, not args.no_sound, publish, args.show)
-        mgr.add(name, url, width=width, height=height, hwaccel=args.hwaccel)
+        fps = cv2.VideoCapture(url).get(cv2.CAP_PROP_FPS) if args.every_frame and "://" not in url else 0.0
+        mgr.add(name, url, width=width, height=height, hwaccel=args.hwaccel, realtime=not fps, fps=fps or 0.0)
     stop = threading.Event()
     if args.upload:
         if not UPLOADER.exists():
