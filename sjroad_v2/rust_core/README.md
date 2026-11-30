@@ -21,6 +21,12 @@ cd ..
 venv\Scripts\python rust_core\multicam.py test_videos\test_video_1.mp4 test_videos\test_video_2.mp4 --seconds 15
 ```
 
+Watch the whole scanner work (every camera's AI view tiled in one window, q to quit):
+
+```
+venv\Scripts\python rust_core\pipeline.py A=test_videos\test_video_1.mp4 B=test_videos\test_video_6.mp4 C=test_videos\test_video_2.mp4 --show --no-clips --no-sound
+```
+
 GNU Rust toolchain: keep `C:\msys64\ucrt64\bin` on PATH. Scheduler tests:
 `rustc --edition 2021 --test src/sched.rs -o target/sched_test.exe && target\sched_test.exe`
 

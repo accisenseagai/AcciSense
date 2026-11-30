@@ -71,7 +71,7 @@ def load_yaml(path):
 class Camera:
     """One camera's state: tracker, scene checks, Rust engine, clips, the alert being watched, run statistics."""
 
-    def __init__(self, name, source, folder, names, clips, sound=True, publish=None):
+    def __init__(self, name, source, folder, names, clips, sound=True, publish=None, show=False):
         self.name, self.source, self.folder = name, source, folder
         self.tracker = BYTETracker(IterableSimpleNamespace(**(load_yaml(check_yaml("bytetrack.yaml")) | TRACKER)))
         self.monitor = da.SceneMonitor()
@@ -86,7 +86,8 @@ class Camera:
         self.sound = da.SoundMonitor(source, True) if sound and live else None    # a file has no wall-clock sound timeline
         self.publisher = da.LivePublisher(publish) if publish and shutil.which("ffmpeg") else None
         self.clip_jobs = queue.Queue()
-        if self.clips or self.publisher:
+        self.show, self.last_view = show, None
+        if self.clips or self.publisher or self.show:
             self.clip_thread = threading.Thread(target=self._clip_worker, daemon=True)
             self.clip_thread.start()
         self.incident = None
@@ -108,8 +109,10 @@ class Camera:
 
     def ai_view(self, ts, frame, marks, cond):
         """Queue the AI view of this frame (for the AI-vision clip and the live stream). marks: (box, id, damage)."""
-        if not (self.clips or self.publisher):
+        if not (self.clips or self.publisher or self.show):
             return
+        if not (self.clips or self.publisher) and self.clip_jobs.qsize() > 4:
+            return          # window only: skip a frame rather than let the queue fill memory
         inc = self.incident
         banner = None
         if inc and ts - inc["start"] <= da.INCIDENT_WATCH_S:
@@ -122,9 +125,11 @@ class Camera:
             self.clips.add(ts, view, "ai")
         if self.publisher:
             self.publisher.add(view)
+        if self.show:
+            self.last_view = view
 
     def close_clips(self):
-        if self.clips or self.publisher:
+        if self.clips or self.publisher or self.show:
             self.clip_jobs.put(None)
             self.clip_thread.join()
         if self.clips:
@@ -133,6 +138,29 @@ class Camera:
             self.publisher.close()
         if self.sound:
             self.sound.proc.kill()
+
+
+def show_views(cams, every=0.05):
+    """Tile every camera's newest AI view in one window (2 per row). False when the window was closed or q pressed."""
+    now = time.time()
+    if now - show_views.last < every:
+        return True
+    show_views.last = now
+    tiles = []
+    for cam in cams.values():
+        v = cam.last_view
+        v = np.zeros((360, 640, 3), np.uint8) if v is None else cv2.resize(v, (640, 360))
+        cv2.putText(v, cam.name, (10, 350), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
+        tiles.append(v)
+    if len(tiles) > 1 and len(tiles) % 2:
+        tiles.append(np.zeros_like(tiles[0]))
+    rows = [np.hstack(tiles[i:i + 2]) for i in range(0, len(tiles), 2)] if len(tiles) > 1 else tiles
+    cv2.imshow("AcciSense (Rust pipeline) - q to quit", np.vstack(rows))
+    key = cv2.waitKey(1) & 0xFF
+    return key != ord("q") and cv2.getWindowProperty("AcciSense (Rust pipeline) - q to quit", cv2.WND_PROP_VISIBLE) >= 1
+
+
+show_views.last = 0.0
 
 
 def draw_view(frame, marks, cond, banner, verifying):
@@ -254,6 +282,7 @@ def main():
     ap.add_argument("--publish", action="append", default=[], metavar="CAM=rtsp://...",
                     help="stream this camera's AI view live to an RTSP server (repeat per camera)")
     ap.add_argument("--hwaccel", action="store_true", help="decode on the GPU (NVDEC)")
+    ap.add_argument("--show", action="store_true", help="show every camera's AI view in a window (q to quit)")
     ap.add_argument("--upload", action="store_true", help="send alerts to the dashboard with the Rust uploader")
     args = ap.parse_args()
     width, height = (int(v) for v in args.size.lower().split("x"))
@@ -273,7 +302,7 @@ def main():
         if not sep:
             raise SystemExit(f"give each source a camera id: CAM-001={src}")
         publish = dict(p.split("=", 1) for p in args.publish).get(name)
-        cams[name] = Camera(name, url, HERE / args.folder / name, names, not args.no_clips, not args.no_sound, publish)
+        cams[name] = Camera(name, url, HERE / args.folder / name, names, not args.no_clips, not args.no_sound, publish, args.show)
         mgr.add(name, url, width=width, height=height, hwaccel=args.hwaccel)
     stop = threading.Event()
     if args.upload:
@@ -341,12 +370,16 @@ def main():
                 handle_alerts(cam, found, ts, frame, sev_model, look)
                 cam.ai_view(ts, frame, marks[i], cond)
                 done += 1
+            if args.show and not show_views(cams):
+                break
     except KeyboardInterrupt:
         pass
     elapsed = time.time() - start
     stats = mgr.stats()
     mgr.close()
     stop.set()
+    if args.show:
+        cv2.destroyAllWindows()
     for cam in cams.values():
         cam.close_clips()
         da.save_final(cam.folder, cam.incident)
