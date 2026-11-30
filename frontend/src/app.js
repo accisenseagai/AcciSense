@@ -188,14 +188,13 @@
 
   function sidebar() {
     const items = [
-      ["dashboard", "grid", "Dashboard"], ["footage", "camera", "Footage"], ["maps", "pin", "Maps"], ["logs", "list", "Incident logs"], ["settings", "settings", "Settings"]
+      ["dashboard", "grid", "Dashboard"], ["footage", "camera", "Footage"], ["maps", "pin", "Maps"], ["logs", "list", "Incident logs"], ["system", "monitor", "System status"], ["settings", "settings", "Settings"]
     ];
     return `<aside class="sidebar" id="sidebar">
       <button class="brand" data-page="dashboard" aria-label="AcciSense dashboard"><img class="brand-logo" src="src/assets/accisense-logo-cropped.png" alt=""/><span class="brand-name">Acci<span>Sense</span></span><span class="brand-caption">Every second seen, every life matters.</span></button>
       <div class="workspace-label">Workspace <button class="icon-button tiny" data-action="workspace-menu" aria-label="Workspace options">${icon("chevron", 13)}</button></div>
       <nav class="primary-nav" aria-label="Main navigation"><span class="nav-indicator" aria-hidden="true"></span>${items.map(([page, glyph, label]) => `<button class="nav-link ${state.page === page ? "active" : ""}" data-page="${page}" ${state.page === page ? 'aria-current="page"' : ""}>${icon(glyph, 18)}<span>${label}</span>${page === "logs" ? `<span class="nav-count">${state.incidents.length}</span>` : ""}</button>`).join("")}</nav>
       <div class="sidebar-bottom">
-        ${systemPanel()}
         ${themeSwitch()}
         ${window.ACCISENSE_DATA?.enabled ? `<button class="sidebar-logout" data-action="sign-out">${icon("logout", 17)}<span>Log out</span></button>` : ""}
       </div>
@@ -442,30 +441,44 @@
         <div class="panel activity-panel"><div class="panel-header"><div class="panel-title-wrap"><span class="panel-title-icon purple-icon">${icon("clock", 17)}</span><h2>Recent activity</h2></div><button class="icon-button" data-action="activity-details" aria-label="Activity details">${icon("more", 16)}</button></div><div class="timeline-list">${activityItems().map((event) => `<div class="timeline-item"><span class="timeline-icon ${event.kind}">${icon(event.kind === "incident" ? "alert" : event.kind === "camera" ? "camera" : event.kind === "relayed" ? "check" : "shield", 14)}</span><span><strong>${escapeHtml(event.text)}</strong><small>${escapeHtml(event.time)} <i>·</i> ${isLive() ? "Detector note" : "Fixture activity"}</small></span></div>`).join("")}</div><button class="panel-full-link" data-action="activity-details">Activity details ${icon("arrow", 14)}</button></div></section>`;
   }
 
-  // ===== System status (sidebar): the camera gateway PC's CPU, RAM, GPU and VRAM, which the gateway writes every
-  // 10 s (alert_settings.stream_gateway_stats); re-read every 10 s =====
-  function systemPanel() {
-    if (!isLive() || !state.alertSettings) return '<div id="system-panel" hidden></div>';   // filled in once settings load
-    const st = state.alertSettings.stream_gateway_stats;
+  // ===== System status page: one card per server AcciSense runs on, with its CPU, RAM, GPU and VRAM. Today the camera
+  // gateway PC, which writes alert_settings.stream_gateway_stats every 10 s; a new server is one more entry in
+  // servers(). Re-read every 10 s while the page is open. =====
+  function servers() {
+    const s = state.alertSettings;
+    return [
+      { id: "gateway", name: "Camera gateway PC", role: "Relays the cameras to the dashboard and runs the accident AI", glyph: "camera", stats: s?.stream_gateway_stats }
+    ];
+  }
+  function serverCard(server) {
+    const st = server.stats;
     const at = st?.at ? new Date(st.at) : null;
     const age = at ? Math.max(0, Math.round((Date.now() - at.getTime()) / 1000)) : null;
     const fresh = age != null && age < 60;
     const gb = (mb) => (Number(mb) / 1024).toFixed(1);
     const pct = (used, total) => (total ? Math.round((used / total) * 100) : null);
     const meters = [
-      ["CPU", st?.cpu ? Math.round(st.cpu.percent) : null, "Processor load"],
+      ["CPU", st?.cpu ? Math.round(st.cpu.percent) : null, st?.cpu ? "Processor load" : "Not reported yet"],
       ["RAM", st?.ram ? pct(st.ram.used_mb, st.ram.total_mb) : null, st?.ram ? `${gb(st.ram.used_mb)} of ${gb(st.ram.total_mb)} GB` : "Not reported"],
       ["GPU", st?.gpu ? Math.round(st.gpu.percent) : null, st?.gpu?.name || "No NVIDIA GPU found"],
       ["VRAM", st?.gpu ? pct(st.gpu.used_mb, st.gpu.total_mb) : null, st?.gpu ? `${gb(st.gpu.used_mb)} of ${gb(st.gpu.total_mb)} GB` : "No NVIDIA GPU found"]
     ];
     const tone = (v) => (v == null ? "none" : v >= 90 ? "red" : v >= 70 ? "amber" : "green");
-    const [dot, text] = !at ? ["maintenance", "Waiting for gateway"]
-      : fresh ? ["online", age < 5 ? "Live" : `${age} s ago`]
-      : ["offline", `Offline · ${at.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}`];
-    return `<section class="sidebar-system ${fresh ? "" : "is-stale"}" id="system-panel" aria-label="Camera gateway PC usage" title="The camera gateway PC that relays the cameras and runs the AI">
-      <div class="sidebar-system-head"><span>System status</span><span class="sidebar-system-state"><i class="status-dot ${dot}"></i>${escapeHtml(text)}</span></div>
-      ${meters.map(([label, value, note]) => `<div class="sidebar-meter tone-${tone(value)}" role="meter" aria-label="${label}: ${escapeHtml(note)}" aria-valuemin="0" aria-valuemax="100" ${value != null ? `aria-valuenow="${value}"` : ""} title="${escapeHtml(`${label}: ${note}`)}"><span>${label}</span><span class="sidebar-meter-bar"><i style="--share:${value ?? 0}%"></i></span><b>${value != null ? `${value}%` : "—"}</b></div>`).join("")}
+    const when = at?.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    const [dot, text] = !at ? ["maintenance", "Waiting for its first report"] : fresh ? ["online", "Online"] : ["offline", "Offline"];
+    return `<section class="panel server-card ${fresh ? "" : "is-stale"}" aria-label="${escapeHtml(server.name)}">
+      <div class="panel-header"><div class="panel-title-wrap"><span class="panel-title-icon blue-icon">${icon(server.glyph, 17)}</span><div><h2>${escapeHtml(server.name)}</h2><p>${escapeHtml(server.role)}</p></div></div><span class="integration-state"><i class="status-dot ${dot}"></i>${text}</span></div>
+      <div class="system-meters">${meters.map(([label, value, note]) => `<div class="system-meter tone-${tone(value)}" role="meter" aria-label="${label}: ${escapeHtml(note)}" aria-valuemin="0" aria-valuemax="100" ${value != null ? `aria-valuenow="${value}"` : ""}><div class="system-meter-top"><span>${label}</span><strong>${value != null ? `${value}%` : "—"}</strong></div><span class="system-meter-bar"><i style="--share:${value ?? 0}%"></i></span><small title="${escapeHtml(note)}">${escapeHtml(note)}</small></div>`).join("")}</div>
+      <div class="panel-foot"><span>${at ? `Last report ${escapeHtml(when)}${fresh ? ` · ${age < 5 ? "just now" : `${age} s ago`}` : ""}` : "It reports here every 10 seconds while it runs."}</span></div>
     </section>`;
+  }
+  function serverList() {
+    if (!isLive() || !state.alertSettings) return `<div class="empty-state"><span class="empty-icon">${icon("monitor", 20)}</span><strong>No servers to show</strong><small>Sign in to the live workspace: servers report their usage there.</small></div>`;
+    return servers().map(serverCard).join("");
+  }
+  function systemPage() {
+    const action = isLive() ? `<button class="button button-secondary" data-action="refresh-system">${icon("refresh", 15)} Refresh</button>` : "";
+    return `${pageHeading("System status", action)}<p class="page-lead">Usage of the computers AcciSense runs on. Bars turn amber at 70% and red at 90%.</p><div class="server-list" id="server-list">${serverList()}</div>`;
   }
   let statsTimer = null;
   async function refreshSystem() {
@@ -473,10 +486,10 @@
     try {
       const rows = await window.ACCISENSE_DATA.write("GET", "alert_settings", "?select=stream_gateway_stats&id=eq.1");
       if (rows?.[0]) state.alertSettings.stream_gateway_stats = rows[0].stream_gateway_stats;
-    } catch { /* keep the last values; the panel shows how old they are */ }
+    } catch { /* keep the last values; each card shows how old they are */ }
     drawSystem();
   }
-  function drawSystem() { const panel = $("#system-panel"); if (panel) panel.outerHTML = systemPanel(); }
+  function drawSystem() { const list = $("#server-list"); if (list && state.page === "system") list.innerHTML = serverList(); }
   function startStats() { if (statsTimer || !isLive()) return; statsTimer = setInterval(refreshSystem, 10000); }
   function stopStats() { clearInterval(statsTimer); statsTimer = null; }
 
@@ -1554,7 +1567,7 @@
     if (!content) return;
     content.classList.remove("page-in");
     stopStreams();
-    content.innerHTML = state.page === "dashboard" ? dashboardPage() : state.page === "footage" ? footagePage() : state.page === "maps" ? mapsPage() : state.page === "logs" ? logsPage() : settingsPage();
+    content.innerHTML = state.page === "dashboard" ? dashboardPage() : state.page === "footage" ? footagePage() : state.page === "maps" ? mapsPage() : state.page === "logs" ? logsPage() : state.page === "system" ? systemPage() : settingsPage();
     if (state.page === "logs") renderLogTable();
     if (state.page === "maps") initMap();
     else { if (leafletMap) { leafletMap.remove(); leafletMap = null; nearestLine = null; } stopWatchingLocation(); }
@@ -1569,7 +1582,7 @@
     }
     if (isLive()) attachStreams();
     if (state.page === "footage") startPings(); else stopPings();
-    if (isLive()) startStats(); else stopStats();
+    if (state.page === "system") startStats(); else stopStats();
     if (state.page === "settings") applyResponderFilter();
     placeSegments();
     document.body.dataset.theme = state.theme;
@@ -2552,7 +2565,7 @@
   ["focusin", "click"].forEach((type) => document.addEventListener(type, (event) => { if (event.target.id === "global-search" && !event.target.value.trim()) searchSuggestions($("#search-results")); }));
 
   const PAGES = [["dashboard", "Dashboard", "home overview metrics summary", "grid"], ["footage", "Footage", "video stream camera recordings clips live", "camera"],
-    ["maps", "Incident map", "map location area responders", "pin"], ["logs", "Incident logs", "records history queue reports csv", "list"], ["settings", "Settings", "preferences options configuration", "settings"]];
+    ["maps", "Incident map", "map location area responders", "pin"], ["logs", "Incident logs", "records history queue reports csv", "list"], ["system", "System status", "servers server cpu ram memory gpu vram usage health gateway pc", "monitor"], ["settings", "Settings", "preferences options configuration", "settings"]];
   // [tab, the heading or label as shown on the page, extra words people might type, icon, short note]
   function settingsIndex() {
     const live = window.ACCISENSE_DATA?.enabled;
@@ -2711,6 +2724,7 @@ Their current password keeps working until they use the link.`)) staffAction({ a
       case "about": openModal("about"); break;
       case "workspace-menu": showToast("AcciSense workspace", "You are viewing the city monitoring workspace."); break;
       case "refresh-dashboard": refreshDashboard(); break;
+      case "refresh-system": refreshSystem(); break;
       case "open-camera": state.selectedCamera = target.dataset.camera; state.footageLive = true; setPage("footage"); break;
       case "select-camera": rememberVisit({ kind: "camera", id: target.dataset.camera }); state.selectedCamera = target.dataset.camera; state.footagePlaying = false; state.recordingClipId = null; renderPage(); break;
       case "camera-filter-status": state.cameraStatus = target.dataset.status; renderPage(); break;
