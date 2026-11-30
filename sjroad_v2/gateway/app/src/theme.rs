@@ -187,8 +187,8 @@ pub fn decode(png: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
     Some((img.into_raw(), w, h))
 }
 
-pub const LOGO: &[u8] = include_bytes!("../../../../FrontEnd (sjroad_v2)/src/assets/accisense-logo-cropped.png");
-pub const ICON: &[u8] = include_bytes!("../../../../FrontEnd (sjroad_v2)/src/assets/icon-512.png");
+pub const LOGO: &[u8] = include_bytes!("../assets/accisense-logo-cropped.png");
+pub const ICON: &[u8] = include_bytes!("../assets/icon-512.png");
 
 pub fn logo_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
     decode(LOGO).map(|(rgba, w, h)| ctx.load_texture("logo", egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba), egui::TextureOptions::LINEAR))
