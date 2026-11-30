@@ -31,6 +31,8 @@ hls: true
 hlsAddress: 127.0.0.1:8888
 hlsAllowOrigins: ["https://accisense.vercel.app", "http://localhost:5173"]
 hlsVariant: lowLatency
+hlsSegmentCount: 60          # the dashboard can rewind a live camera this far: 60 segments, each at least one keyframe
+                            # interval (2-5 s): about 2-5 minutes, ~50-100 MB of RAM per stream
 hlsEncryption: false        # the tunnel already provides HTTPS
 
 # RTSP on this PC only: the accident scanner reads each camera here, so the camera is pulled once (not once for

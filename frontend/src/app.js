@@ -13,7 +13,7 @@
   const DEFAULT_SETTINGS = {
     refreshInterval: "1 minute", defaultMap: "Traffic", realTimeAlerts: true,
     autoReports: true, videoClips: true, quietHours: false, emailAlerts: true,
-    soundAlerts: false, twoFactor: true, compactMode: false, glassUI: false, reduceMotion: false, depthUI: true, modernUI: false,
+    alertSound: true, twoFactor: true, compactMode: false, glassUI: false, reduceMotion: false, depthUI: true, modernUI: false,
     quietHoursStart: "22:00", quietHoursEnd: "07:00"
   };
 
@@ -117,6 +117,10 @@
     pause: '<path d="M8 5h3v14H8zM15 5h3v14h-3z"/>',
     volume: '<path d="M11 5 6 9H3v6h3l5 4zM15 9a5 5 0 0 1 0 6m3-9a9 9 0 0 1 0 12"/>',
     volumeOff: '<path d="M11 5 6 9H3v6h3l5 4zM16 9l5 6m0-6-5 6"/>',
+    zoomIn: '<circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4 4M10.8 8v5.6M8 10.8h5.6"/>',
+    zoomOut: '<circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4 4M8 10.8h5.6"/>',
+    record: '<circle cx="12" cy="12" r="6" fill="currentColor" stroke="none"/>',
+    recordStop: '<rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" stroke="none"/>',
     fullscreen: '<path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3"/>',
     check: '<path d="m5 12 4 4L19 6"/>',
     alert: '<path d="M10.3 3.9 2.8 17a2 2 0 0 0 1.7 3h15a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4m0 4h.01"/>',
@@ -194,7 +198,7 @@
     return `<aside class="sidebar" id="sidebar">
       <button class="brand" data-page="dashboard" aria-label="AcciSense dashboard"><img class="brand-logo" src="src/assets/accisense-logo-cropped.png" alt=""/><span class="brand-name">Acci<span>Sense</span></span><span class="brand-caption">Every second seen, every life matters.</span></button>
       <div class="workspace-label">Workspace <button class="icon-button tiny" data-action="workspace-menu" aria-label="Workspace options">${icon("chevron", 13)}</button></div>
-      <nav class="primary-nav" aria-label="Main navigation"><span class="nav-indicator" aria-hidden="true"></span>${items.map(([page, glyph, label]) => `<button class="nav-link ${state.page === page ? "active" : ""}" data-page="${page}" ${state.page === page ? 'aria-current="page"' : ""}>${icon(glyph, 18)}<span>${label}</span>${page === "logs" ? `<span class="nav-count">${state.incidents.length}</span>` : ""}</button>`).join("")}</nav>
+      <nav class="primary-nav" aria-label="Main navigation"><span class="nav-indicator" aria-hidden="true"></span>${items.map(([page, glyph, label]) => `<button class="nav-link ${state.page === page ? "active" : ""}" data-page="${page}" ${state.page === page ? 'aria-current="page"' : ""}>${icon(glyph, 18)}<span>${label}</span>${page === "logs" ? `<span class="nav-count">${state.incidents.length}</span>${state.notifications.some((n) => n.unread) ? '<span class="alert-dot nav-alert-dot" title="New incidents" aria-label="New incidents"></span>' : ""}` : ""}</button>`).join("")}</nav>
       <div class="sidebar-bottom">
         ${themeSwitch()}
         ${window.ACCISENSE_DATA?.enabled ? `<button class="sidebar-logout" data-action="sign-out">${icon("logout", 17)}<span>Log out</span></button>` : ""}
@@ -214,7 +218,7 @@
         <span class="topbar-date">${icon("calendar", 15)} <span>${new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric", year: "numeric" }).format(new Date())}</span>
         <span class="live-status ${isLive() ? "is-live" : ""}" title="${isLive() ? "Connected to Supabase: new records load by themselves" : "Showing sample data"}">${icon("broadcast", 15)}<span>${isLive() ? "Live" : "Fixture"}</span>${isLive() ? '<i class="live-pulse" aria-hidden="true"></i>' : ""}</span>
         <span class="online-count" title="${onlineLabel()}" aria-label="${onlineLabel()}"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="12" cy="8" r="4.2" fill="currentColor"/><path d="M4 21c0-4.4 3.6-7.6 8-7.6s8 3.2 8 7.6z" fill="currentColor"/></svg><b>${state.online}</b></span></span>
-        <div class="topbar-popover-wrap"><button class="notification-button ${unread ? "has-unread" : ""} ${unread > bellCount ? "ring" : ""} ${state.modal === "notifications" ? "open" : ""}" data-action="toggle-notifications" aria-label="Notifications, ${unread} unread" aria-expanded="${state.modal === "notifications"}">${icon("bell", 18)}<span class="bell-label">${unread ? `${unread > 99 ? "99+" : unread} new` : "Alerts"}</span>${unread ? `<span class="notification-badge">${unread > 99 ? "99+" : unread}</span>` : ""}</button>${state.modal === "notifications" ? notificationPopover() : ""}</div>
+        <div class="topbar-popover-wrap"><button class="notification-button ${unread ? "has-unread" : ""} ${unread > bellCount ? "ring" : ""} ${state.modal === "notifications" ? "open" : ""}" data-action="toggle-notifications" aria-label="Notifications, ${unread} unread" aria-expanded="${state.modal === "notifications"}">${icon("bell", 18)}${unread ? '<span class="alert-dot" aria-hidden="true"></span>' : ""}<span class="bell-label">${unread ? `${unread > 99 ? "99+" : unread} new` : "Alerts"}</span>${unread ? `<span class="notification-badge">${unread > 99 ? "99+" : unread}</span>` : ""}</button>${state.modal === "notifications" ? notificationPopover() : ""}</div>
         <div class="topbar-popover-wrap profile-wrap"><button class="profile-button ${state.modal === "profile" ? "open" : ""}" data-action="toggle-profile" aria-expanded="${state.modal === "profile"}"><span class="avatar avatar-small">${escapeHtml(who().initials)}</span><span class="profile-name">${escapeHtml(who().name)}</span>${icon("chevron", 14)}</button>${state.modal === "profile" ? profilePopover() : ""}</div>
       </div>
     </header>`;
@@ -625,7 +629,7 @@
       <div class="footage-layout"><section class="panel camera-list-panel"><div class="panel-header"><div><h2>Camera list</h2><p>${cameraList.length} configured</p></div><button class="icon-button" data-action="refresh-cameras" aria-label="Refresh camera list">${icon("refresh", 15)}</button></div><div class="camera-list">${cameraList.length ? cameraList.map((item) => `<div class="camera-list-row"><button class="camera-list-item ${state.selectedCamera === item.id ? "selected" : ""}" data-action="select-camera" data-camera="${escapeHtml(item.id)}"><span class="camera-row-icon">${icon("camera", 16)}</span><span class="camera-row-copy"><strong>${escapeHtml(item.id)} <i class="status-dot ${item.status === "live" ? "online" : item.status === "offline" ? "offline" : "maintenance"}"></i>${signalBadge(item)}</strong><small>${escapeHtml(item.location)} · ${escapeHtml(item.name)}</small></span>${icon("chevronRight", 14)}</button>${can("admin") ? `<button class="camera-delete" data-action="ask-delete-camera" data-camera="${escapeHtml(item.id)}" aria-label="Delete ${escapeHtml(item.id)}" title="Delete camera">${icon("trash", 15)}</button>` : ""}</div>`).join("") : '<div class="empty-state small-empty"><span class="empty-icon">' + icon("search", 19) + '</span><strong>No cameras found</strong><small>Try a different search or filter.</small></div>'}</div><div class="camera-list-footer"><span class="status-dot online"></span> ${state.cameras.filter((item) => item.status === "live").length} live</div></section>
         <section class="panel video-panel"><div class="video-panel-header"><div><div class="video-title-row"><span class="live-indicator ${camera.status !== "live" ? "is-offline" : ""}"><i></i>${escapeHtml(cameraState(camera))}</span><span class="camera-ref">${escapeHtml(camera.id)}</span>${signalBadge(camera, true)}<span class="stream-mode-badge">${state.footageLive ? "Live view" : `Recordings · ${escapeHtml(state.footageRange)}`}</span></div><h2>${escapeHtml(camera.name)} <span>· ${escapeHtml(camera.location)}</span></h2><p class="location-context">${escapeHtml(camera.locationDescription || "")}</p></div><button class="icon-button" data-action="camera-details" aria-label="${detailsLabel}" title="${detailsLabel}">${icon(detailsLabel === "Camera settings" ? "settings" : "more", 17)}</button></div>
         <div class="video-frame" data-camera-id="${escapeHtml(camera.id)}">${frame}</div>
-        <div class="video-controls"><button class="video-control-button primary-control" data-action="toggle-play" aria-label="${state.footagePlaying ? "Pause" : "Play"}">${icon(state.footagePlaying ? "pause" : "play", 17)}</button><span class="video-time" data-video-position>--:--</span><input class="scrubber" id="footage-seek" type="range" min="0" max="100" value="${state.footageProgress}" aria-label="Seek video" disabled/><span class="video-time" data-video-duration>--:--</span><button class="video-control-button" data-action="toggle-volume" aria-label="Toggle audio">${icon(state.footageVolume ? "volume" : "volumeOff", 16)}</button><button class="video-control-button" data-action="fullscreen">${icon("fullscreen", 16)}<span class="sr-only">Toggle full screen</span></button></div>
+        <div class="video-controls"><button class="video-control-button primary-control" data-action="toggle-play" aria-label="${state.footagePlaying ? "Pause" : "Play"}">${icon(state.footagePlaying ? "pause" : "play", 17)}</button><span class="video-time" data-video-position>--:--</span><input class="scrubber" id="footage-seek" type="range" min="0" max="100" value="${state.footageProgress}" aria-label="Seek video" disabled/><span class="video-time" data-video-duration>--:--</span><button class="video-control-button" data-action="toggle-volume" aria-label="Toggle audio">${icon(state.footageVolume ? "volume" : "volumeOff", 16)}</button>${state.footageLive ? `<button class="video-control-button go-live" data-action="go-live" title="Back to live" aria-label="Back to live"><i></i>LIVE</button>` : ""}<span class="video-control-sep" aria-hidden="true"></span><button class="video-control-button" data-action="zoom" data-step="-1" aria-label="Zoom out" title="Zoom out">${icon("zoomOut", 16)}</button><button class="video-zoom-level" data-action="zoom" data-step="0" title="Reset zoom (scroll on the video to zoom, drag to move)" aria-label="Reset zoom">1×</button><button class="video-control-button" data-action="zoom" data-step="1" aria-label="Zoom in" title="Zoom in">${icon("zoomIn", 16)}</button><button class="video-control-button record-control" data-action="record-footage" aria-label="Record" title="Record what is playing (saved to your computer)">${icon("record", 15)}<span class="rec-time"></span></button><button class="video-control-button" data-action="fullscreen">${icon("fullscreen", 16)}<span class="sr-only">Toggle full screen</span></button></div>
         ${clipList}
         ${linked ? `<button class="linked-incident" data-action="open-incident" data-id="${linked.id}">${icon("alert", 15)}<span><strong>${escapeHtml(linked.id)}</strong><small>${state.footageLive ? "Latest incident · " : ""}${escapeHtml(linked.type)} · ${escapeHtml(relativeTime(linked))}</small></span>${severityPill(linked.severity)}${icon("chevronRight", 15)}</button>` : ""}
         <div class="video-panel-footer"><span><i class="status-dot ${camera.status === "live" ? "online" : camera.status === "offline" ? "offline" : "maintenance"}"></i>${escapeHtml(footerText)}</span><button class="text-button" data-action="open-camera-map">${icon("pin", 14)} View on map</button></div></section></div>`;
@@ -644,7 +648,7 @@
     return hlsReady;
   }
   const streamKind = (url) => (/\.m3u8(\?|#|$)/i.test(url) ? "hls" : /\.(mp4|webm|ogv|mov)(\?|#|$)/i.test(url) ? "file" : "image");
-  function stopStreams() { hlsPlayers.forEach((player) => player.destroy()); hlsPlayers = []; }
+  function stopStreams() { if (recorder && recorder.state !== "inactive") recorder.stop(); hlsPlayers.forEach((player) => player.destroy()); hlsPlayers = []; }
   function attachStreams() {
     stopStreams();
     $$(".stream-surface[data-stream]").forEach((surface) => playStream(surface, surface.dataset.stream));
@@ -680,6 +684,7 @@
       const player = new Hls({ lowLatencyMode: true, backBufferLength: 30, liveSyncDuration: 1, liveMaxLatencyDuration: 10, maxLiveSyncPlaybackRate: 1.5 });
       hlsPlayers.push(player);
       player.on(Hls.Events.ERROR, (_, data) => { if (data.fatal) failed(data.type === "networkError" ? "The stream did not answer. Check the gateway, HTTPS and CORS." : "The stream could not be decoded."); });
+      media.hls = player;   // live rewind changes its catch-up settings (seekLive)
       player.loadSource(url);
       player.attachMedia(media);
       start();
@@ -1171,7 +1176,7 @@
   function settingsContent() {
     if (state.settingsTab === "Emergency alerts") return emergencySettings();
     if (state.settingsTab === "General") return `<div class="settings-grid"><section class="panel settings-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("settings", 17)}</span><div><h2>General preferences</h2></div></div><div class="setting-line"><span><strong>Dashboard refresh interval</strong><small>${isLive() ? "How often new records load from Supabase." : "Refresh the local fixture view."}</small></span><label class="setting-select"><select data-setting-select="refreshInterval" aria-label="Dashboard refresh interval">${["30 seconds", "1 minute", "5 minutes", "Manual"].map((o) => `<option ${state.settings.refreshInterval === o ? "selected" : ""}>${o}</option>`).join("")}</select>${icon("chevron", 13)}</label></div><div class="setting-line"><span><strong>Default map layer</strong><small>Choose the layer shown when Maps opens.</small></span><label class="setting-select"><select data-setting-select="defaultMap" aria-label="Default map layer"><option ${state.settings.defaultMap === "Traffic" ? "selected" : ""}>Traffic</option><option ${state.settings.defaultMap === "Incident density" ? "selected" : ""}>Incident density</option></select>${icon("chevron", 13)}</label></div>${toggleControl("Incident alerts", "realTimeAlerts", isLive() ? "Pop-up when a new incident arrives while the dashboard is open." : "Show local notifications for fixture incidents.")}<div class="settings-card-footer"><span>Preferences are saved in this browser.</span><button class="button button-secondary" data-action="reset-settings">${icon("refresh", 15)} Reset defaults</button></div></section><section class="panel system-information-card"><div class="settings-card-heading"><span class="settings-card-icon info-icon">${icon("shield", 17)}</span><div><h2>Data source</h2></div></div>${dataSourceStatus()}<dl class="system-info-list"><div><dt>Incident records</dt><dd>${state.incidents.length} incidents</dd></div><div><dt>Camera records</dt><dd>${state.cameras.length} cameras</dd></div><div><dt>Detection runs</dt><dd>${state.runs.length} runs</dd></div><div><dt>Detector notes</dt><dd>${state.events.length} notes</dd></div><div><dt>Backend connection</dt><dd>${isLive() ? "Supabase" : "None"}</dd></div></dl><p class="local-note">${isLive() ? `Refreshes every ${escapeHtml(state.settings.refreshInterval)}.` : "Set url and anonKey in src/data/supabase-config.js to load live sjroad_v2 data."}</p></section>${detectionRunsPanel()}</div>`;
-    if (state.settingsTab === "Notifications") return `<div class="settings-grid"><section class="panel settings-card"><div class="settings-card-heading"><span class="settings-card-icon amber-icon">${icon("bell", 17)}</span><div><h2>Notification preferences</h2><p>Choose which events should reach your team.</p></div></div>${toggleControl("Critical incident alerts", "realTimeAlerts", "Pop-up in this browser when a new incident arrives.")}${toggleControl("Sound alerts", "soundAlerts", "Play a short tone when a high severity incident arrives.")}${toggleControl("Quiet hours", "quietHours", "Pause pop-ups for low and moderate incidents overnight.")}<div class="settings-card-footer"><span>${isLive() ? "These alerts show while the dashboard is open. SMS and calls are set in Emergency alerts." : "Notification delivery is simulated in this demo."}</span><button class="button button-secondary" data-action="preview-notification">${icon("bell", 15)} Preview notification</button></div></section><section class="panel system-information-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("clock", 17)}</span><div><h2>Quiet hours</h2><p>Set when routine alerts are paused.</p></div></div><div class="quiet-hours-fields"><label>Start time<input type="time" data-quiet-hours="quietHoursStart" value="${escapeHtml(state.settings.quietHoursStart || "22:00")}" aria-label="Quiet hours start time"/></label><label>End time<input type="time" data-quiet-hours="quietHoursEnd" value="${escapeHtml(state.settings.quietHoursEnd || "07:00")}" aria-label="Quiet hours end time"/></label></div><div class="quiet-note">${icon("alert", 15)} Critical incident alerts remain active during quiet hours.</div><button class="button button-primary full-button" data-action="save-quiet-hours">${icon("check", 15)} Save quiet hours</button></section></div>`;
+    if (state.settingsTab === "Notifications") return `<div class="settings-grid"><section class="panel settings-card"><div class="settings-card-heading"><span class="settings-card-icon amber-icon">${icon("bell", 17)}</span><div><h2>Notification preferences</h2><p>Choose which events should reach your team.</p></div></div>${toggleControl("Critical incident alerts", "realTimeAlerts", "Pop-up in this browser when a new incident arrives.")}${toggleControl("Alert sound", "alertSound", "Play a sound when a new incident arrives while the dashboard is open (a stronger one for high severity).")}${toggleControl("Quiet hours", "quietHours", "Pause pop-ups for low and moderate incidents overnight.")}<div class="settings-card-footer"><span>${isLive() ? "These alerts show while the dashboard is open. SMS and calls are set in Emergency alerts." : "Notification delivery is simulated in this demo."}</span><button class="button button-secondary" data-action="preview-notification">${icon("bell", 15)} Preview notification</button></div></section><section class="panel system-information-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("clock", 17)}</span><div><h2>Quiet hours</h2><p>Set when routine alerts are paused.</p></div></div><div class="quiet-hours-fields"><label>Start time<input type="time" data-quiet-hours="quietHoursStart" value="${escapeHtml(state.settings.quietHoursStart || "22:00")}" aria-label="Quiet hours start time"/></label><label>End time<input type="time" data-quiet-hours="quietHoursEnd" value="${escapeHtml(state.settings.quietHoursEnd || "07:00")}" aria-label="Quiet hours end time"/></label></div><div class="quiet-note">${icon("alert", 15)} Critical incident alerts remain active during quiet hours.</div><button class="button button-primary full-button" data-action="save-quiet-hours">${icon("check", 15)} Save quiet hours</button></section></div>`;
     if (state.settingsTab === "Users" && window.ACCISENSE_DATA?.enabled) return staffPanel();
     if (state.settingsTab === "Users") return `<div class="panel users-panel"><div class="users-panel-header"><div><h2>Team members</h2><p>Manage who can access this monitoring workspace.</p></div><button class="button button-primary" data-action="invite-user">${icon("plus", 15)} Invite teammate</button></div><div class="users-table"><div class="user-table-head"><span>Name</span><span>Role</span><span>Access</span><span></span></div>${state.users.map((user, index) => `<div class="user-table-row"><span class="user-ident"><span class="avatar ${index % 2 ? "avatar-alt" : ""}">${escapeHtml(user.initials)}</span><span><strong>${escapeHtml(user.name)}</strong><small>${escapeHtml(user.email)}</small></span></span><span class="user-role">${escapeHtml(user.role)}</span><span class="user-access"><i class="status-dot online"></i> Active</span><button class="icon-button" data-action="user-menu" data-user="${escapeHtml(user.email)}" aria-label="Manage ${escapeHtml(user.name)}">${icon("more", 16)}</button></div>`).join("")}</div><div class="users-panel-footer"><span>${state.users.length} team members <i>·</i> Demo workspace</span><span>${icon("shield", 14)} User management is simulated locally</span></div></div>`;
     if (state.settingsTab === "Hackathon" && isLive() && can("admin")) return hackathonPanel();
@@ -1634,6 +1639,7 @@
       streamCommand("connect", { videoElement: video, mode: state.footageLive ? "live" : "recordings", range: state.footageRange });
     }
     if (isLive()) attachStreams();
+    if (state.page === "footage") { applyZoom(); syncRecordButton(); }
     if (state.page === "footage") startPings(); else stopPings();
     if (state.page === "system") startStats(); else stopStats();
     if (state.page === "settings") applyResponderFilter();
@@ -2502,7 +2508,13 @@
     safeStore.set("seenIncidents", [...seen].filter((id) => getIncident(id)));   // only ids still loaded: the list stays small
     syncTitle();
   }
-  const syncTitle = () => { const unread = state.notifications.filter((n) => n.unread).length; document.title = unread ? `(${unread}) ${APP_TITLE}` : APP_TITLE; };
+  const syncTitle = () => {
+    const unread = state.notifications.filter((n) => n.unread).length;
+    document.title = unread ? `(${unread}) ${APP_TITLE}` : APP_TITLE;
+    const link = $('.nav-link[data-page="logs"]');   // the sidebar's red dot follows without a redraw
+    if (link && !unread) $(".nav-alert-dot", link)?.remove();
+    else if (link && unread && !$(".nav-alert-dot", link)) link.insertAdjacentHTML("beforeend", '<span class="alert-dot nav-alert-dot" title="New incidents" aria-label="New incidents"></span>');
+  };
   function syncIncidentFeed() {
     if (!safeStore.get("seenIncidents", null)) safeStore.set("seenIncidents", state.incidents.map((i) => i.id));   // first visit: nothing is new yet
     const seen = new Set(safeStore.get("seenIncidents", []));
@@ -2529,22 +2541,34 @@
     const critical = worst.severity === "High";   // high severity still alerts during quiet hours
     if (!state.settings.realTimeAlerts || (!critical && inQuietHours())) return;
     showToast(fresh.length > 1 ? `${fresh.length} new incidents` : `New ${worst.severity.toLowerCase()} severity incident`, `${worst.location || worst.cameraId} · ${worst.id}`);
-    if (critical && state.settings.soundAlerts) playAlertTone();
+    if (state.settings.alertSound) playAlertTone(critical);
   }
-  function playAlertTone() {
+  // Browsers only let a page play sound after the person has clicked or typed in it: the first click opens the one
+  // audio context, which later alerts reuse (also while the tab is in the background).
+  let alertAudio = null;
+  const unlockAudio = () => {
+    try { alertAudio ??= new (window.AudioContext || window.webkitAudioContext)(); if (alertAudio.state === "suspended") alertAudio.resume(); } catch { /* no audio */ }
+  };
+  ["pointerdown", "keydown"].forEach((type) => document.addEventListener(type, unlockAudio, { passive: true }));
+  function playAlertTone(critical = false) {
     try {
-      const audio = new (window.AudioContext || window.webkitAudioContext)();
-      [0, 0.24].forEach((at) => {
+      unlockAudio();
+      const audio = alertAudio;
+      if (!audio) return;
+      // high severity: three rising beeps, twice; otherwise two soft beeps
+      const notes = critical ? [[0, 880], [0.16, 1175], [0.32, 1568], [0.75, 880], [0.91, 1175], [1.07, 1568]] : [[0, 784], [0.22, 988]];
+      for (const [at, freq] of notes) {
         const tone = audio.createOscillator(), gain = audio.createGain();
-        tone.frequency.value = 880;
-        gain.gain.setValueAtTime(0.0001, audio.currentTime + at);
-        gain.gain.exponentialRampToValueAtTime(0.18, audio.currentTime + at + 0.02);
-        gain.gain.exponentialRampToValueAtTime(0.0001, audio.currentTime + at + 0.2);
+        tone.type = critical ? "square" : "sine";
+        tone.frequency.value = freq;
+        const t = audio.currentTime + at;
+        gain.gain.setValueAtTime(0.0001, t);
+        gain.gain.exponentialRampToValueAtTime(critical ? 0.16 : 0.2, t + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.14);
         tone.connect(gain).connect(audio.destination);
-        tone.start(audio.currentTime + at);
-        tone.stop(audio.currentTime + at + 0.22);
-      });
-      setTimeout(() => audio.close(), 900);
+        tone.start(t);
+        tone.stop(t + 0.16);
+      }
     } catch { /* no audio device or blocked: the pop-up still shows */ }
   }
 
@@ -2705,21 +2729,139 @@
     const isVideo = video?.tagName === "VIDEO";
     const videoHasSource = Boolean(isVideo && (video.currentSrc || video.srcObject || video.hasAttribute("src")));
     if (isVideo) video.muted = !state.footageVolume;
-    // a live stream has no fixed length: the time shows how long it has played and seeking stays off
+    // a live stream has no fixed length: the scrubber spans the minutes the gateway keeps, and the time shows how far
+    // behind live the picture is
     const finite = isVideo && Number.isFinite(video.duration) && video.duration > 0;
-    if (videoPosition) videoPosition.textContent = isVideo ? formatVideoTime(video.currentTime) : "--:--";
-    if (videoDuration) videoDuration.textContent = finite ? formatVideoTime(video.duration) : videoHasSource && state.footageLive ? "Live" : "--:--";
-    if (seekInput) {
-      const progress = finite ? (video.currentTime / video.duration) * 100 : 0;
+    const win = !finite && videoHasSource ? liveWindow(video) : null;
+    const behind = win ? Math.max(0, win.end - video.currentTime) : 0;
+    if (videoPosition) videoPosition.textContent = win ? (behind > 4 ? `−${formatVideoTime(behind)}` : "Live") : isVideo ? formatVideoTime(video.currentTime) : "--:--";
+    if (videoDuration) videoDuration.textContent = finite ? formatVideoTime(video.duration) : win ? `${formatVideoTime(win.end - win.start)} kept` : videoHasSource && state.footageLive ? "Live" : "--:--";
+    $(".go-live")?.classList.toggle("is-behind", behind > 4);
+    if (seekInput && !seekInput.matches(":active")) {
+      const progress = finite ? (video.currentTime / video.duration) * 100 : win ? ((video.currentTime - win.start) / (win.end - win.start)) * 100 : 0;
       state.footageProgress = progress;
       seekInput.value = String(Math.round(progress));
-      seekInput.disabled = !videoHasSource || !finite;
+      seekInput.disabled = !videoHasSource || (!finite && !win);
     }
     if (isVideo) state.footagePlaying = videoHasSource && !video.paused;
     if (playButton) {
       playButton.innerHTML = icon(state.footagePlaying ? "pause" : "play", 17);
       playButton.setAttribute("aria-label", state.footagePlaying ? "Pause" : "Play");
     }
+  }
+
+  // ===== Live rewind. The gateway keeps the last minutes of each stream (MediaMTX hlsSegmentCount); hls.js can play
+  // anywhere in that window. While behind, it must not race back to live (catch-up speed, max latency). =====
+  function liveWindow(video) {
+    const ranges = video?.seekable;
+    if (!state.footageLive || !ranges?.length) return null;
+    const start = ranges.start(0), end = ranges.end(ranges.length - 1);
+    return end - start > 8 ? { start, end } : null;   // only a few seconds kept: nothing to rewind
+  }
+  function seekLive(video, time) {
+    const player = video.hls, live = time == null;
+    if (player) {
+      player.config.maxLiveSyncPlaybackRate = live ? 1.5 : 1;
+      player.config.liveMaxLatencyDuration = live ? 10 : 1e9;
+    }
+    const win = liveWindow(video);
+    video.currentTime = live ? (player?.liveSyncPosition ?? (win ? win.end - 1 : video.currentTime)) : time;
+    if (video.paused) video.play().catch(() => {});
+    syncFootageControls();
+  }
+
+  // ===== Zoom: buttons, the mouse wheel over the video, drag to move around. Kept per camera until it changes. =====
+  const footageZoom = { camera: "", scale: 1, x: 0, y: 0 };
+  function applyZoom() {
+    const frame = $(".video-frame"), media = frame && $(".stream-video", frame);
+    if (!frame || !media) return;
+    if (footageZoom.camera !== frame.dataset.cameraId) Object.assign(footageZoom, { camera: frame.dataset.cameraId, scale: 1, x: 0, y: 0 });
+    const { scale } = footageZoom;
+    // keep the picture covering the frame: it cannot be dragged past its own edges
+    const maxX = (frame.clientWidth * (scale - 1)) / 2, maxY = (frame.clientHeight * (scale - 1)) / 2;
+    footageZoom.x = Math.max(-maxX, Math.min(maxX, footageZoom.x));
+    footageZoom.y = Math.max(-maxY, Math.min(maxY, footageZoom.y));
+    media.style.transform = scale > 1 ? `translate(${footageZoom.x}px, ${footageZoom.y}px) scale(${scale})` : "";
+    frame.classList.toggle("is-zoomed", scale > 1);
+    const level = $(".video-zoom-level");
+    if (level) level.textContent = `${Math.round(scale * 10) / 10}×`;
+  }
+  function zoomFootage(step, around = null) {
+    const before = footageZoom.scale;
+    const scale = step === 0 ? 1 : Math.max(1, Math.min(6, before * (step > 0 ? 1.25 : 0.8)));
+    if (around && scale !== before) {   // zoom toward the mouse pointer
+      const k = scale / before;
+      footageZoom.x = around.x - (around.x - footageZoom.x) * k;
+      footageZoom.y = around.y - (around.y - footageZoom.y) * k;
+    }
+    if (scale === 1) Object.assign(footageZoom, { x: 0, y: 0 });
+    footageZoom.scale = scale;
+    applyZoom();
+  }
+  document.addEventListener("wheel", (event) => {
+    const frame = event.target.closest?.(".video-frame");
+    if (!frame || state.page !== "footage") return;
+    event.preventDefault();
+    const box = frame.getBoundingClientRect();
+    zoomFootage(event.deltaY < 0 ? 1 : -1, { x: event.clientX - box.left - box.width / 2, y: event.clientY - box.top - box.height / 2 });
+  }, { passive: false });
+  let zoomDrag = null;
+  document.addEventListener("pointerdown", (event) => {
+    const frame = event.target.closest?.(".video-frame.is-zoomed");
+    if (!frame || event.target.closest("button")) return;
+    zoomDrag = { x: event.clientX - footageZoom.x, y: event.clientY - footageZoom.y };
+    frame.setPointerCapture?.(event.pointerId);
+    frame.classList.add("is-dragging");
+  });
+  document.addEventListener("pointermove", (event) => {
+    if (!zoomDrag) return;
+    footageZoom.x = event.clientX - zoomDrag.x;
+    footageZoom.y = event.clientY - zoomDrag.y;
+    applyZoom();
+  });
+  document.addEventListener("pointerup", () => { zoomDrag = null; $(".video-frame")?.classList.remove("is-dragging"); });
+
+  // ===== Record: what the video shows (live or a clip), saved to this computer when stopped. Leaving the camera or the
+  // page ends the recording and saves what there is. =====
+  let recorder = null, recTimer = null;
+  function syncRecordButton() {
+    const button = $(".record-control");
+    if (!button) return;
+    const on = Boolean(recorder);
+    button.classList.toggle("is-recording", on);
+    button.setAttribute("aria-label", on ? "Stop recording" : "Record");
+    button.innerHTML = `${icon(on ? "recordStop" : "record", 15)}<span class="rec-time">${on ? formatVideoTime((Date.now() - recorder.startedAt) / 1000) : ""}</span>`;
+  }
+  function toggleRecording() {
+    if (recorder) { recorder.stop(); return; }
+    const video = $("#camera-video"), camera = getCamera(state.selectedCamera);
+    if (!video || video.tagName !== "VIDEO" || video.readyState < 2) { showToast("Nothing to record", `${camera?.id || "This camera"} has no playing video.`); return; }
+    const capture = video.captureStream?.() || video.mozCaptureStream?.();
+    if (!capture || !window.MediaRecorder) { showToast("Recording not supported", "This browser cannot record video (use Chrome, Edge or Firefox)."); return; }
+    const type = ["video/mp4;codecs=avc1", "video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"].find((t) => MediaRecorder.isTypeSupported(t)) || "";
+    let rec;
+    try { rec = new MediaRecorder(capture, { ...(type ? { mimeType: type } : {}), videoBitsPerSecond: 4_000_000 }); }
+    catch { showToast("Recording blocked", "The video address does not allow recording (CORS)."); return; }
+    const chunks = [];
+    rec.ondataavailable = (event) => { if (event.data.size) chunks.push(event.data); };
+    rec.onstop = () => {
+      clearInterval(recTimer);
+      recorder = null;
+      syncRecordButton();
+      if (!chunks.length) { showToast("Recording empty", "No video arrived while recording."); return; }
+      const blob = new Blob(chunks, { type: rec.mimeType || "video/webm" });
+      const stamp = new Date(rec.startedAt).toISOString().slice(0, 19).replace(/[:T]/g, "-");
+      const link = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: `${camera?.id || "camera"}_${stamp}.${/mp4/.test(blob.type) ? "mp4" : "webm"}` });
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+      showToast("Recording saved", `${formatVideoTime((Date.now() - rec.startedAt) / 1000)} of ${camera?.id || "video"} saved to your downloads.`);
+    };
+    capture.getVideoTracks()[0]?.addEventListener("ended", () => rec.state !== "inactive" && rec.stop());
+    rec.startedAt = Date.now();
+    rec.start(1000);
+    recorder = rec;
+    recTimer = setInterval(syncRecordButton, 1000);
+    syncRecordButton();
   }
 
   function exportFrame() {
@@ -2793,6 +2935,9 @@ Their current password keeps working until they use the link.`)) staffAction({ a
       case "toggle-play": { const video = $("#camera-video"); streamCommand(state.footagePlaying ? "pause" : "play"); if (video?.tagName !== "VIDEO" || !(video.currentSrc || video.srcObject || video.hasAttribute("src"))) { showToast("No video to play", state.footageLive ? "This camera has no playable stream right now." : "Pick a crash clip from the list."); break; } if (video.paused) video.play().catch(() => showToast("Playback unavailable", "The video could not be played.")); else video.pause(); break; }
       case "toggle-volume": { state.footageVolume = !state.footageVolume; streamCommand(state.footageVolume ? "unmute" : "mute"); syncFootageControls(); showToast(state.footageVolume ? "Audio enabled" : "Audio muted"); break; }
 
+      case "go-live": { const video = $("#camera-video"); const win = video && liveWindow(video); if (win) seekLive(video, null); break; }
+      case "zoom": zoomFootage(Number(target.dataset.step)); break;
+      case "record-footage": toggleRecording(); break;
       case "fullscreen": { const frame = $(".video-frame"); if (frame && document.fullscreenElement) document.exitFullscreen?.(); else if (frame?.requestFullscreen) frame.requestFullscreen().catch(() => { frame.classList.toggle("is-expanded"); }); else frame?.classList.toggle("is-expanded"); break; }
       case "open-camera-map": state.mapCameraId = state.selectedCamera; state.mapView = null; setPage("maps"); break;
       case "refresh-cameras": if (isLive()) { lastDataSignature = ""; loadLiveData().then(() => showToast("Cameras refreshed", `${state.cameras.length} cameras loaded from Supabase.`)); } else { renderPage(); showToast("Camera fixtures reloaded", "Displayed camera states come from the local fixture set."); } break;
@@ -2887,7 +3032,7 @@ Their current password keeps working until they use the link.`)) staffAction({ a
       case "close-modal": state.modal = null; renderApp(); break;
       case "toggle-integration": { const name = target.dataset.integration; state.connectedIntegrations = state.connectedIntegrations.includes(name) ? state.connectedIntegrations.filter((value) => value !== name) : [...state.connectedIntegrations, name]; safeStore.set("integrations", state.connectedIntegrations); renderPage(); showToast(state.connectedIntegrations.includes(name) ? "Demo connection enabled" : "Demo connection removed", `${name} connection state updated locally.`); break; }
       case "user-menu": { const user = state.users.find((item) => item.email === target.dataset.user); if (user?.role === "Administrator") showToast("Administrator account", "The workspace owner cannot be removed."); else if (user) { const confirmed = window.confirm(`Remove ${user.name} from this local demo workspace?`); if (confirmed) { state.users = state.users.filter((item) => item.email !== user.email); safeStore.set("users", state.users); renderPage(); showToast("Teammate removed", "The local demo list has been updated."); } } break; }
-      case "preview-notification": { if (state.settings.soundAlerts) playAlertTone(); if (isLive()) { showToast("Test alert", state.settings.soundAlerts ? "This is how a new high severity incident sounds and looks." : "This is how a new incident looks. Turn on sound alerts to hear a tone."); break; } state.notifications.unshift({ id: `N-${Date.now()}`, title: "Test notification", text: "Your notification preferences are working.", time: "Just now", unread: true, icon: "check" }); state.modal = "notifications"; renderApp(); break; }
+      case "preview-notification": { if (state.settings.alertSound) playAlertTone(true); if (isLive()) { showToast("Test alert", state.settings.alertSound ? "This is how a new high severity incident sounds and looks." : "This is how a new incident looks. Turn on the alert sound to hear it."); break; } state.notifications.unshift({ id: `N-${Date.now()}`, title: "Test notification", text: "Your notification preferences are working.", time: "Just now", unread: true, icon: "check" }); state.modal = "notifications"; renderApp(); break; }
       case "save-quiet-hours": safeStore.set("settings", state.settings); showToast("Quiet hours saved", `${state.settings.quietHoursStart || "22:00"} to ${state.settings.quietHoursEnd || "07:00"} · saved in this browser.`); break;
       case "messaging-clear": {
         const group = target.dataset.group;
@@ -2968,7 +3113,9 @@ Their current password keeps working until they use the link.`)) staffAction({ a
     else if (target.id === "footage-range") { state.footageRange = target.value; state.recordingClipId = null; streamCommand("range", { range: target.value }); renderPage(); }
     else if (target.id === "footage-seek") {
       const video = $("#camera-video");
-      if (video && Number.isFinite(video.duration) && video.duration > 0) {
+      const win = video && !(Number.isFinite(video.duration) && video.duration > 0) ? liveWindow(video) : null;
+      if (win) seekLive(video, win.start + (win.end - win.start) * (Number(target.value) / 100));
+      else if (video && Number.isFinite(video.duration) && video.duration > 0) {
         video.currentTime = video.duration * (Number(target.value) / 100);
         streamCommand("seek", { progress: Number(target.value) });
       }

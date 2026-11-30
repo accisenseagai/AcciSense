@@ -1599,9 +1599,9 @@ def main():
             cid = engine.canon(tid)
             dmg = engine.tracks[cid].dmg if cid in engine.tracks else 0
             cv2.rectangle(frame, (int(x1), int(y1)), (int(x2), int(y2)), SEV_COLOR[dmg], 2)
-            label = f"#{cid}" + (f" {SEVERITY_NAMES[dmg].lower()} damage" if dmg else "")
-            if args.debug:
-                label += f" [{names.get(int(cls), '')}]"
+            kind = names.get(int(cls), "")
+            kind = "rider" if int(cls) == RIDER_CLS else kind     # people are tracked only as motorcycle riders
+            label = f"{kind} #{cid}".strip() + (f" {SEVERITY_NAMES[dmg].lower()} damage" if dmg else "")
             cv2.putText(frame, label, (int(x1), int(y1) - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 220, 0), 2)
         for s in engine.sites if draw else ():          # what the damage model keeps seeing at one spot
             if len(s["hits"]) >= DMG_MIN_SCANS and s["level"]:   # only a damage level, not an unconfirmed "accident?" guess
