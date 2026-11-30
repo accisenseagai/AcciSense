@@ -115,7 +115,8 @@
       lng: num(pick(row, "lng")),
       streamUrl: pick(row, "streamUrl") || "",
       streamAiUrl: pick(row, "streamAiUrl") || "",   // optional: the same feed with the detector's boxes drawn on it   // what a browser can open: HLS .m3u8, MP4/WebM or MJPEG (see the camera_streams migration)
-      linkStats: pick(row, "linkStats") || null  // from the stream gateway: { state, error, kbps, loss_pct, checked_at }
+      linkStats: pick(row, "linkStats") || null,  // from the stream gateway: { state, error, kbps, loss_pct, checked_at }
+      gatewayId: pick(row, "gatewayId") || ""     // the gateway PC that relays and scans it; "" = the primary gateway
     };
   }
 
@@ -232,13 +233,14 @@
   // Operator data: alert settings, responders, notification log (settings and log need a signed-in operator).
   async function loadOps() {
     const signedIn = Boolean(await accessToken());
-    const [responders, settings, notifications, sources] = await Promise.all([
+    const [responders, settings, notifications, sources, gateways] = await Promise.all([
       optional(select("responders", "&order=name.asc")),
       signedIn ? optional(select("alert_settings", "&id=eq.1")) : [],
       signedIn ? optional(select("notifications", "&order=id.desc&limit=500")) : [],
-      signedIn ? optional(select("camera_sources", "")) : []      // RTSP addresses: only admins get rows (RLS)
+      signedIn ? optional(select("camera_sources", "")) : [],     // RTSP addresses: only admins get rows (RLS)
+      signedIn ? optional(select("gateways", "&order=is_primary.desc,name.asc")) : []   // camera gateway PCs
     ]);
-    return { responders, settings: settings[0] || null, notifications, sources };
+    return { responders, settings: settings[0] || null, notifications, sources, gateways };
   }
   const nearestResponders = (cameraId, limit = 3) => rpc("nearest_responders", { p_camera_id: cameraId, p_limit: limit });
 

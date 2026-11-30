@@ -38,7 +38,8 @@
     alertSettings: null,
     responders: [],
     alertLog: [],
-    cameraSources: {},    // camera id -> { rtsp_url, rtsp_tcp }; admins only         // Twilio SMS and call attempts (notifications table); the bell uses state.notifications
+    cameraSources: {},    // camera id -> { rtsp_url, rtsp_tcp }; admins only
+    gateways: [],         // camera gateway PCs: { id, name, platform, url, is_primary, seen_at, stats, public_check }         // Twilio SMS and call attempts (notifications table); the bell uses state.notifications
     nearestCache: {},
     alertResponderId: null,
     alertBusy: false,
@@ -472,10 +473,20 @@
         <div class="panel activity-panel"><div class="panel-header"><div class="panel-title-wrap"><span class="panel-title-icon purple-icon">${icon("clock", 17)}</span><h2>Recent activity</h2></div><button class="icon-button" data-action="activity-details" aria-label="Activity details">${icon("more", 16)}</button></div><div class="timeline-list">${activityItems().map((event) => `<div class="timeline-item"><span class="timeline-icon ${event.kind}">${icon(event.kind === "incident" ? "alert" : event.kind === "camera" ? "camera" : event.kind === "relayed" ? "check" : "shield", 14)}</span><span><strong>${escapeHtml(event.text)}</strong><small>${escapeHtml(event.time)} <i>·</i> ${isLive() ? "Detector note" : "Fixture activity"}</small></span></div>`).join("")}</div><button class="panel-full-link" data-action="activity-details">Activity details ${icon("arrow", 14)}</button></div></section>`;
   }
 
-  // ===== System status page: one card per server AcciSense runs on, with its CPU, RAM, GPU and VRAM. Today the camera
-  // gateway PC, which writes alert_settings.stream_gateway_stats every 10 s; a new server is one more entry in
-  // servers(). Re-read every 10 s while the page is open. =====
+  // ===== System status page: one card per server AcciSense runs on, with its CPU, RAM, GPU and VRAM: every camera
+  // gateway PC (gateways table, each writes its row every 10 s); before any gateway registered, the single gateway's
+  // alert_settings.stream_gateway_stats. Re-read every 10 s while the page is open. =====
+  const OS_NAME = { windows: "Windows", macos: "Mac", linux: "Linux" };
+  function gatewayCameraCount(g) { return state.cameras.filter((c) => (c.gatewayId || primaryGateway()?.id) === g.id).length; }
+  function primaryGateway() { return state.gateways.find((g) => g.is_primary) || null; }
   function servers() {
+    if (state.gateways.length) return state.gateways.map((g) => {
+      const n = gatewayCameraCount(g);
+      const legacy = state.alertSettings?.stream_gateway_stats;   // an older gateway build reports only there
+      const stats = g.is_primary && legacy?.at && (!g.stats?.at || legacy.at > g.stats.at) ? legacy : g.stats;
+      return { id: g.id, name: g.name, glyph: "camera", stats,
+        role: `Camera gateway${g.platform ? ` · ${OS_NAME[g.platform] || g.platform}` : ""}${g.is_primary ? " · primary (takes unassigned cameras)" : ""} · ${n} camera${n === 1 ? "" : "s"}` };
+    });
     const s = state.alertSettings;
     return [
       { id: "gateway", name: "Camera gateway PC", role: "Relays the cameras to the dashboard and runs the accident AI", glyph: "camera", stats: s?.stream_gateway_stats }
@@ -515,8 +526,12 @@
   async function refreshSystem() {
     if (!isLive() || !state.alertSettings) return;
     try {
-      const rows = await window.ACCISENSE_DATA.write("GET", "alert_settings", "?select=stream_gateway_stats&id=eq.1");
+      const [rows, gateways] = await Promise.all([
+        window.ACCISENSE_DATA.write("GET", "alert_settings", "?select=stream_gateway_stats&id=eq.1"),
+        window.ACCISENSE_DATA.write("GET", "gateways", "?select=*&order=is_primary.desc,name.asc").catch(() => null)
+      ]);
       if (rows?.[0]) state.alertSettings.stream_gateway_stats = rows[0].stream_gateway_stats;
+      if (Array.isArray(gateways)) state.gateways = gateways;
     } catch { /* keep the last values; each card shows how old they are */ }
     drawSystem();
   }
@@ -2290,7 +2305,8 @@
         <label class="form-field">Camera name<input name="name" maxlength="80" value="${escapeHtml(camera?.name || "")}" placeholder="e.g. Rizal Avenue · northbound" required/><small class="field-error" data-error="name" role="alert"></small></label>
         <div class="form-pair"><label class="form-field">Area<select name="location">${places.map((name) => `<option ${name === camera?.location ? "selected" : ""}>${escapeHtml(name)}</option>`).join("")}</select>${icon("chevron", 13)}</label>
         <label class="form-field">Status<select name="status">${["live", "maintenance", "offline"].map((v) => `<option value="${v}" ${v === status ? "selected" : ""}>${titleCase(v)}</option>`).join("")}</select>${icon("chevron", 13)}</label></div>
-        <label class="form-field">Camera RTSP address<input name="rtsp_url" maxlength="500" value="${escapeHtml(state.cameraSources[camera?.id]?.rtsp_url || "")}" placeholder="rtsp://user:password@192.168.1.64:554/Streaming/Channels/101" autocomplete="off" spellcheck="false"/><small class="field-hint">${state.alertSettings?.stream_gateway_url ? "The camera gateway picks it up within about 10 seconds and fills in the stream address below." : "Needs the camera gateway running next to the cameras: see Settings › Integrations › Camera gateway."} Only admins can see this address.</small><small class="field-error" data-error="rtsp_url" role="alert"></small></label>
+        <label class="form-field">Camera RTSP address or YouTube live link<input name="rtsp_url" maxlength="500" value="${escapeHtml(state.cameraSources[camera?.id]?.rtsp_url || "")}" placeholder="rtsp://user:password@192.168.1.64:554/Streaming/Channels/101 or https://www.youtube.com/watch?v=…" autocomplete="off" spellcheck="false"/><small class="field-hint">${state.alertSettings?.stream_gateway_url || state.gateways.length ? "The camera gateway picks it up within about 10 seconds and fills in the stream address below. A YouTube link must be a live stream: public traffic cameras work." : "Needs the camera gateway running next to the cameras: see Settings › Integrations › Camera gateway."} Only admins can see this address.</small><small class="field-error" data-error="rtsp_url" role="alert"></small></label>
+        ${state.gateways.length > 1 || camera?.gatewayId ? `<label class="form-field">Gateway<select name="gateway_id"><option value="">Automatic: the primary gateway${primaryGateway() ? ` (${escapeHtml(primaryGateway().name)})` : ""}</option>${state.gateways.map((g) => `<option value="${escapeHtml(g.id)}" ${g.id === camera?.gatewayId ? "selected" : ""}>${escapeHtml(g.name)}${g.platform ? ` · ${OS_NAME[g.platform] || g.platform}` : ""}${g.is_primary ? " · primary" : ""}</option>`).join("")}</select>${icon("chevron", 13)}<small class="field-hint">The PC that relays this camera and runs the accident AI on it. Pick the one on the camera's network (an RTSP camera) or with spare capacity (a YouTube stream).</small></label>` : ""}
         <details class="form-more" ${camera?.streamUrl && !state.cameraSources[camera?.id] ? "open" : ""}><summary>Stream address (filled in by the gateway)</summary>
         <label class="form-field">Stream address<input name="stream_url" type="url" maxlength="500" value="${escapeHtml(camera?.streamUrl || "")}" placeholder="https://cams.example.org/cam9/index.m3u8" autocomplete="off"/><small class="field-hint">Only for cameras that already have an HTTPS address of their own (HLS .m3u8, MP4/WebM or MJPEG). With an RTSP address above, leave this to the gateway.</small><small class="field-error" data-error="stream_url" role="alert"></small></label>
         <label class="form-field">AI vision address <span class="muted">(optional)</span><input name="stream_ai_url" type="url" maxlength="500" value="${escapeHtml(camera?.streamAiUrl || "")}" placeholder="https://cams.example.org/cam9-ai/index.m3u8" autocomplete="off"/><small class="field-hint">The same feed with the detector's boxes drawn on it. When set, Footage shows a Camera / AI vision switch.</small><small class="field-error" data-error="stream_ai_url" role="alert"></small></label></details>
@@ -2317,16 +2333,18 @@
     await opsWrite(() => window.ACCISENSE_DATA.write("PATCH", "cameras", `?id=eq.${encodeURIComponent(id)}`, { removed_at: new Date().toISOString(), status: "offline" }), `${id} deleted`);
   }
 
+  const YOUTUBE_LINK = /^https:\/\/(www\.|m\.)?(youtube\.com\/(watch\?v=|live\/|@)|youtu\.be\/)\S+$/i;   // same rule as the database
   async function saveCamera(form) {
     const f = form.elements;
     const editing = state.cameraEditId;
     const row = { name: f.name.value.trim(), location: f.location.value, status: f.status.value, stream_url: f.stream_url.value.trim() || null,
-      ...(f.stream_ai_url ? { stream_ai_url: f.stream_ai_url.value.trim() || null } : {}) };
+      ...(f.stream_ai_url ? { stream_ai_url: f.stream_ai_url.value.trim() || null } : {}),
+      ...(f.gateway_id ? { gateway_id: f.gateway_id.value || null } : {}) };
     const rtsp = f.rtsp_url.value.trim();
     const hadRtsp = Boolean(editing && state.cameraSources[editing]);
     const errors = {
       name: row.name ? "" : "Enter a camera name.",
-      rtsp_url: !rtsp || /^rtsps?:\/\/\S+$/i.test(rtsp) ? "" : "An RTSP address starts with rtsp:// (for example rtsp://user:password@192.168.1.64:554/stream1).",
+      rtsp_url: !rtsp || /^rtsps?:\/\/\S+$/i.test(rtsp) || YOUTUBE_LINK.test(rtsp) ? "" : "Use an RTSP address (rtsp://user:password@192.168.1.64:554/stream1) or a YouTube live link (https://www.youtube.com/watch?v=…).",
       stream_url: !row.stream_url ? "" : /^rtsps?:/i.test(row.stream_url) ? "Browsers cannot play RTSP. Put a gateway (MediaMTX or go2rtc) in front and use its HTTPS HLS address."
         : /^https:\/\/\S+$/i.test(row.stream_url) ? "" : "Use an https:// address: the dashboard is served over HTTPS, so browsers block plain http video.",
       stream_ai_url: !row.stream_ai_url ? "" : /^https:\/\/\S+$/i.test(row.stream_ai_url) ? "" : "Use an https:// address, like the stream address."
@@ -2420,8 +2438,10 @@
       state.dataMode = "live";
       state.dataError = "";
       state.dataLoadedAt = new Date();
-      const signature = JSON.stringify(data, (key, value) => (key === "linkStats" ? undefined : value));
+      const signature = JSON.stringify(data, (key, value) => (["linkStats", "stats", "seen_at", "public_check"].includes(key) ? undefined : value));   // gateway load changes every 10 s: System status redraws it alone
       data.cameras.forEach((fresh) => { const current = getCamera(fresh.id); if (current) current.linkStats = fresh.linkStats; });
+      state.gateways = data.ops.gateways || [];
+      drawSystem();
       if (signature === lastDataSignature && !recovered) { refreshSignals(); return true; }    // nothing new: keep the page (and any typing) as it is
       lastDataSignature = signature;
       camerasChanged = JSON.stringify(data.cameras) !== JSON.stringify(state.cameras);
@@ -2433,6 +2453,7 @@
       state.alertSettings = data.ops.settings;
       drawSystem();
       state.cameraSources = Object.fromEntries((data.ops.sources || []).map((row) => [row.camera_id, row]));
+      state.gateways = data.ops.gateways || [];
       state.alertLog = data.ops.notifications;
       fresh = syncIncidentFeed();
       state.auth = window.ACCISENSE_DATA.currentUser();
