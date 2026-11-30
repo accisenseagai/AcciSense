@@ -342,6 +342,29 @@
     if (!response.ok) throw new Error(`Removing test clips failed: HTTP ${response.status}`);
   }
 
-  window.ACCISENSE_DATA = { enabled, load, loadOps, normalizeIncident, normalizeCamera, normalizeRun, normalizeEvent,
+  // Training page: open questions (oldest first) with signed picture links, and how many are answered.
+  async function loadTraining() {
+    const [open, answered] = await Promise.all([
+      select("training_items", "&answer=is.null&order=created_at.asc&limit=60"),
+      select("training_items", "&answer=not.is.null&order=answered_at.desc&limit=2000")
+    ]);
+    const refs = [...new Set(open.flatMap((i) => [i.image_ref, i.frame_ref]).filter(Boolean).map((r) => bucketPath(r, "training")))];
+    const urls = new Map();
+    for (let n = 0; n < refs.length; n += 100) {
+      const response = await fetch(`${BASE}/storage/v1/object/sign/training`, {
+        method: "POST", headers: await headers({ "Content-Type": "application/json" }), body: JSON.stringify({ expiresIn: SIGN_SECONDS, paths: refs.slice(n, n + 100) })
+      });
+      if (!response.ok) throw new Error(`training pictures: HTTP ${response.status}`);
+      for (const item of await response.json()) if (item.signedURL) urls.set(item.path, `${BASE}/storage/v1${item.signedURL}`);
+    }
+    const url = (ref) => (ref ? urls.get(bucketPath(ref, "training")) || "" : "");
+    return {
+      items: open.map((i) => ({ ...i, imageUrl: url(i.image_ref), frameUrl: url(i.frame_ref) })),
+      answered: answered.filter((i) => i.answer !== "skip").length
+    };
+  }
+  const answerTraining = (id, answer, cls = null) => rpc("answer_training_item", { p_id: id, p_answer: answer, p_class: cls });
+
+  window.ACCISENSE_DATA = { enabled, load, loadOps, loadTraining, answerTraining, normalizeIncident, normalizeCamera, normalizeRun, normalizeEvent,
     signIn, signOut, currentUser, onSessionChange, write, rpc, alerts, nearestResponders, verifyAuthLink, setPassword, loadMe, loadStaff, loadAudit, uploadDemo, listDemo, removeDemo };
 })();

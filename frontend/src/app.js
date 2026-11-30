@@ -135,6 +135,7 @@
     more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
     users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
     shield: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>',
+    training: '<path d="M22 10 12 5 2 10l10 5 10-5Z"/><path d="M6 12v5c3 2 9 2 12 0v-5"/>',
     layers: '<path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 12 9 5 9-5M3 16l9 5 9-5"/>',
     spark: '<path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/><path d="M20 3v4"/><path d="M22 5h-4"/><path d="M4 17v2"/><path d="M5 18H3"/>',
     eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
@@ -194,7 +195,7 @@
 
   function sidebar() {
     const items = [
-      ["dashboard", "grid", "Dashboard"], ["footage", "camera", "Footage"], ["maps", "pin", "Maps"], ["logs", "list", "Incident logs"], ["system", "monitor", "System status"], ["settings", "settings", "Settings"]
+      ["dashboard", "grid", "Dashboard"], ["footage", "camera", "Footage"], ["maps", "pin", "Maps"], ["logs", "list", "Incident logs"], ["system", "monitor", "System status"], ["training", "training", "Training"], ["settings", "settings", "Settings"]
     ];
     return `<aside class="sidebar" id="sidebar">
       <button class="brand" data-page="dashboard" aria-label="AcciSense dashboard"><img class="brand-logo" src="src/assets/accisense-logo-cropped.png" alt=""/><span class="brand-name">Acci<span>Sense</span></span><span class="brand-caption">Every second seen, every life matters.</span></button>
@@ -1637,7 +1638,7 @@
     if (!content) return;
     content.classList.remove("page-in");
     stopStreams();
-    content.innerHTML = state.page === "dashboard" ? dashboardPage() : state.page === "footage" ? footagePage() : state.page === "maps" ? mapsPage() : state.page === "logs" ? logsPage() : state.page === "system" ? systemPage() : settingsPage();
+    content.innerHTML = state.page === "dashboard" ? dashboardPage() : state.page === "footage" ? footagePage() : state.page === "maps" ? mapsPage() : state.page === "logs" ? logsPage() : state.page === "system" ? systemPage() : state.page === "training" ? trainingPage() : settingsPage();
     if (state.page === "logs") renderLogTable();
     if (state.page === "maps") initMap();
     else { if (leafletMap) { leafletMap.remove(); leafletMap = null; nearestLine = null; } stopWatchingLocation(); }
@@ -1654,6 +1655,7 @@
     if (state.page === "footage") { applyZoom(); syncRecordButton(); }
     if (state.page === "footage") startPings(); else stopPings();
     if (state.page === "system") startStats(); else stopStats();
+    if (state.page === "training") { if (!training.loaded && !training.loading) loadTrainingItems(); attachTrainingClip(); }
     if (state.page === "settings") applyResponderFilter();
     placeSegments();
     document.body.dataset.theme = state.theme;
@@ -2401,6 +2403,108 @@
     }, editing ? "Camera saved" : "Camera added");
   }
 
+  // ===== Training page: short A-or-B questions; every answer teaches the system. The primary gateway asks the vehicle
+  // questions (training_sync.py, from the 15 s camera samples) and collects all answers every 10 minutes. =====
+  const VEHICLE_TYPES = ["car", "motorcycle", "bus", "truck"];
+  const training = { tab: "vehicles", items: [], answered: 0, loaded: false, loading: false, error: "", kind: null, last: null, done: 0 };
+  async function loadTrainingItems() {
+    if (!isLive()) return;
+    training.loading = true;
+    try {
+      const data = await window.ACCISENSE_DATA.loadTraining();
+      Object.assign(training, { items: data.items, answered: data.answered, loaded: true, error: "" });
+    } catch (error) { training.error = String(error?.message || error); }
+    training.loading = false;
+    if (state.page === "training") renderPage();
+  }
+  const openIncidents = () => state.incidents.filter((i) => !i.verdict && !i.isTest && i.clipUrl && !skippedIncidents.has(i.id)).sort((x, y) => incidentTime(y) - incidentTime(x));
+  function trainingPage() {
+    const vehicles = training.items, incidents = openIncidents();
+    const tabs = `<div class="segmented pill-tabs training-tabs" data-seg="training-tab"><span class="seg-indicator" aria-hidden="true"></span><span class="seg-hover" aria-hidden="true"></span>${[["vehicles", "Is it a vehicle?", vehicles.length], ["incidents", "Was it an accident?", incidents.length]].map(([key, label, n]) => `<button class="${training.tab === key ? "selected" : ""}" data-action="training-tab" data-tab="${key}">${label} <span>${n}</span></button>`).join("")}</div>`;
+    const head = `${pageHeading("Training", tabs)}<p class="page-lead">Answer what the system was unsure about: each answer goes into its training and test sets (collected every 10 minutes). Keys: <kbd>A</kbd> / <kbd>B</kbd> to answer, <kbd>S</kbd> to skip${training.tab === "vehicles" ? ", <kbd>1</kbd>–<kbd>4</kbd> to correct the vehicle type" : ""}.${training.answered || training.done ? ` <strong>${training.answered + training.done}</strong> answered so far.` : ""}</p>`;
+    if (!isLive()) return `${head}<div class="panel empty-state"><span class="empty-icon">${icon("training", 19)}</span><strong>Sign in to the live workspace</strong><small>Questions come from the live cameras.</small></div>`;
+    const edit = can("operator");
+    const card = training.tab === "vehicles" ? vehicleCard(vehicles[0], edit) : incidentCard(incidents[0], edit);
+    return `${head}${training.error ? `<div class="panel empty-state"><strong>Could not load the questions</strong><small>${escapeHtml(training.error)}</small></div>` : card}`;
+  }
+  const undoButton = () => (training.last ? `<button class="text-button" data-action="training-undo">${icon("refresh", 14)} Undo last answer</button>` : "");
+  function vehicleCard(item, edit) {
+    if (training.loading && !training.loaded) return `<div class="panel empty-state"><strong>Loading questions…</strong></div>`;
+    if (!item) return `<div class="panel empty-state"><span class="empty-icon">${icon("check", 19)}</span><strong>No vehicle questions right now</strong><small>The gateway asks new ones from the camera samples every 10 minutes.</small>${undoButton()}</div>`;
+    const type = training.kind && training.kind.id === item.id ? training.kind.value : item.guess;
+    const camera = getCamera(item.camera_id);
+    return `<section class="panel training-card" data-item="${escapeHtml(item.id)}">
+      <div class="training-picture"><img src="${escapeHtml(item.imageUrl)}" alt="The spot the detector was unsure about, boxed in yellow"/>${item.frameUrl ? `<a class="training-frame-link" href="${escapeHtml(item.frameUrl)}" target="_blank" rel="noopener">${icon("fullscreen", 13)} Whole frame</a>` : ""}</div>
+      <div class="training-body">
+        <span class="modal-kicker">${escapeHtml(item.camera_id || "")}${camera ? ` · ${escapeHtml(camera.name)}` : ""}${item.note ? ` · ${escapeHtml(item.note)}` : ""}</span>
+        <h2>Is the thing in the yellow box a vehicle?</h2>
+        <p class="muted">The detector thought: <strong>${escapeHtml(item.guess || "vehicle")}</strong> (${Math.round((item.confidence || 0) * 100)}% sure).</p>
+        <div class="training-answers"><button class="button button-primary training-a" data-action="training-answer" data-answer="yes" ${edit ? "" : "disabled"}><kbd>A</kbd> Yes, a vehicle</button><button class="button button-secondary training-b" data-action="training-answer" data-answer="no" ${edit ? "" : "disabled"}><kbd>B</kbd> No</button><button class="button button-quiet" data-action="training-answer" data-answer="skip" ${edit ? "" : "disabled"}><kbd>S</kbd> Not sure</button></div>
+        <div class="training-types" role="radiogroup" aria-label="Vehicle type, if yes">${VEHICLE_TYPES.map((v, i) => `<button role="radio" aria-checked="${v === type}" class="${v === type ? "selected" : ""}" data-action="training-type" data-type="${v}"><kbd>${i + 1}</kbd> ${v}</button>`).join("")}</div>
+        <div class="training-foot"><small class="muted">${training.items.length - 1} more waiting${edit ? "" : " · operators and admins answer"}</small>${undoButton()}</div>
+      </div></section>`;
+  }
+  function incidentCard(incident, edit) {
+    if (!incident) return `<div class="panel empty-state"><span class="empty-icon">${icon("check", 19)}</span><strong>Every incident with a clip is answered</strong><small>New alerts appear here.</small>${undoButton()}</div>`;
+    return `<section class="panel training-card" data-incident="${escapeHtml(incident.id)}">
+      <div class="training-picture"><video id="training-clip" controls muted autoplay loop playsinline preload="metadata" src="${escapeHtml(clipSrc(incident))}" ${clipData(incident)}${incident.snapshotUrl ? ` poster="${escapeHtml(incident.snapshotUrl)}"` : ""}></video></div>
+      <div class="training-body">
+        <span class="modal-kicker">${escapeHtml(incident.id)} · ${escapeHtml(incident.cameraId)} · ${escapeHtml(relativeTime(incident))}</span>
+        <h2>Was this a real accident?</h2>
+        <p class="muted">The system reported: <strong>${escapeHtml(incident.type)}</strong>, ${escapeHtml(incident.severity.toLowerCase())} severity. The crash should be about 10 s into the clip.</p>
+        <div class="training-answers"><button class="button button-primary training-a" data-action="training-verdict" data-verdict="real" ${edit ? "" : "disabled"}><kbd>A</kbd> Real accident</button><button class="button button-secondary training-b" data-action="training-verdict" data-verdict="false_alarm" ${edit ? "" : "disabled"}><kbd>B</kbd> False alarm</button><button class="button button-quiet" data-action="training-verdict" data-verdict="skip" ${edit ? "" : "disabled"}><kbd>S</kbd> Skip</button></div>
+        <div class="training-foot"><small class="muted">${openIncidents().length - 1} more waiting</small>${undoButton()}</div>
+      </div></section>`;
+  }
+  function attachTrainingClip() { $("#training-clip")?.play?.().catch(() => {}); }
+  const skippedIncidents = new Set();
+  async function answerVehicle(value) {
+    const item = training.items[0];
+    if (!item || !can("operator")) return;
+    const cls = value === "yes" ? (training.kind?.id === item.id ? training.kind.value : item.guess) : null;
+    training.items.shift();
+    training.kind = null;
+    renderPage();
+    try {
+      await window.ACCISENSE_DATA.answerTraining(item.id, value, cls);
+      training.last = { kind: "vehicle", item };
+      if (value !== "skip") training.done += 1;
+      renderPage();
+    } catch (error) { training.items.unshift(item); renderPage(); showToast("Could not save", String(error?.message || error)); }
+  }
+  async function answerIncident(value) {
+    const incident = openIncidents().find((i) => !skippedIncidents.has(i.id));
+    if (!incident || !can("operator")) return;
+    if (value === "skip") { skippedIncidents.add(incident.id); training.last = { kind: "skip", id: incident.id }; renderPage(); return; }
+    try {
+      await window.ACCISENSE_DATA.rpc("set_incident_verdict", { p_id: incident.id, p_verdict: value });
+      incident.verdict = value;
+      training.last = { kind: "incident", id: incident.id };
+      training.done += 1;
+      renderPage();
+    } catch (error) { showToast("Could not save", String(error?.message || error)); }
+  }
+  async function undoTraining() {
+    const last = training.last;
+    training.last = null;
+    if (!last) return;
+    try {
+      if (last.kind === "vehicle") { await window.ACCISENSE_DATA.answerTraining(last.item.id, null); training.items.unshift(last.item); training.done = Math.max(0, training.done - 1); }
+      else if (last.kind === "incident") { await window.ACCISENSE_DATA.rpc("set_incident_verdict", { p_id: last.id, p_verdict: null }); const i = getIncident(last.id); if (i) i.verdict = ""; training.done = Math.max(0, training.done - 1); }
+      else skippedIncidents.delete(last.id);
+      renderPage();
+    } catch (error) { showToast("Could not undo", String(error?.message || error)); }
+  }
+  document.addEventListener("keydown", (event) => {
+    if (state.page !== "training" || event.ctrlKey || event.metaKey || event.altKey || event.target.closest?.("input, textarea, select, [contenteditable]")) return;
+    const key = event.key.toLowerCase();
+    if (training.tab === "vehicles" && ["1", "2", "3", "4"].includes(key) && training.items[0]) { training.kind = { id: training.items[0].id, value: VEHICLE_TYPES[Number(key) - 1] }; renderPage(); return; }
+    const value = { a: training.tab === "vehicles" ? "yes" : "real", b: training.tab === "vehicles" ? "no" : "false_alarm", s: "skip" }[key];
+    if (!value) return;
+    event.preventDefault();
+    if (training.tab === "vehicles") answerVehicle(value); else answerIncident(value);
+  });
+
   // ===== Was it a real accident? The answer trains the system: the primary gateway collects answered incidents' clips
   // every 10 minutes into its test sets (training_sync.py). Operators and admins answer; a second click clears it. =====
   function verdictBox(incident) {
@@ -2678,7 +2782,7 @@
   ["focusin", "click"].forEach((type) => document.addEventListener(type, (event) => { if (event.target.id === "global-search" && !event.target.value.trim()) searchSuggestions($("#search-results")); }));
 
   const PAGES = [["dashboard", "Dashboard", "home overview metrics summary", "grid"], ["footage", "Footage", "video stream camera recordings clips live", "camera"],
-    ["maps", "Incident map", "map location area responders", "pin"], ["logs", "Incident logs", "records history queue reports csv", "list"], ["system", "System status", "servers server cpu ram memory gpu vram usage health gateway pc", "monitor"], ["settings", "Settings", "preferences options configuration", "settings"]];
+    ["maps", "Incident map", "map location area responders", "pin"], ["logs", "Incident logs", "records history queue reports csv", "list"], ["system", "System status", "servers server cpu ram memory gpu vram usage health gateway pc", "monitor"], ["training", "Training", "train label answer teach vehicle false alarm real accident", "training"], ["settings", "Settings", "preferences options configuration", "settings"]];
   // [tab, the heading or label as shown on the page, extra words people might type, icon, short note]
   function settingsIndex() {
     const live = window.ACCISENSE_DATA?.enabled;
@@ -2949,6 +3053,11 @@
     switch (action) {
       case "sign-out": signOutToGate(); break;
       case "set-verdict": setVerdict(target.dataset.id, target.dataset.verdict); break;
+      case "training-tab": training.tab = target.dataset.tab; renderPage(); break;
+      case "training-answer": answerVehicle(target.dataset.answer); break;
+      case "training-verdict": answerIncident(target.dataset.verdict); break;
+      case "training-type": if (training.items[0]) { training.kind = { id: training.items[0].id, value: target.dataset.type }; renderPage(); } break;
+      case "training-undo": undoTraining(); break;
       case "osm-import": importOsmResponders(); break;
       case "staff-active": { const row = state.staffList?.find((r) => r.user_id === target.dataset.user); if (row && (row.active ? window.confirm(`Remove ${row.full_name}'s access now?\n\nThey are signed out of the data at once and cannot sign in again until an admin restores access.`) : true)) staffAction({ action: "update-staff", user_id: row.user_id, active: !row.active }, row.active ? "Access removed" : "Access restored"); break; }
       case "staff-reset": { const row = state.staffList?.find((r) => r.user_id === target.dataset.user); if (row && window.confirm(`Send ${row.full_name || row.email} a link to set a new password?
