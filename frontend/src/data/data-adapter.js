@@ -216,7 +216,8 @@
   async function rpc(name, args) {
     const response = await fetch(`${BASE}/rest/v1/rpc/${name}`, { method: "POST", headers: await headers({ "Content-Type": "application/json" }), body: JSON.stringify(args) });
     if (!response.ok) throw new Error(`${name}: HTTP ${response.status} ${await response.text()}`);
-    return response.json();
+    const text = await response.text();   // a function that returns nothing answers 204 with no body
+    return text ? JSON.parse(text) : null;
   }
 
   // The alerts Edge Function: Twilio SMS / calls, review actions, saving the Twilio token. Needs a signed-in operator.
