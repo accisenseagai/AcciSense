@@ -59,12 +59,14 @@ def load_yolo(weights, **opts):
         log("loading torch + ultralytics (slowest on the very first run after install)...")
     import torch
     import ultralytics
-    device = "cuda:0" if torch.cuda.is_available() else "cpu"
+    mps = getattr(torch.backends, "mps", None)
+    device = "cuda:0" if torch.cuda.is_available() else "mps" if mps and mps.is_available() else "cpu"   # mps: a Mac's GPU
     opts = dict(opts, device=device, verbose=False)
-    if device != "cpu":                                 # half precision: ~2x faster on the GPU, same detections
+    if device.startswith("cuda"):                       # half precision: ~2x faster on the GPU, same detections
         new = tuple(int(p) for p in ultralytics.__version__.split(".")[:3] if p.isdigit()) >= (8, 4, 80)
         opts.update({"quantize": 16} if new else {"half": True})
-    log(f"{weights} on {torch.cuda.get_device_name(0) if device != 'cpu' else 'CPU (CUDA not available!)'}")
+    where = torch.cuda.get_device_name(0) if device.startswith("cuda") else "the Mac's GPU (MPS)" if device == "mps" else "CPU (CUDA not available!)"
+    log(f"{weights} on {where}")
     return ultralytics.YOLO(weights), opts
 
 
@@ -158,6 +160,13 @@ STRAND_GRAY = 18       # grey levels (0-255) a pixel must differ by to count as 
 # rollover and single-vehicle catch in labels.csv. Mean brightness does not show this night: floodlights and
 # headlights keep the picture bright. Sharpness did not separate (real crashes as soft as 75, false alarms 56-149).
 NIGHT_SKY = 48          # median grey of the top fifth of the picture below this = dark night sky
+# The same checks are not trusted in heavy glare either: a soft lens or dirty cover (astigmatism) blooms every
+# headlight and lamp into a large white blob. Live CAM-009 street view, 30 Nov 2026: 4 such blooms and 4.5-5.5% of the
+# picture saturated over the 5 s before its two "crash scene" false alarms; every real picture catch in labels.csv had
+# at most 3 blooms and at most 3.9% saturated. Both must hold. Thin margin, measured on 2 false alarms: re-check
+# with more clips.
+GLARE_BLOOMS = 4        # median count of saturated blobs (>= 0.4% of the picture each) at or above this...
+GLARE_SAT_PCT = 4.3     # ...and median share (%) of saturated pixels (>= 235 grey) at or above this = glare blooms
 VIEW_EVERY_S, VIEW_KEEP_S = 0.2, 8.0   # one small grey picture per 0.2 s is kept for 8 s
 STRAND_HIT_S = 0.5     # ...OR it drove (>= MIN_SPEED) into a vehicle that stood there all along, so there are no pictures
 STRAND_HIT_DIFF = 0.7  # of the empty road: it was touching another vehicle this soon before it vanished, and this share
@@ -389,11 +398,12 @@ class AccidentEngine:
         self.dets = []          # this frame's detections without pedestrians
         self.views = deque()    # (t, grey picture, frame width, frame height, [(vehicle id or -1, box), ...]) of the last seconds
         self.sky = deque(maxlen=25)     # per view: median grey of the top fifth (dark night sky, see NIGHT_SKY)
+        self.glare = deque(maxlen=25)   # per view: (saturated blobs, saturated %), see GLARE_BLOOMS
 
     def scene_cut(self):
         """The video jumped to a different camera/clip: every track, contact and pending candidate is meaningless now."""
         for d in (self.tracks, self.hits, self.muted, self.alias, self.contact, self.movers, self.scans, self.wheeled,
-                  self.views, self.sky):
+                  self.views, self.sky, self.glare):
             d.clear()
         self.pending, self.sites, self.scan_start, self.recent = [], [], None, []
 
@@ -401,9 +411,16 @@ class AccidentEngine:
     def night_sky(self):
         return len(self.sky) >= 5 and float(np.median(self.sky)) < NIGHT_SKY
 
+    @property
+    def glare_blooms(self):
+        if len(self.glare) < 5:
+            return False
+        blooms, sat = np.median(np.array(self.glare), axis=0)
+        return blooms >= GLARE_BLOOMS and sat >= GLARE_SAT_PCT
+
     def _picture_untrusted(self):
         """Why the single-vehicle picture checks are not trusted now, or ""."""
-        return "at night" if self.night_sky else ""
+        return "at night" if self.night_sky else "in heavy headlight glare" if self.glare_blooms else ""
 
     def canon(self, tid):
         return self.alias.get(int(tid), int(tid))
@@ -474,6 +491,9 @@ class AccidentEngine:
             self.views.append((t, view[0].astype(np.int16), view[1], view[2], boxes))
             g = cv2.resize(np.asarray(view[0], np.uint8), (160, 90), interpolation=cv2.INTER_AREA)
             self.sky.append(float(np.median(g[:18])))
+            sat = (np.asarray(view[0]) >= 235).astype(np.uint8)
+            n, _, st, _ = cv2.connectedComponentsWithStats(sat)
+            self.glare.append((int((st[1:, 4] >= 0.004 * sat.size).sum()), 100.0 * float(sat.mean())))
             while t - self.views[0][0] > VIEW_KEEP_S:
                 self.views.popleft()
         gone = [self.tracks.pop(k) for k in [k for k, v in self.tracks.items() if t - v.last_seen > 1.5]]
