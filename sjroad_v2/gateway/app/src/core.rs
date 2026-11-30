@@ -1044,12 +1044,13 @@ fn ytdlp(base: &Path, hub: &Shared) -> Res<PathBuf> {
     Ok(exe)
 }
 
-/// The HLS address of a YouTube live stream (H.264, at most 720p: what the scanner and browsers play).
+/// The HLS address of a YouTube live stream (H.264, at most 720p: what the scanner and browsers play). YouTube may
+/// offer live video only as a video-only track (audio apart, nothing combined): bv* takes it; audio is not needed.
 fn youtube_stream(base: &Path, link: &str, hub: &Shared) -> Res<String> {
     let exe = ytdlp(base, hub)?;
     let out = Command::new(&exe)
         .args(["-g", "--no-warnings", "--no-playlist", "-f",
-            "best[height<=720][vcodec^=avc1][protocol^=m3u8]/best[vcodec^=avc1][protocol^=m3u8]/best[protocol^=m3u8]", link.trim()])
+            "bv*[height<=720][vcodec^=avc1][protocol^=m3u8]/b[height<=720][protocol^=m3u8]/bv*[protocol^=m3u8]/b[protocol^=m3u8]", link.trim()])
         .stdin(Stdio::null())
         .quiet()
         .output()
