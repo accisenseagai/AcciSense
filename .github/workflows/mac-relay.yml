@@ -11,7 +11,7 @@ permissions:
   contents: write
 jobs:
   build:
-    runs-on: macos-14   # macos-15 runs were cancelled in the queue (30 Nov 2026)
+    runs-on: macos-15-intel   # Apple-silicon runners were short of capacity on 30 Nov 2026 (jobs dropped); macos-14 is no longer offered. The build makes a universal app either way
     timeout-minutes: 30
     env:
       GH_TOKEN: ${{ github.token }}
