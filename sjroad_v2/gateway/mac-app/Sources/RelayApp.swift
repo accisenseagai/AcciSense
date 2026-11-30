@@ -300,7 +300,7 @@ final class Relay: ObservableObject {
         p.standardError = pipe
         pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
-            guard !data.isEmpty else { return }
+            guard !data.isEmpty else { handle.readabilityHandler = nil; return }   // MediaMTX ended: stop reading
             let text = String(decoding: data, as: UTF8.self)
             DispatchQueue.main.async { self?.received(text) }
         }
@@ -348,7 +348,12 @@ final class Relay: ObservableObject {
             }
         } else if line.contains("[path \(stream)]") && line.contains("ERR") {
             let reason = line.components(separatedBy: "[RTSP source] ").last ?? line
-            state = .waiting(hidePassword(reason))
+            // macOS 15+: an app needs Local Network permission to reach a camera on the LAN (Terminal has its own,
+            // which is why the old .command script worked); without it connections fail with "no route to host"
+            let blocked = reason.lowercased().contains("no route to host") || reason.lowercased().contains("operation not permitted")
+            state = .waiting(blocked
+                ? "macOS is blocking this app from the local network. Open System Settings > Privacy & Security > Local Network, turn on AcciSense Relay, then click Stop and Start relay again. (\(hidePassword(reason)))"
+                : hidePassword(reason))
         } else if line.contains("address already in use") {
             state = .stopped("Port \(relayPort) is already used on this Mac. Is the relay open twice, or the old relay script still running?")
         }
