@@ -14,7 +14,26 @@ import AppKit
 import CoreLocation
 import SwiftUI
 
-let tailscaleCLI = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+/// Tailscale's command line tool: inside the app (App Store and standalone versions), or installed on its own.
+let tailscaleCLIs = ["/Applications/Tailscale.app/Contents/MacOS/Tailscale", "/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale"]
+
+/// Tailscale gives every device an address in 100.64.0.0/10 (carrier-grade NAT range, not used by home networks).
+func isTailscaleIPv4(_ hostOrder: UInt32) -> Bool { hostOrder & 0xFFC0_0000 == 0x6440_0000 }
+
+/// This Mac's Tailscale address, read from its network interfaces (a "utun" tunnel), or nil when not connected.
+func tailscaleInterfaceIP() -> String? {
+    var head: UnsafeMutablePointer<ifaddrs>?
+    guard getifaddrs(&head) == 0, let first = head else { return nil }
+    defer { freeifaddrs(head) }
+    for entry in sequence(first: first, next: { $0.pointee.ifa_next }) {
+        guard let sa = entry.pointee.ifa_addr, sa.pointee.sa_family == UInt8(AF_INET),
+              String(cString: entry.pointee.ifa_name).hasPrefix("utun") else { continue }
+        let raw = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr.s_addr }
+        let ip = UInt32(bigEndian: raw)
+        if isTailscaleIPv4(ip) { return "\(ip >> 24).\(ip >> 16 & 255).\(ip >> 8 & 255).\(ip & 255)" }
+    }
+    return nil
+}
 let relayPort = 8554
 let supportDir: URL = {
     let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("AcciSense Relay")
@@ -116,6 +135,11 @@ func selfTest() -> Int32 {
     expect(yamlQuoted("a\"b\\c"), "\"a\\\"b\\\\c\"")
     expect(shareAddress(ip: "100.1.2.3", stream: "camera-ab", loc: "13.756512, 121.0583"), "rtsp://100.1.2.3:8554/camera-ab?loc=13.75651,121.05830")
     expect(shareAddress(ip: "100.1.2.3", stream: "camera-ab", loc: "95, 121"), "rtsp://100.1.2.3:8554/camera-ab")
+    expect(String(isTailscaleIPv4(0x6440_0001)), "true")    // 100.64.0.1
+    expect(String(isTailscaleIPv4(0x647F_FFFE)), "true")    // 100.127.255.254
+    expect(String(isTailscaleIPv4(0x6480_0001)), "false")   // 100.128.0.1
+    expect(String(isTailscaleIPv4(0xC0A8_0101)), "false")   // 192.168.1.1
+    print("Tailscale address on this machine: \(tailscaleInterfaceIP() ?? "none")")
     guard let mtx = Bundle.main.url(forAuxiliaryExecutable: "mediamtx") else { print("FAIL: mediamtx not bundled"); return 1 }
     let p = Process()
     p.executableURL = mtx
@@ -235,39 +259,73 @@ final class Relay: ObservableObject {
         if log.count > 300 { log.removeFirst(log.count - 300) }
     }
 
-    /// Tailscale's state from its own command line tool (part of the Mac app). Runs off the main thread.
+    @Published var checking = false
+    private var lastTailscaleNote = ""
+
+    /// Tailscale's state. Asks its command line tool first; when that gives no answer (the Mac App Store version run
+    /// from an app instead of Terminal can refuse or hang), the Tailscale address on this Mac's own network interface
+    /// is enough: connected means it has a 100.64.0.0/10 address. Runs off the main thread, one check at a time.
     func refreshTailscale() {
+        guard !checking else { return }
+        checking = true
         DispatchQueue.global(qos: .utility).async {
-            let installed = FileManager.default.isExecutableFile(atPath: tailscaleCLI)
-            var state = installed ? "not running" : "not installed", name = "", ip = ""
-            if installed, let data = Self.run(tailscaleCLI, ["status", "--json"]),
-               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                state = json["BackendState"] as? String ?? "unknown"
-                name = ((json["Self"] as? [String: Any])?["DNSName"] as? String ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "."))
-                if state == "Running", let out = Self.run(tailscaleCLI, ["ip", "-4"]) {
-                    ip = String(decoding: out, as: UTF8.self).split(separator: "\n").first.map(String.init) ?? ""
+            let appThere = FileManager.default.fileExists(atPath: "/Applications/Tailscale.app")
+            let cli = tailscaleCLIs.first { FileManager.default.isExecutableFile(atPath: $0) }
+            var state = "not running", name = "", ip = "", note = ""
+            if let cli {
+                let (data, err) = Self.run(cli, ["status", "--json"])
+                if let data, let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    state = json["BackendState"] as? String ?? "unknown"
+                    name = ((json["Self"] as? [String: Any])?["DNSName"] as? String ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "."))
+                    ip = ((json["Self"] as? [String: Any])?["TailscaleIPs"] as? [String])?.first { $0.contains(".") } ?? ""
+                } else {
+                    note = "Tailscale's command line tool gave no answer (\(err)); checking this Mac's network instead"
                 }
             }
+            if ip.isEmpty || state != "Running", let found = tailscaleInterfaceIP() {
+                ip = found; state = "Running"   // the tunnel is up: that is all the relay needs
+                if name.isEmpty { name = Host.current().localizedName ?? "this Mac" }
+            } else if state != "Running" {
+                ip = ""
+            }
+            let installed = appThere || cli != nil || !ip.isEmpty
+            if !installed { state = "not installed" }
+            let summary = state == "Running" ? "Tailscale connected: \(name) (\(ip))" : "Tailscale: \(state)" + (note.isEmpty ? "" : " · \(note)")
             DispatchQueue.main.async {
                 self.tailscaleInstalled = installed
                 self.tailscaleState = state
                 self.tailscaleName = name
                 self.tailscaleIP = ip
+                self.checking = false
+                if summary != self.lastTailscaleNote { self.say(summary); self.lastTailscaleNote = summary }
             }
         }
     }
 
-    static func run(_ path: String, _ args: [String]) -> Data? {
+    /// Runs a command line tool and returns its output, or nil and why. Gives up after `timeout` seconds.
+    static func run(_ path: String, _ args: [String], timeout: TimeInterval = 5) -> (Data?, String) {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: path)
         p.arguments = args
-        let pipe = Pipe()
-        p.standardOutput = pipe
-        p.standardError = Pipe()
-        guard (try? p.run()) != nil else { return nil }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        let out = Pipe(), err = Pipe()
+        p.standardOutput = out
+        p.standardError = err
+        p.standardInput = FileHandle.nullDevice
+        do { try p.run() } catch { return (nil, error.localizedDescription) }
+        var data = Data()
+        let reading = DispatchGroup()
+        reading.enter()
+        DispatchQueue.global(qos: .utility).async { data = out.fileHandleForReading.readDataToEndOfFile(); reading.leave() }
+        if reading.wait(timeout: .now() + timeout) == .timedOut {
+            p.terminate()
+            return (nil, "no answer in \(Int(timeout)) s")
+        }
         p.waitUntilExit()
-        return p.terminationStatus == 0 ? data : nil
+        if p.terminationStatus != 0 {
+            let why = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            return (nil, why.isEmpty ? "exit \(p.terminationStatus)" : String(why.prefix(160)))
+        }
+        return (data, "")
     }
 
     var cameraProblem: String? {
@@ -476,16 +534,7 @@ struct ContentView: View {
                 Card { steps }
                 if relay.state == .connected || relay.running { Card { addressCard } }
                 Card { VoiceBoxCard() }
-                Card {
-                    DisclosureGroup(isExpanded: $showLog) {
-                        ScrollView {
-                            Text(relay.log.suffix(120).joined(separator: "\n"))
-                                .font(.system(size: 11, design: .monospaced))
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .textSelection(.enabled)
-                        }.frame(height: 160)
-                    } label: { Text("Log").font(.system(size: 13, weight: .semibold)).foregroundColor(.ink) }
-                }
+                Card { logCard }
             }
             .padding(20)
         }
@@ -534,15 +583,26 @@ struct ContentView: View {
         StepRow(1, "Install Tailscale", done: relay.tailscaleInstalled,
                 detail: relay.tailscaleInstalled ? "Installed." : "Tailscale connects this Mac to the AcciSense laptop privately. Install it, open it and allow the VPN configuration.") {
             if !relay.tailscaleInstalled {
-                Button("Download Tailscale") { NSWorkspace.shared.open(URL(string: "https://tailscale.com/download/mac")!) }.buttonStyle(LimeButton())
+                HStack {
+                    Button("Download Tailscale") { NSWorkspace.shared.open(URL(string: "https://tailscale.com/download/mac")!) }.buttonStyle(LimeButton())
+                    Button(relay.checking ? "Checking…" : "Refresh") { relay.refreshTailscale() }
+                        .buttonStyle(LimeButton(secondary: true))
+                        .disabled(relay.checking)
+                }
             }
         }
         Divider()
         StepRow(2, "Sign in to Tailscale", done: relay.signedIn,
                 detail: relay.signedIn ? "Signed in as \(relay.tailscaleName) (\(relay.tailscaleIP))."
                     : "Accept the Tailscale invite email from the AcciSense team, then click the Tailscale icon in the menu bar and choose Log in. Tailscale now says: \(relay.tailscaleState).") {
-            if relay.tailscaleInstalled && !relay.signedIn {
-                Button("Open Tailscale") { NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications/Tailscale.app")) }.buttonStyle(LimeButton())
+            HStack {
+                if relay.tailscaleInstalled && !relay.signedIn {
+                    Button("Open Tailscale") { NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications/Tailscale.app")) }.buttonStyle(LimeButton())
+                }
+                // checks again now (it also checks by itself every 3 seconds)
+                Button(relay.checking ? "Checking…" : "Refresh") { relay.refreshTailscale() }
+                    .buttonStyle(LimeButton(secondary: true))
+                    .disabled(relay.checking)
             }
         }
         Divider()
@@ -563,6 +623,55 @@ struct ContentView: View {
                         .disabled(!relay.signedIn || relay.cameraProblem != nil)
                 }
                 if !relay.signedIn { Text("Finish step 2 first.").font(.system(size: 11)).foregroundColor(.muted) }
+            }
+        }
+    }
+
+    /// The log: newest line kept in view, errors in red and warnings in amber, Copy and Clear.
+    var logCard: some View {
+        DisclosureGroup(isExpanded: $showLog) {
+            VStack(alignment: .leading, spacing: 8) {
+                ScrollViewReader { reader in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 2) {
+                            if relay.log.isEmpty {
+                                Text("Nothing yet. Tailscale checks and the relay's messages appear here.").foregroundColor(.muted)
+                            }
+                            ForEach(Array(relay.log.enumerated()), id: \.offset) { i, line in
+                                Text(line)
+                                    .foregroundColor(line.contains(" ERR ") || line.contains("cannot") ? .bad : line.contains(" WAR ") ? .warn : .ink)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .id(i)
+                            }
+                        }
+                        .font(.system(size: 11, design: .monospaced))
+                        .textSelection(.enabled)
+                        .padding(8)
+                    }
+                    .frame(height: 200)
+                    .background(RoundedRectangle(cornerRadius: 10).fill(Color.field))
+                    .onChange(of: relay.log.count) { count in
+                        if count > 0 { withAnimation(.easeOut(duration: 0.15)) { reader.scrollTo(count - 1, anchor: .bottom) } }
+                    }
+                    .onAppear { if !relay.log.isEmpty { reader.scrollTo(relay.log.count - 1, anchor: .bottom) } }
+                }
+                HStack {
+                    Button("Copy log") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(relay.log.joined(separator: "\n"), forType: .string)
+                    }.buttonStyle(LimeButton(secondary: true)).disabled(relay.log.isEmpty)
+                    Button("Clear") { relay.log.removeAll() }.buttonStyle(LimeButton(secondary: true)).disabled(relay.log.isEmpty)
+                    Spacer()
+                    Text("\(relay.log.count) lines · passwords hidden").font(.system(size: 11)).foregroundColor(.muted)
+                }
+            }
+            .padding(.top, 6)
+        } label: {
+            HStack {
+                Text("Log").font(.system(size: 13, weight: .semibold)).foregroundColor(.ink)
+                if let last = relay.log.last, !showLog {
+                    Text(last).font(.system(size: 11, design: .monospaced)).foregroundColor(.muted).lineLimit(1).truncationMode(.middle)
+                }
             }
         }
     }
