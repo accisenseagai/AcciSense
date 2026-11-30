@@ -60,6 +60,8 @@ mkdir -p build/dmg
 cp -R "$APP" build/dmg/
 ln -s /Applications build/dmg/Applications
 cp README.txt "build/dmg/Read me first.txt"
-hdiutil create -volname "AcciSense Relay" -srcfolder build/dmg -ov -format UDZO dist/AcciSense-Relay.dmg
+# explicit size with room to spare: hdiutil's own estimate from -srcfolder can come out too small ("No space left")
+size_mb=$(( $(du -sm build/dmg | cut -f1) + 40 ))
+hdiutil create -volname "AcciSense Relay" -srcfolder build/dmg -size "${size_mb}m" -ov -format UDZO dist/AcciSense-Relay.dmg
 hdiutil verify dist/AcciSense-Relay.dmg
 ls -la dist
