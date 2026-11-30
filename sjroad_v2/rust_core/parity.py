@@ -26,8 +26,9 @@ LOOKS = {"done": 0, "skipped": 0}
 GATE_SKIP = 1
 
 
-def replay(make, fps, dets, conds, scans, seen, rust, gate=False):
+def replay(make, fps, dets, conds, scans, seen, rust, gate=False, lag=0):
     eng, alerts, notes = make(), [], []
+    late = []   # lag > 0: (frame to apply at, look time, boxes): damage results arriving late, as from a worker thread
     skip = itertools.cycle([True] * GATE_SKIP + [False])   # when not wanted: skip GATE_SKIP looks, run 1
     start = time.perf_counter()
     for k, (d, c) in enumerate(zip(dets, conds)):
@@ -38,12 +39,18 @@ def replay(make, fps, dets, conds, scans, seen, rust, gate=False):
         if rust and view is not None:
             view = (np.ascontiguousarray(view[0], np.uint8), float(view[1]), float(view[2]))
         found = list(eng.update(k / fps, d, c, view))
-        if scans and not c.get("shake") and eng.scan_due(k / fps) and not (gate and not eng.damage_wanted(k / fps) and next(skip) and count("skipped")):
+        while late and late[0][0] <= k:
+            _, t_look, b = late.pop(0)
+            found += list(eng.damage_scan(t_look, b))
+        if scans and not late and not c.get("shake") and eng.scan_due(k / fps) and not (gate and not eng.damage_wanted(k / fps) and next(skip) and count("skipped")):
             count("done") if gate else None
             boxes = scans[k] if len(eng.dets) else []
             if rust:
                 boxes = [(float(b[0]), float(b[1]), float(b[2]), float(b[3]), float(b[4]), int(b[5])) for b in boxes]
-            found += list(eng.damage_scan(k / fps, boxes))
+            if lag and len(eng.dets):   # the pipeline only sends frames with vehicles to the model
+                late.append((k + lag, k / fps, boxes))
+            else:
+                found += list(eng.damage_scan(k / fps, boxes))
         alerts += [(round(a[4]["t_event"], 3), tuple(int(i) for i in a[1]), tuple(round(float(v), 1) for v in a[2]),
                     a[4]["kind"], round(float(a[0]), 3)) for a in found]
         if rust:
@@ -63,6 +70,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--labels", default="labels.csv")
     ap.add_argument("--events", action="store_true")
+    ap.add_argument("--lag", type=int, default=0, help="Rust engine gets damage-model results this many frames late")
     ap.add_argument("--gate", action="store_true", help="Rust engine skips damage-model looks damage_wanted() rejects")
     args = ap.parse_args()
     eargs = argparse.Namespace(weights=da.WEIGHTS, conf=da.CONF, imgsz=da.IMGSZ, redetect=False)
@@ -89,7 +97,7 @@ def main():
         seen = ev.views(video, fps, Path("cache") / f"{video.stem}_views_{max(1, round(fps * da.VIEW_EVERY_S))}.npz")
         results = {}
         for name, make, rust in (("python", da.AccidentEngine, False), ("rust", accisense_core.AccidentEngine, True)):
-            alerts, notes, secs = replay(make, fps, dets, conds, scans, seen, rust, args.gate and rust)
+            alerts, notes, secs = replay(make, fps, dets, conds, scans, seen, rust, args.gate and rust, args.lag if rust else 0)
             results[name] = (alerts, notes)
             took[name] += secs
             hit = sum(any(ev.matches((a[0], a[2]), c) for a in alerts) for c in crashes)

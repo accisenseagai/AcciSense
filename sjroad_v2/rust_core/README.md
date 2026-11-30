@@ -80,6 +80,7 @@ for every camera at full rate (or TensorRT models, not yet checked for accuracy)
 | TensorRT FP16 vehicle model (yolo11s.engine), evaluate.py on labels.csv | 34/43 crashes instead of 35 (misses test.mp4) | no |
 | TensorRT FP16 damage model (accm.engine) | 34/43 and 1 false alarm (test_video_5) | no |
 | Skip damage-model looks when no vehicle braked hard and no site is open (`AccidentEngine.damage_wanted`, `parity.py --gate`) | 42% fewer looks, but loses the 334 s crash in test_video_14; skipping every other such look still loses it (damage sites must start before the brake) | no (method kept for experiments) |
+| Damage model on its own thread (results 1-3 frames late) | Accuracy unchanged (`parity.py --lag 1/2/3`: all 17 clips identical), but no speed gain: one camera `--every-frame`, alternating runs, 35-39 fps with and without; the GPU is the limit, a thread only shares it | no |
 | GPU video decoding (`--hwaccel`), 3 file cameras for 40 s | CPU 25% to 15%, but AI throughput 30.5 to 24.7 frames/s: decoding competes with the models on this GPU | off by default |
 
 The quiet-camera cap (`--max-fps 10`, 3x for 3 s when two vehicles are close) stays the main way to fit more cameras.
