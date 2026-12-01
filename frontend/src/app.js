@@ -2346,15 +2346,18 @@
       });
     }
     if (form.id === "camera-locations-form") {
+      const moved = [];
       return opsWrite(async () => {
         for (const camera of state.cameras) {
           const lat = f[`lat-${camera.id}`].value, lng = f[`lng-${camera.id}`].value;
           const next = { lat: lat === "" ? null : Number(lat), lng: lng === "" ? null : Number(lng) };
           if (next.lat !== camera.lat || next.lng !== camera.lng) await window.ACCISENSE_DATA.write("PATCH", "cameras", `?id=eq.${encodeURIComponent(camera.id)}`, next);
+          if (next.lat != null && next.lng != null && (next.lat !== camera.lat || next.lng !== camera.lng)) moved.push({ id: camera.id, ...next });
         }
         state.nearestCache = {};
         recomputeRoutes(undefined, true);
-      }, "Camera locations saved");
+      }, "Camera locations saved").then((ok) => { if (ok && moved.length) importOsmResponders(moved); return ok; });   // nearby responders
+                                    // (and their numbers) of the cameras that got (new) coordinates
     }
     if (form.id === "responder-add-form") {
       return opsWrite(async () => {
@@ -2383,15 +2386,54 @@
 
   // Hospitals, police, fire and ambulance stations around every camera, from OpenStreetMap (Overpass API).
   // New places are added; places already in the list keep the operator's edits. Clinics come in switched off.
-  async function importOsmResponders() {
-    const cams = state.cameras.filter((c) => c.lat != null && c.lng != null);
-    if (!cams.length) { showToast("No camera locations", "Set camera latitude and longitude first."); return; }
-    const radius = Math.round(Number(state.alertSettings?.responder_radius_km || 15) * 1000);
-    const around = cams.map((c) => `nwr["amenity"~"^(hospital|clinic|police|fire_station)$"](around:${radius},${c.lat},${c.lng});nwr["emergency"="ambulance_station"](around:${radius},${c.lat},${c.lng});`).join("");
-    showToast("Importing from OpenStreetMap…", "This can take up to a minute.");
+  // Hospitals, clinics, police, fire stations and ambulance stations within the responder radius (Settings › Advanced)
+  // of the given cameras, from OpenStreetMap, with the phone numbers mapped there. Runs by itself when a camera is added
+  // or moved (only around that camera) and from the "Import from OpenStreetMap" button (around every camera).
+  // osm_id -> phone (E.164) from Google Places for the given rows, or an empty map without a Google Maps key / Places API.
+  async function googlePhones(rows) {
+    const key = state.alertSettings?.google_maps_key, found = new Map();
+    if (!key || !rows.length) return found;
     try {
-      const response = await fetch("https://overpass-api.de/api/interpreter", { method: "POST", body: new URLSearchParams({ data: `[out:json][timeout:90];(${around});out center tags;` }) });
-      if (!response.ok) throw new Error(`OpenStreetMap is busy (HTTP ${response.status}). Try again in a minute.`);
+      await loadGoogleMaps(key);
+      const { Place } = await google.maps.importLibrary("places");
+      for (const r of rows.slice(0, 60)) {          // one lookup per place, at most 60 per import (Google bills per lookup)
+        try {
+          const { places } = await Place.searchByText({ textQuery: r.name, fields: ["location", "nationalPhoneNumber", "internationalPhoneNumber"],
+            locationBias: { center: { lat: r.lat, lng: r.lng }, radius: 300 }, maxResultCount: 1 });
+          const g = places?.[0];
+          const phone = g && phoneE164(g.internationalPhoneNumber || g.nationalPhoneNumber || "");
+          const far = g?.location ? haversineM(r.lat, r.lng, g.location.lat(), g.location.lng()) : Infinity;
+          if (phone && far <= 300) found.set(r.osm_id, phone);
+        } catch { /* one place failing does not stop the rest */ }
+      }
+    } catch (error) {
+      showToast("Phone numbers from Google skipped", `${error.message || error}. Turn on "Places API (New)" for the Google Maps key to fill in missing numbers.`);
+    }
+    return found;
+  }
+  const haversineM = (la1, lo1, la2, lo2) => {
+    const R = 6371000, r = Math.PI / 180, a = Math.sin((la2 - la1) * r / 2) ** 2 + Math.cos(la1 * r) * Math.cos(la2 * r) * Math.sin((lo2 - lo1) * r / 2) ** 2;
+    return 2 * R * Math.asin(Math.sqrt(a));
+  };
+  const OVERPASS = ["https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter"];
+  async function importOsmResponders(only = null) {
+    const cams = (only || state.cameras).filter((c) => c.lat != null && c.lng != null);
+    if (!cams.length) { showToast("No camera locations", "Set camera latitude and longitude first."); return; }
+    const km = Number(state.alertSettings?.responder_radius_km || 15), radius = Math.round(km * 1000);
+    const where = only ? cams.map((c) => c.id).join(", ") : "every camera";
+    const around = cams.map((c) => `nwr["amenity"~"^(hospital|clinic|police|fire_station)$"](around:${radius},${c.lat},${c.lng});nwr["emergency"="ambulance_station"](around:${radius},${c.lat},${c.lng});`).join("");
+    showToast(`Finding responders near ${where}…`, `Hospitals, clinics, police and fire stations within ${km} km, from OpenStreetMap. This can take up to a minute.`);
+    try {
+      let response = null, lastError = "";
+      for (const url of OVERPASS) {      // the main server is often busy: try the mirror before giving up
+        try {
+          response = await fetch(url, { method: "POST", body: new URLSearchParams({ data: `[out:json][timeout:90];(${around});out center tags;` }) });
+          if (response.ok) break;
+          lastError = `HTTP ${response.status}`;
+        } catch (error) { lastError = error.message; }
+        response = null;
+      }
+      if (!response) throw new Error(`OpenStreetMap is busy (${lastError}). Try again in a minute with Settings › Responders › Import.`);
       const TYPE = { hospital: "hospital", clinic: "clinic", police: "police", fire_station: "fire" };
       const rows = (await response.json()).elements.map((el) => {
         const t = el.tags || {}; const lat = el.lat ?? el.center?.lat; const lng = el.lon ?? el.center?.lon;
@@ -2401,8 +2443,27 @@
         return { osm_id: `${el.type}/${el.id}`, name: t.name || t.official_name, type, hotline: phones[0] || null, sms_number: phones.find((p) => /^\+639\d{9}$/.test(p)) || null,
                  lat, lng, address: [t["addr:street"], t["addr:city"]].filter(Boolean).join(", ") || null, source: "osm", active: type !== "clinic" };
       }).filter(Boolean);
+      // Most places on OpenStreetMap here have no phone number (89 within 15 km of Batangas City, 17 with one). With a
+      // Google Maps key, the missing ones are looked up on Google by name and place, kept only when Google's place lies
+      // within 300 m of the mapped one. Numbers an operator typed in are never replaced.
+      const known = new Map(state.responders.filter((r) => r.osm_id).map((r) => [r.osm_id, r]));
+      const fromGoogle = await googlePhones(rows.filter((r) => !r.hotline && !known.get(r.osm_id)?.hotline));
+      for (const r of rows) {
+        const g = fromGoogle.get(r.osm_id);
+        if (g) Object.assign(r, { hotline: g, sms_number: r.sms_number || (/^\+639\d{9}$/.test(g) ? g : null) });
+        const had = known.get(r.osm_id);
+        if (g && had && !had.hotline) await window.ACCISENSE_DATA.write("PATCH", "responders", `?id=eq.${had.id}`, { hotline: r.hotline, sms_number: had.sms_number || r.sms_number, updated_at: new Date().toISOString() }, "return=minimal");
+      }
       const added = await window.ACCISENSE_DATA.write("POST", "responders", "?on_conflict=osm_id", rows, "resolution=ignore-duplicates,return=representation");
-      showToast("OpenStreetMap import done", `${added.length} new of ${rows.length} found.`);
+      const LABEL = { hospital: "hospital", clinic: "clinic", police: "police station", fire: "fire station", rescue: "ambulance station", other: "other" };
+      const byType = Object.entries(rows.reduce((n, r) => ({ ...n, [r.type]: (n[r.type] || 0) + 1 }), {}))
+        .map(([t, n]) => `${n} ${LABEL[t] || t}${n === 1 ? "" : "s"}`).join(", ");
+      const noPhone = rows.filter((r) => !r.hotline && !known.get(r.osm_id)?.hotline).length;
+      const googleNote = fromGoogle.size ? ` ${fromGoogle.size} phone number${fromGoogle.size === 1 ? "" : "s"} from Google.` : "";
+      showToast(rows.length ? `${rows.length} responders within ${km} km of ${where}` : `No responders mapped within ${km} km of ${where}`,
+        rows.length ? `${byType}. ${added.length} new.${googleNote}${noPhone ? ` ${noPhone} have no phone number on the map: add them in Settings › Responders.` : " All have a phone number."}`
+          : "Add them by hand in Settings › Responders, or raise the radius in Settings › Emergency alerts › Advanced.");
+      if (added.length) window.ACCISENSE_DATA.alerts({ action: "routes", camera_ids: cams.map((c) => c.id) }).catch(() => {});   // road distances to the new ones
     } catch (error) {
       showToast("Import failed", error.message);
     }
@@ -2609,7 +2670,7 @@
     state.modal = null;
     if (!editing) { state.selectedCamera = row.id; state.footageLive = true; state.page = "footage"; }   // the reload after saving shows it
     if (!rtsp && hadRtsp && row.stream_url === state.cameras.find((c) => c.id === editing)?.streamUrl) row.stream_url = null;   // the gateway's address goes with the RTSP address
-    await opsWrite(async () => {
+    const saved = await opsWrite(async () => {
       const id = editing || row.id;
       if (editing) await window.ACCISENSE_DATA.write("PATCH", "cameras", `?id=eq.${encodeURIComponent(editing)}`, row);
       else await window.ACCISENSE_DATA.write("POST", "cameras", "", row);
@@ -2617,6 +2678,7 @@
       else if (hadRtsp) await window.ACCISENSE_DATA.write("DELETE", "camera_sources", `?camera_id=eq.${encodeURIComponent(id)}`);
       if (moved) window.ACCISENSE_DATA.alerts({ action: "routes", camera_ids: [id] }).catch(() => {});   // road distances to responders from the new spot
     }, editing ? "Camera saved" : "Camera added");
+    if (saved && moved && isLive()) importOsmResponders([{ id: editing || row.id, lat: row.lat, lng: row.lng }]);   // its nearby responders and their numbers
   }
 
   // ===== Training page: short A-or-B questions; every answer teaches the system. The primary gateway asks the vehicle
