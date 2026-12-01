@@ -46,7 +46,10 @@ AcciSense watches existing road CCTV cameras, detects vehicle accidents, and put
 
 - Apply `supabase/migrations/` in order (Supabase CLI: `supabase db push`, or paste them into the SQL editor).
 - The trigger in `20261127153633_emergency_alerts.sql` names this project's URL. Change `ffaoqffqrydnyikjctph` when using another project.
-- Deploy the function: `supabase functions deploy alerts --no-verify-jwt`. It authorizes every request itself.
+- Deploy the function: `supabase functions deploy alerts --no-verify-jwt`. It authorizes every request itself. Apply the migrations first: the function needs `claim_dispatch()` from `20261201110000_dispatch_hardening.sql`.
+- Tests (none of them reach Twilio or a real phone):
+  - `deno test --allow-env --allow-read supabase/functions/alerts/`: the alerts function against a fake Supabase and Twilio. Run it without `--allow-net`.
+  - `psql "$LOCAL_DB_URL" -v ON_ERROR_STOP=1 -f supabase/tests/dispatch_hardening.test.sql`: the dispatch checks, on a **local** database with every migration applied. It rolls itself back.
 - Under Authentication, turn off public sign-ups. Staff accounts are created from the dashboard (see Staff accounts).
 
 **Dashboard (Vercel)**

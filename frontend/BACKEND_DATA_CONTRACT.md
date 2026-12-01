@@ -304,14 +304,36 @@ Snapshots: create a **public** Storage bucket named `snapshots` and upload each 
 
 `using (true)` lets anyone with the dashboard URL read every incident. Fine for the hackathon demo; add Supabase Auth and a stricter policy before real use.
 
+> **Out of date.** The SQL above is the first version. Since `20261128134655_staff_accounts.sql`, reads need a signed-in, active staff account (`public.is_staff()`), and the `snapshots` and `clips` buckets are private: the dashboard and alert SMS use signed links. `supabase/migrations/` is the source of truth until this section is rewritten.
+
 ## Emergency alerts (Twilio)
 
 When `upload_supabase.py` inserts an incident, a database trigger calls the Supabase Edge Function `alerts` (source: `supabase/functions/alerts/index.ts`).
 
 | Severity (final detector severity) | What happens automatically | Dashboard |
 |---|---|---|
-| Minor, Moderate | SMS with the 25 s clip link and a map link to the team numbers and to the nearest responder's mobile. Status `Awaiting review` | Operator chooses: **Call hotline (connect me)** (Twilio rings the operator phone, then connects it to the responder's hotline), **Send automated voice call** (Twilio reads the incident to the responder), or **Mark checked** |
+| Minor, Moderate | SMS with the 25 s clip link and a map link to the team numbers and to the nearest responder's mobile. Status `Awaiting review` | Operator chooses: **Call hotline (connect me)** (Twilio rings the operator phone, then connects it to the responder's hotline), **Send automated voice call** (Twilio reads the incident to the responder), or **Mark checked** (also **Mark done** on the row in Incident logs › Needs action, which marks every alert in a grouped row) |
 | Severe, Critical | Same SMS, plus an automated voice call to the nearest responder's hotline. Status `Auto-called`, or `Call failed` | Shows what was sent. **Send automatic alert now** appears only if no automatic alert went out |
+
+The automatic call for Severe/Critical goes out on the detector's severity alone, before anyone reviews the incident. Whether that should wait for an operator is an open decision; the limits below apply either way.
+
+**Dispatch checks (`20261201110000_dispatch_hardening.sql`).** Every automatic alert, automated voice call and "Call hotline" is first claimed by `public.claim_dispatch()` (service role only). Every attempt is a row in `dispatch_requests`, including the refused ones, with the reason. Each `notifications` row links to its claim through `dispatch_id`.
+
+| Check | Rule | Refused with |
+|---|---|---|
+| One automatic alert per incident | Trigger and **Send automatic alert now** share it. A failed one (call failed, or nothing delivered) can be retried. A claim left unfinished for 5 minutes stops blocking. | 409 (the trigger gets 200 "skipped") |
+| One send per click | The dashboard sends a new `request_key` with each confirmed click. The same key twice is answered once. | 409 |
+| Responder | Active, has a hotline, and is either among the 3 nearest to the camera (what the dashboard offers) or within the alert radius | 400 |
+| Same responder again | One call per responder per incident every 2 minutes | 429 |
+| Per incident | At most 5 dashboard sends | 429 |
+| Per operator | At most 10 sends in 10 minutes | 429 |
+| Everyone | At most 30 **real** (not test mode) sends in 10 minutes, the trigger included. Past that, real alerts pause until the window clears: a flood usually means the detector is misfiring. | 429 |
+| Test incidents | `is_test` incidents and `DEMO-` cameras always run in test mode | (not refused) |
+
+- If the check itself cannot run, a dashboard request is refused (503) and nothing is sent. The trigger's automatic alert falls back to the earlier check (no automatic message logged yet) and still goes out.
+- The limits are constants at the top of `claim_dispatch()`. Change them in a new migration.
+- A signed-in account without the operator role trying to alert or call is written to `admin_audit` as "dispatch refused".
+- Deploy order: apply the migration **before** deploying this version of the `alerts` function.
 
 - Philippine numbers cannot receive MMS, so the video goes as a link in the SMS.
 - **Nearest responder:** `nearest_responders(camera_id)` ranks active responders that have a phone number by **drive time** from the camera, within the radius set in the dashboard. It also returns the road distance.
@@ -323,11 +345,11 @@ When `upload_supabase.py` inserts an incident, a database trigger calls the Supa
   - **Routing server:** the default is the public OSRM demo server (`router.project-osrm.org`), which allows about 1 request per second and isn't meant for production. For production, run your own OSRM with the Philippines map extract and set its URL in Settings → Emergency alerts.
   - **Drive times** are free-flow estimates and ignore traffic.
 - **Responders:** hospitals, police, fire and ambulance stations from OpenStreetMap (89 imported around Batangas City). Clinics are imported switched off. Most have no hotline in OpenStreetMap: fill them in under Settings → Emergency alerts.
-- **Test mode (on by default):** every SMS and call goes to the test numbers. The real recipient is only written to the log. The operator's own phone, the first leg of "Call hotline", is still rung.
+- **Test mode (on by default):** every SMS and call goes to the test numbers. The real recipient is only written to the log. The operator's own phone, the first leg of "Call hotline", is still rung. Test incidents and `DEMO-` cameras are always in test mode, whatever this setting says.
 - **Log:** every attempt is a row in `notifications`: channel, recipient, status, Twilio SID and any error. The incident drawer shows it.
 - **Security:**
   - Changing settings, editing responders and pressing call buttons all need an operator signed in with Supabase Auth.
   - The Twilio Auth Token is stored in `private.alert_secrets` and never sent to the browser.
-  - The trigger authenticates itself to the function with a random secret stored in that same private table.
+  - The trigger authenticates itself to the function with a random secret stored in that same private table. The function compares it in constant time.
 
-Tables: `alert_settings` (one row), `responders`, `notifications`. New columns: `cameras.lat`, `cameras.lng`, `incidents.responder_id`, `incidents.reviewed_at`, `incidents.reviewed_by`.
+Tables: `alert_settings` (one row), `responders`, `notifications`, `dispatch_requests`. New columns: `cameras.lat`, `cameras.lng`, `incidents.responder_id`, `incidents.reviewed_at`, `incidents.reviewed_by`.
