@@ -63,4 +63,4 @@ AcciSense watches existing road CCTV cameras, detects vehicle accidents, and put
 
 ## Data contract
 
-`frontend/BACKEND_DATA_CONTRACT.md` lists every table, column and file, and how detector output maps to what the dashboard shows.
+`frontend/BACKEND_DATA_CONTRACT.md` lists every table, column and file, and how detector output maps to what the dashboard shows
