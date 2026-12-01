@@ -70,6 +70,7 @@
     pageSize: 5,
     logView: "action",          // action (Needs Action) | handled | verified | false (False Alerts) | all: see LOG_TABS
     logChipToday: false,
+    logSelected: new Set(),     // incident ids ticked in Incident logs (bulk Mark done / Remove)
     logFiltersOpen: false,
     logExpanded: new Set(),
     footageRange: "Last 24 hours",
@@ -1105,56 +1106,139 @@
     return [...leadOf.values()].sort((a, b) => latest(b) - latest(a));
   }
 
-  const PENDING_LABEL = { checked: "Marking checked…", bridge: "Calling…", voice: "Calling…", auto: "Sending alert…" };
+  const PENDING_LABEL = { checked: "Saving…", bridge: "Calling…", voice: "Calling…", auto: "Sending alert…", close: "Saving…", remove: "Removing…" };
   const pendingPill = (action) => `<span class="row-pending" role="status">${icon("refresh", 13, "spin-icon")}<span>${PENDING_LABEL[action] || "Working…"}</span><i class="row-progress" aria-hidden="true"></i></span>`;
   // Calling happens in the incident panel, where the photo, responder and history are in view. Marking done is also
-  // here on the row: it marks every alert of the row's group that still needs action (the same "checked" action).
+  // here on the row: it closes every alert of the row's group that still needs action, with the outcome chosen.
   function rowActions(incident, group = null) {
     if (state.pendingActions.has(incident.id)) return pendingPill(state.pendingActions.get(incident.id));
     const open = (group ? group.items : [incident]).filter((i) => needsAction(i) && !state.pendingActions.has(i.id));
     const done = open.length && can("operator")
-      ? `<button class="button button-checked done-button" data-action="log-done" data-ids="${escapeHtml(open.map((i) => i.id).join(","))}" title="Mark as checked: moves to Handled">${icon("check", 14)} Mark done${open.length > 1 ? ` (${open.length})` : ""}</button>`
+      ? `<button class="button button-checked done-button" data-action="log-done" data-ids="${escapeHtml(open.map((i) => i.id).join(","))}" title="Choose how it ended">${icon("check", 14)} Mark done${open.length > 1 ? ` (${open.length})` : ""}</button>`
       : "";
     return `<span class="row-buttons">${done}<button class="button button-table details-button" data-action="open-incident" data-id="${escapeHtml(incident.id)}">More details ${icon("chevronRight", 13)}</button></span>`;
   }
 
-  // Marks incidents done (dispatch status "Checked", reviewed by this operator) through the alerts function.
-  // Sample data has no backend: the change is shown locally only and says so.
-  async function markIncidentsDone(ids) {
-    ids = ids.filter((id) => id && !state.pendingActions.has(id));
-    if (!ids.length) return;
-    const question = ids.length === 1
-      ? `Mark ${ids[0]} as done?\n\nIt moves to Handled. Do this only once the incident has been reviewed.`
-      : `Mark all ${ids.length} alerts in this group as done?\n\n${ids.join(", ")}\n\nThey move to Handled. Do this only once the incident has been reviewed.`;
-    if (!window.confirm(question)) return;
+  // ===== Mark done: the operator picks how it ended. close_incidents (database) sets status and verdict for all of
+  // them in one call and logs who did it. Sample data has no backend: the change is shown locally only and says so. =====
+  const OUTCOMES = [
+    ["successful", "Successful", "check", "Responders handled it.", "Handled"],
+    ["real", "Real Accident", "shield", "Confirmed as a real accident. Also teaches the detector.", "Handled and Verified"],
+    ["false_alarm", "False Alert", "close", "Not an accident. Also teaches the detector.", "False Alerts"],
+    ["failed", "Failed", "alert", "The response could not be completed.", "Handled, marked failed"],
+  ];
+  function markIncidentsDone(ids) {
+    ids = [...new Set(ids)].filter((id) => id && getIncident(id) && !state.pendingActions.has(id));
+    if (!ids.length || !can("operator")) return;
+    state.closeIds = ids;
+    state.modal = "close-incidents";
+    renderApp();
+  }
+  function closeIncidentsModal() {
+    const ids = state.closeIds || [];
+    const one = ids.length === 1 ? getIncident(ids[0]) : null;
+    const what = one ? `${titleCase(one.type)} · ${one.id}${one.cameraId ? ` · ${one.cameraId}` : ""}` : `${ids.length} incidents`;
+    const options = OUTCOMES.map(([key, label, glyph, text, where]) => `<button type="button" class="outcome-option outcome-${key}" data-action="close-outcome" data-outcome="${key}"><span class="outcome-icon">${icon(glyph, 18)}</span><span class="outcome-text"><strong>${label}</strong><small>${text}</small></span><span class="outcome-where">${where}</span></button>`).join("");
+    return `<div class="modal-backdrop" data-action="close-modal"><section class="modal-card outcome-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div class="modal-header"><div><span class="modal-kicker">Mark done</span><h2 id="modal-title">How did it end?</h2><p class="outcome-subject">${escapeHtml(what)}</p></div><button class="icon-button" data-action="close-modal" aria-label="Close">${icon("close", 18)}</button></div><div class="outcome-grid" role="group" aria-label="Outcome">${options}</div><div class="modal-actions"><button class="button button-secondary" data-action="close-modal">Cancel</button></div></section></div>`;
+  }
+  async function applyOutcome(outcome) {
+    const meta = OUTCOMES.find(([key]) => key === outcome);
+    const ids = (state.closeIds || []).filter((id) => !state.pendingActions.has(id));
+    state.modal = null;
+    state.closeIds = null;
+    if (!meta || !ids.length) { renderApp(); return; }
+    ids.forEach((id) => state.logSelected.delete(id));
+    const label = ids.length === 1 ? ids[0] : `${ids.length} incidents`;
     if (SAMPLE) {
-      ids.forEach((id) => { const i = getIncident(id); if (i) i.dispatchStatus = "Checked"; });
-      renderLogTable();
-      showToast(ids.length === 1 ? `${ids[0]} marked done` : `${ids.length} alerts marked done`, "Sample data: shown here only, not saved.");
+      for (const incident of ids.map(getIncident).filter(Boolean)) {
+        incident.dispatchStatus = outcome === "failed" ? "Response failed" : "Checked";
+        if (outcome === "real" || outcome === "false_alarm") incident.verdict = outcome;
+      }
+      renderApp();
+      showToast(`${label}: ${meta[1]}`, `Moved to ${meta[4]}. Sample data: shown here only, not saved.`);
       return;
     }
-    ids.forEach((id) => state.pendingActions.set(id, "checked"));
+    ids.forEach((id) => state.pendingActions.set(id, "close"));
     state.alertBusy = true;
-    renderLogTable();
-    const failed = [];
-    for (const id of ids) {
-      try {
-        const result = await window.ACCISENSE_DATA.alerts({ action: "checked", incident_id: id });
-        if (result && result.ok === false) failed.push(`${id}: ${result.error}`);
-      } catch (error) {
-        failed.push(`${id}: ${error.message}`);
-      }
+    renderApp();
+    let toast;
+    try {
+      const changed = await window.ACCISENSE_DATA.rpc("close_incidents", { p_ids: ids, p_outcome: outcome });
+      const missed = ids.length - Number(changed ?? ids.length);
+      toast = [`${label}: ${meta[1]}`, `Moved to ${meta[4]}.${missed > 0 ? ` ${missed} had already been removed.` : ""}`];
+    } catch (error) {
+      toast = ["Not saved", String(error?.message || error)];
     }
     // the lock holds until the reloaded records show the new status, so the row cannot be clicked twice
     lastDataSignature = "";
     await loadLiveData();
     ids.forEach((id) => state.pendingActions.delete(id));
     state.alertBusy = state.pendingActions.size > 0;
-    if (state.page === "logs") renderLogTable();
-    const marked = ids.length - failed.length;
-    showToast(failed.length ? (marked ? `${marked} of ${ids.length} marked done` : "Not marked done") : ids.length === 1 ? `${ids[0]} marked done` : `${ids.length} alerts marked done`,
-      failed.length ? failed.join("\n") : "Moved to Handled.");
+    renderApp();
+    showToast(...toast);
   }
+
+  // ===== Select rows, then act on all of them: Mark done (operators) or Remove (admins). Remove = archive_incidents:
+  // the incidents leave every tab, the map and reports; nothing is erased, and Undo brings them back. =====
+  const UNDO_MS = 20000;
+  function askRemove(ids) {
+    ids = [...new Set(ids)].filter((id) => id && getIncident(id));
+    if (!ids.length || !can("admin")) return;
+    state.removeIds = ids;
+    state.modal = "remove-incidents";
+    renderApp();
+  }
+  function removeIncidentsModal() {
+    const n = (state.removeIds || []).length;
+    return `<div class="modal-backdrop" data-action="close-modal"><section class="modal-card confirm-modal" role="alertdialog" aria-modal="true" aria-labelledby="modal-title" aria-describedby="modal-text"><span class="confirm-icon">${icon("trash", 20)}</span><h2 id="modal-title">Remove ${n} ${n === 1 ? "incident" : "incidents"} from the logs?</h2><p id="modal-text">${n === 1 ? "It disappears" : "They disappear"} from every tab, the map and reports. Nothing is erased: the record, clips and verdicts stay, and you can undo this right after.</p><div class="modal-actions"><button class="button button-secondary" data-action="close-modal">Cancel</button><button class="button button-danger" data-action="confirm-remove-incidents">${icon("trash", 15)} Remove ${n}</button></div></section></div>`;
+  }
+  async function removeIncidents(ids, restore = false) {
+    if (!ids?.length || !can("admin")) return;
+    state.modal = null;
+    state.removeIds = null;
+    const label = ids.length === 1 ? ids[0] : `${ids.length} incidents`;
+    let toast;
+    if (SAMPLE) {
+      if (restore) state.incidents.push(...(state.removedSample || []).filter((i) => ids.includes(i.id)));
+      else { state.removedSample = state.incidents.filter((i) => ids.includes(i.id)); state.incidents = state.incidents.filter((i) => !ids.includes(i.id)); }
+      toast = [restore ? `${label} restored` : `${label} removed`, "Sample data: shown here only, not saved."];
+    } else {
+      ids.forEach((id) => state.pendingActions.set(id, "remove"));
+      if (state.page === "logs") renderLogTable();
+      try {
+        await window.ACCISENSE_DATA.rpc("archive_incidents", { p_ids: ids, p_restore: restore });
+        toast = [restore ? `${label} restored` : `${label} removed`, restore ? "Back in the logs." : "Hidden from the logs; the records are kept."];
+      } catch (error) {
+        toast = [restore ? "Not restored" : "Not removed", String(error?.message || error)];
+        restore = true;   // nothing to undo
+      }
+      lastDataSignature = "";
+      await loadLiveData();
+      ids.forEach((id) => state.pendingActions.delete(id));
+    }
+    ids.forEach((id) => state.logSelected.delete(id));
+    clearTimeout(state.undoTimer);
+    state.undoRemoved = restore ? null : { ids, until: Date.now() + UNDO_MS };
+    if (!restore) state.undoTimer = setTimeout(() => { state.undoRemoved = null; if (state.page === "logs") renderLogTable(); }, UNDO_MS);
+    renderApp();
+    showToast(...toast);
+  }
+  // the bar above the table: what is selected and what can be done with it, or Undo just after a removal
+  function bulkBar(visible) {
+    const n = state.logSelected.size;
+    if (n) {
+      const all = visible.length > n ? `<button type="button" class="text-button" data-action="log-select-all">Select all ${visible.length} in this view</button>` : "";
+      return `<div class="bulk-bar" role="region" aria-label="Selected incidents"><span class="bulk-count"><strong>${n}</strong> selected</span>${all}<span class="bulk-actions"><button class="button button-checked" data-action="bulk-done">${icon("check", 14)} Mark done…</button>${can("admin") ? `<button class="button button-danger-soft" data-action="bulk-remove">${icon("trash", 14)} Remove…</button>` : ""}<button class="button button-quiet" data-action="log-select-clear">Clear</button></span></div>`;
+    }
+    const undo = state.undoRemoved && Date.now() < state.undoRemoved.until ? state.undoRemoved : null;
+    if (undo) return `<div class="bulk-bar undo-bar" role="status"><span class="bulk-count">${icon("trash", 14)} ${undo.ids.length === 1 ? `${escapeHtml(undo.ids[0])} removed` : `${undo.ids.length} incidents removed`}</span><span class="bulk-actions"><button class="button button-secondary" data-action="undo-remove">${icon("refresh", 14)} Undo</button></span></div>`;
+    return "";
+  }
+  const selectBox = (ids) => {
+    if (!can("operator") || !ids.length) return "";
+    const on = ids.every((id) => state.logSelected.has(id));
+    return `<label class="row-select ${on ? "on" : ""}" title="${on ? "Unselect" : "Select"}"><input type="checkbox" data-action="log-select" data-ids="${escapeHtml(ids.join(","))}" ${on ? "checked" : ""} aria-label="Select ${escapeHtml(ids[0])}${ids.length > 1 ? ` and ${ids.length - 1} more alerts` : ""}"/><span aria-hidden="true">${icon("check", 12)}</span></label>`;
+  };
 
   function logRow(incident, group = null, child = false) {
     const count = group ? group.items.length : 1;
@@ -1165,9 +1249,11 @@
       : `<span class="thumb-empty"></span>`;
     const meta = `<span class="log-meta"><span class="meta-chip chip-location" title="Location">${icon("location", 14)}${escapeHtml(incident.location || "Unknown area")}</span><span class="meta-chip chip-camera" title="${escapeHtml(camera?.name || "Camera")}">${icon("camera", 14)}${escapeHtml(incident.cameraId || "—")}</span></span>`;
     const badge = count > 1 ? `<button class="group-badge ${expanded ? "open" : ""}" data-action="toggle-log-group" data-group="${escapeHtml(group.key)}" aria-expanded="${expanded}" title="Alerts from this camera within 2 minutes">${icon("layers", 13)}<span>${expanded ? "Hide" : "Show"} ${count} alerts</span>${icon("chevron", 12)}</button>` : "";
-    const status = needsAction(incident) ? statusPill(incident.dispatchStatus) : `<span class="status-quiet">${escapeHtml(incident.dispatchStatus)}</span>`;
-    return `<tr class="log-row sev-${incident.severity.toLowerCase()} ${child ? "group-child" : ""} ${state.pendingActions.has(incident.id) ? "is-pending" : ""}">
-      <td class="log-media"><button class="log-thumb sev-${incident.severity.toLowerCase()}" data-action="open-incident" data-id="${escapeHtml(incident.id)}" aria-label="Photo of ${escapeHtml(incident.id)}">${thumb}</button></td>
+    const status = needsAction(incident) || incident.dispatchStatus === "Response failed" ? statusPill(incident.dispatchStatus) : `<span class="status-quiet">${escapeHtml(incident.dispatchStatus)}</span>`;
+    const ids = (group ? group.items : [incident]).map((i) => i.id);
+    const selected = ids.every((id) => state.logSelected.has(id));
+    return `<tr class="log-row sev-${incident.severity.toLowerCase()} ${child ? "group-child" : ""} ${state.pendingActions.has(incident.id) ? "is-pending" : ""} ${selected ? "is-selected" : ""}">
+      <td class="log-media">${selectBox(ids)}<button class="log-thumb sev-${incident.severity.toLowerCase()}" data-action="open-incident" data-id="${escapeHtml(incident.id)}" aria-label="Photo of ${escapeHtml(incident.id)}">${thumb}</button></td>
       <td class="log-what"><button class="log-open" data-action="open-incident" data-id="${escapeHtml(incident.id)}"><span class="log-text"><strong>${incident.isTest ? `<em class="test-tag">Test</em>` : ""}${escapeHtml(titleCase(incident.type))}</strong>${meta}</span></button>${badge}</td>
       <td class="log-when" title="${escapeHtml(`${incident.date} ${incident.time} · ${incident.id}`)}">${escapeHtml(relativeTime(incident))}</td>
       <td class="log-status">${status}</td>
@@ -1210,6 +1296,11 @@
   }
 
   function renderLogTable() {
+    const visible = filteredIncidents();
+    const inViewIds = new Set(visible.map((i) => i.id));
+    for (const id of state.logSelected) if (!inViewIds.has(id)) state.logSelected.delete(id);   // left the tab or filters
+    const bulk = $("#log-bulk");
+    if (bulk) bulk.innerHTML = bulkBar(visible);
     const base = baseFilteredIncidents();
     $$("[data-count-view]").forEach((el) => { el.textContent = groupIncidents(base.filter((i) => inView(i, el.dataset.countView))).length; });
     const sevCounts = severityCounts();   // typing in search re-counts without redrawing the page
@@ -1245,7 +1336,7 @@
     const count = (view) => groupIncidents(base.filter((i) => inView(i, view))).length;
     const tabs = LOG_TABS.map(([view, label, glyph]) => `<button role="tab" aria-selected="${state.logView === view}" class="${state.logView === view ? "selected" : ""}" data-action="log-view" data-view="${view}">${icon(glyph, 15)}${label}<span data-count-view="${view}">${count(view)}</span></button>`).join("");
     const advanced = [state.logStatus !== "All statuses", state.logRange !== "Last 30 days", Boolean(state.logDate)].filter(Boolean).length;
-    const statusFilter = `<label class="filter-select"><select id="log-status" aria-label="Filter by status"><option ${state.logStatus === "All statuses" ? "selected" : ""}>All statuses</option>${["Awaiting review", "Auto-called", "Responder called", "Checked", "Call failed", "Auto-relayed"].map((st) => `<option ${state.logStatus === st ? "selected" : ""}>${st}</option>`).join("")}</select>${icon("chevron", 13)}</label>`;
+    const statusFilter = `<label class="filter-select"><select id="log-status" aria-label="Filter by status"><option ${state.logStatus === "All statuses" ? "selected" : ""}>All statuses</option>${["Awaiting review", "Auto-called", "Responder called", "Checked", "Response failed", "Call failed", "Auto-relayed"].map((st) => `<option ${state.logStatus === st ? "selected" : ""}>${st}</option>`).join("")}</select>${icon("chevron", 13)}</label>`;
     const rangeFilter = `<label class="filter-select date-filter">${icon("calendar", 14)}<select id="log-range" aria-label="Filter by date range"><option ${state.logRange === "All dates" ? "selected" : ""}>All dates</option><option ${state.logRange === "Last 30 days" ? "selected" : ""}>Last 30 days</option><option ${state.logRange === "Last 7 days" ? "selected" : ""}>Last 7 days</option><option ${state.logRange === "Last 24 hours" ? "selected" : ""}>Last 24 hours</option></select>${icon("chevron", 13)}</label>`;
     const exactDateFilter = `<label class="exact-date-filter"><span>On date</span><input id="log-date" type="date" value="${escapeHtml(state.logDate)}" max="${localDateKey(new Date())}" aria-label="Show incidents on a date"/></label>`;
     const searchFilter = `<label class="logs-search">${icon("search", 15)}<input id="log-search" type="search" value="${escapeHtml(state.logSearch)}" placeholder="Search incidents, cameras, places…"/></label>`;
@@ -1256,6 +1347,7 @@
       <div class="logs-toolbar"><div class="log-tabs segmented pill-tabs" data-seg="log-view" role="tablist" aria-label="Incident queue"><span class="seg-indicator" aria-hidden="true"></span><span class="seg-hover" aria-hidden="true"></span>${tabs}</div><div class="logs-toolbar-right">${searchFilter}${chips}${filtersButton}</div></div>
       ${severityChips()}
       ${state.logFiltersOpen ? `<div class="logs-advanced">${statusFilter}${rangeFilter}${exactDateFilter}<button class="button button-quiet" data-action="clear-log-filters">${icon("refresh", 14)} Reset all</button></div>` : ""}
+      <div id="log-bulk" aria-live="polite"></div>
       <section class="panel logs-panel"><div class="logs-table-wrap"><table class="logs-table compact-logs"><colgroup><col class="col-photo"/><col class="col-incident"/><col class="col-when"/><col class="col-status"/><col class="col-actions"/></colgroup><thead><tr><th><span class="sr-only">Photo</span></th><th>Incident</th><th>When</th><th>Status</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody id="logs-body"></tbody></table></div><div class="table-footer"><span id="page-label"></span><div class="pagination"><div id="pagination" class="pagination-buttons"></div></div></div></section>
       <div class="logs-summary"><div class="summary-note">${icon("shield", 16)} <span>${isLive() ? "Records come from the sjroad_v2 detector via <strong>Supabase</strong>." : "Records and dispatch information use <strong>local fixtures</strong>."} Alerts from one camera within 2 minutes are grouped as one incident.</span></div><span>${state.incidents.length} total records</span></div>`;
   }
@@ -2004,7 +2096,7 @@
     const busy = state.alertBusy || state.pendingActions.has(incident.id) ? "disabled" : "";
     const noCallee = callable.length ? "" : "disabled";
     const autoSent = state.alertLog.some((n) => n.incident_id === incident.id && n.purpose === "auto" && n.status !== "skipped");
-    const checkedButton = needsAction(incident) ? `<button class="button button-checked" data-action="alert-checked" data-id="${escapeHtml(incident.id)}" ${busy}>${icon("check", 15)} Mark checked</button>` : "";
+    const checkedButton = needsAction(incident) ? `<button class="button button-checked" data-action="log-done" data-ids="${escapeHtml(incident.id)}" ${busy}>${icon("check", 15)} Mark done…</button>` : "";
     const actions = !signedIn
       ? `<p class="drawer-note">${icon("shield", 15)} Your account can view incidents. Calling responders and marking incidents checked need the operator role.</p>`
       : severe
@@ -2365,6 +2457,8 @@
     if (state.modal === "invite-user") return `<div class="modal-backdrop" data-action="close-modal"><section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div class="modal-header"><div><span class="modal-kicker">TEAM ACCESS</span><h2 id="modal-title">Invite a teammate</h2></div><button class="icon-button" data-action="close-modal" aria-label="Close dialog">${icon("close", 18)}</button></div><form id="invite-form" novalidate><label class="form-field">Full name<input name="name" type="text" placeholder="e.g. Sam Rivera" required minlength="2" autocomplete="name"/><small class="field-error" data-error="name"></small></label><label class="form-field">Work email<input name="email" type="email" placeholder="name@organization.com" required autocomplete="email"/><small class="field-error" data-error="email"></small></label><label class="form-field">Workspace role<select name="role"><option>Operator</option><option>Analyst</option><option>Administrator</option></select>${icon("chevron", 13)}</label><div class="modal-actions"><button type="button" class="button button-secondary" data-action="close-modal">Cancel</button><button type="submit" class="button button-primary">Add teammate ${icon("arrow", 14)}</button></div><p class="modal-demo-note">This creates a local demo entry. No invitation is sent.</p></form></section></div>`;
     if (state.modal === "about") return `<div class="modal-backdrop" data-action="close-modal"><section class="modal-card about-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div class="modal-header"><div><span class="modal-kicker">Traffic intelligence</span><h2 id="modal-title">AcciSense</h2></div><button class="icon-button" data-action="close-modal">${icon("close", 18)}</button></div><div class="about-mark"><img class="brand-logo about-logo" src="src/assets/accisense-logo-cropped.png" alt=""/><span>AcciSense</span></div><p>AI-powered traffic monitoring, automatic responder routing, and incident records.</p><div class="about-version"><span>Current data</span><strong>${escapeHtml(datasetLabel())}</strong></div><button class="button button-primary full-button" data-action="close-modal">Continue</button></section></div>`;
     if (state.modal === "report-ready") return reportMarkup();
+    if (state.modal === "close-incidents") return closeIncidentsModal();
+    if (state.modal === "remove-incidents") return removeIncidentsModal();
     if (state.modal === "activity") return activityModal();
     return "";
   }
@@ -3183,6 +3277,19 @@ Their current password keeps working until they use the link.`)) staffAction({ a
       case "alert-voice": runAlertAction("voice", target.dataset.id); break;
       case "alert-checked": runAlertAction("checked", target.dataset.id); break;
       case "log-done": markIncidentsDone((target.dataset.ids || "").split(",")); break;
+      case "close-outcome": applyOutcome(target.dataset.outcome); break;
+      case "log-select": {
+        const ids = (target.dataset.ids || "").split(",").filter(Boolean);
+        const on = ids.every((id) => state.logSelected.has(id));
+        ids.forEach((id) => (on ? state.logSelected.delete(id) : state.logSelected.add(id)));
+        renderLogTable(); break;
+      }
+      case "log-select-all": filteredIncidents().forEach((i) => state.logSelected.add(i.id)); renderLogTable(); break;
+      case "log-select-clear": state.logSelected.clear(); renderLogTable(); break;
+      case "bulk-done": markIncidentsDone([...state.logSelected]); break;
+      case "bulk-remove": askRemove([...state.logSelected]); break;
+      case "confirm-remove-incidents": removeIncidents(state.removeIds || []); break;
+      case "undo-remove": if (state.undoRemoved) removeIncidents(state.undoRemoved.ids, true); break;
       case "alert-auto": runAlertAction("auto", target.dataset.id); break;
       case "pick-responder": state.alertResponderId = Number(target.value); return;
       case "toggle-theme": toggleTheme(null, target); break;

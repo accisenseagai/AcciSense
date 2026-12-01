@@ -3421,3 +3421,60 @@ body.reduce-motion :is(.skeleton, .log-thumb) { animation: none; }
 .training-types button.selected { border-color: var(--accent-text, #4a7); color: var(--text-1, inherit); background: color-mix(in srgb, var(--accent, #9c6) 22%, transparent); font-weight: 600; }
 .training-foot { margin-top: auto; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
 @media (max-width: 860px) { .training-card { grid-template-columns: 1fr; } }
+
+/* ===== Incident logs: Mark done outcome dialog, row selection, bulk bar ===== */
+.modal-card.outcome-modal { width: min(620px, calc(100vw - 40px)); }   /* not 100%: the backdrop grid would size to the widest unwrapped line */
+.outcome-subject { margin: 4px 0 0; color: var(--text-2); font-size: 13px; }
+.outcome-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 4px 0 18px; }
+.outcome-option, .outcome-text { min-width: 0; white-space: normal; overflow-wrap: anywhere; }   /* buttons here are nowrap by default */
+.outcome-option {
+  --tone: var(--green);
+  position: relative; display: grid; grid-template-columns: auto 1fr; align-items: start; gap: 4px 12px;
+  padding: 16px; color: var(--text); text-align: left; cursor: pointer; font: inherit;
+  border: 1px solid var(--line); border-radius: 16px; background: var(--surface);
+  transition: border-color .2s var(--ease), background-color .2s var(--ease), transform .2s var(--ease), box-shadow .2s var(--ease);
+}
+.outcome-option:hover, .outcome-option:focus-visible {
+  border-color: color-mix(in srgb, var(--tone) 55%, var(--line)); background: color-mix(in srgb, var(--tone) 8%, var(--surface));
+  transform: translateY(-2px); box-shadow: 0 10px 24px -14px color-mix(in srgb, var(--tone) 70%, transparent); outline: none;
+}
+.outcome-option:active { transform: scale(.98); }
+.outcome-icon { grid-row: span 2; display: grid; place-items: center; width: 40px; height: 40px; color: var(--tone); border-radius: 12px; background: color-mix(in srgb, var(--tone) 14%, transparent); }
+.outcome-text { display: grid; gap: 3px; }
+.outcome-text strong { font-size: 15px; }
+.outcome-text small { color: var(--text-2); font-size: 12.5px; line-height: 1.4; }
+.outcome-where { grid-column: 2; justify-self: start; margin-top: 6px; padding: 3px 9px; color: var(--tone); border-radius: 999px; background: color-mix(in srgb, var(--tone) 12%, transparent); font-size: 11.5px; font-weight: 600; }
+.outcome-successful { --tone: var(--green); }
+.outcome-real { --tone: var(--red); }
+.outcome-false_alarm { --tone: var(--muted); }
+.outcome-failed { --tone: var(--amber); }
+body[data-theme="dark"] .outcome-false_alarm { --tone: #9fb1aa; }
+@media (max-width: 560px) { .outcome-grid { grid-template-columns: 1fr; } }
+
+.logs-table .log-media { position: relative; }
+.row-select { position: absolute; top: 18px; left: 22px; z-index: 2; display: grid; place-items: center; width: 24px; height: 24px; cursor: pointer;
+  color: transparent; border: 1.5px solid rgba(255, 255, 255, .85); border-radius: 7px; background: rgba(12, 18, 16, .45); backdrop-filter: blur(4px);
+  transition: background-color .15s var(--ease), border-color .15s var(--ease), color .15s var(--ease); }
+.row-select input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
+.row-select:hover { border-color: #ffffff; background: rgba(12, 18, 16, .65); }
+.row-select.on { color: #1d2606; border-color: var(--accent); background: var(--accent); }
+.row-select:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.log-row.is-selected td { background: color-mix(in srgb, var(--accent) 7%, transparent); }
+
+.bulk-bar { position: sticky; top: 12px; z-index: 20; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin: 0 0 12px; padding: 10px 12px 10px 16px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line)); border-radius: 16px; background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+  box-shadow: 0 12px 28px -18px rgba(0, 0, 0, .45); animation: bulk-in .22s var(--ease) both; }
+@keyframes bulk-in { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
+.bulk-count { display: inline-flex; align-items: center; gap: 6px; color: var(--text); font-size: 13.5px; }
+.bulk-actions { display: inline-flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+.bulk-actions .button { min-height: 36px; }
+.undo-bar { border-color: var(--line); background: var(--surface); }
+.button-danger-soft { color: #d93d42; border: 1px solid color-mix(in srgb, #e5484d 35%, transparent); background: color-mix(in srgb, #e5484d 9%, transparent); }
+.button-danger-soft:hover { color: #ffffff; background: #e5484d; }
+body[data-theme="dark"] .button-danger-soft { color: #ff8a8d; }
+body[data-theme="dark"] .button-danger-soft:hover { color: #ffffff; }
+@media (max-width: 560px) { .bulk-actions { margin-left: 0; width: 100%; } .bulk-actions .button { flex: 1; justify-content: center; } }
+@media (prefers-reduced-motion: reduce) { .bulk-bar { animation: none; } .outcome-option { transition: none; } }
+
+.status-pill.status-response-failed { color: var(--amber); border-color: color-mix(in srgb, var(--amber) 35%, transparent); background: color-mix(in srgb, var(--amber) 12%, transparent); }
+.status-pill.status-response-failed i { background: var(--amber); }
