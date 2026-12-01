@@ -22,9 +22,14 @@
 // voice:   automated voice call to a responder (Minor/Moderate, operator decides).
 // bridge:  rings the operator's phone, then connects it to the responder's hotline.
 // Test mode (default on): every SMS / call goes to the test numbers instead; the real recipient is only logged.
+// Test incidents (is_test) and DEMO- cameras are always in test mode.
+// Every auto / voice / bridge is claimed first by public.claim_dispatch() (one automatic alert per incident, an
+// operator click processed once by its request_key, rate limits, responder checks) and logged in dispatch_requests.
 // Deployed with verify_jwt = false: this code authorizes every request itself.
+// Deploy the dispatch_hardening migration BEFORE this version: operator calls are refused while claim_dispatch is missing.
 import { createClient } from "npm:@supabase/supabase-js@2";
 import nodemailer from "npm:nodemailer@6";
+import { autoDelivered, type Claim, forcedTestMode, refusal, requestKey, safeEqual } from "./dispatch.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_KEY = (() => {
@@ -101,7 +106,7 @@ async function deliver(ctx: Ctx, s: Send) {
   const { settings, token, incident, purpose, userId } = ctx;
   const intended = e164(s.to);
   const base = { incident_id: incident.id, channel: s.channel, purpose, intended_to: s.to, recipient_name: s.name,
-                 responder_id: s.responderId ?? null, test_mode: settings.test_mode, created_by: userId };
+                 responder_id: s.responderId ?? null, test_mode: settings.test_mode, created_by: userId, dispatch_id: ctx.dispatchId };
   const targets = settings.test_mode && !s.ownNumber ? (settings.test_numbers ?? []).map(e164).filter(Boolean) as string[] : intended ? [intended] : [];
   const twilioReady = Boolean(token && settings.twilio_account_sid && settings.twilio_from_number);
   // the phone gateway: every text, and a voice call as a ring when Twilio is not set up (a bridge needs Twilio)
@@ -126,7 +131,8 @@ async function deliver(ctx: Ctx, s: Send) {
   return last;
 }
 
-type Ctx = { settings: Record<string, any>; token: string | null; incident: Record<string, any>; camera: Record<string, any> | null; purpose: string; userId: string | null };
+type Ctx = { settings: Record<string, any>; token: string | null; incident: Record<string, any>; camera: Record<string, any> | null; purpose: string; userId: string | null;
+             dispatchId: number | null };
 
 function describe(i: Record<string, any>, camera: Record<string, any> | null) {
   const sev = (i.final_severity ?? i.detector_severity ?? i.severity ?? "").toString().toLowerCase();
@@ -186,7 +192,42 @@ async function autoAlert(ctx: Ctx) {
   const status = severe ? (called?.ok ? "Auto-called" : "Call failed") : "Awaiting review";
   await db.from("incidents").update({ dispatch_status: status, responder_id: (callee ?? texter)?.id ?? null,
     responder_destination: (callee ?? texter)?.name ?? "No responder found in range" }).eq("id", incident.id);
-  return { severe, status, responder: (callee ?? texter)?.name ?? null, results };
+  return { severe, status, responder: (callee ?? texter)?.name ?? null, results, called };
+}
+
+// ---- dispatch claims (public.claim_dispatch, service role only) ----
+const DISPATCH_ACTIONS = new Set(["auto", "voice", "bridge"]);
+
+// Claims an auto / voice / bridge before anything is sent. Returns a Response when the request must stop here.
+async function claimDispatch(ctx: Ctx, action: "auto" | "voice" | "bridge", fromTrigger: boolean, key: unknown, responderId: number | null): Promise<Response | null> {
+  const { data, error } = await db.rpc("claim_dispatch", {
+    p_incident_id: ctx.incident.id, p_action: action, p_source: fromTrigger ? "trigger" : "operator",
+    p_requested_by: ctx.userId, p_request_key: fromTrigger ? null : requestKey(key), p_responder_id: responderId,
+  });
+  const claim = data as Claim | null;
+  if (error || !claim) {
+    // The trigger's automatic alert must not be lost to a database hiccup: fall back to the earlier check
+    // (no automatic message logged yet for this incident) and send. Operator requests stop: they can retry or phone.
+    if (fromTrigger && action === "auto") {
+      console.error("claim_dispatch failed, trigger falls back:", error?.message ?? "no answer");
+      const { count } = await db.from("notifications").select("id", { count: "exact", head: true })
+        .eq("incident_id", ctx.incident.id).eq("purpose", "auto").neq("status", "skipped");
+      return count ? json({ ok: true, skipped: "already alerted" }) : null;
+    }
+    return json({ ok: false, error: `could not check this request, nothing was sent: ${error?.message ?? "no answer"}` }, 503);
+  }
+  if (!claim.ok) {
+    const r = refusal(claim, fromTrigger);
+    return json(r.body, r.status);
+  }
+  ctx.dispatchId = claim.dispatch_id ?? null;
+  if (claim.test_mode) ctx.settings.test_mode = true;   // the claim only ever makes a send safer, never real
+  return null;
+}
+
+async function finishDispatch(ctx: Ctx, ok: boolean, reason: string | null = null) {
+  if (!ctx.dispatchId) return;
+  await db.from("dispatch_requests").update({ status: ok ? "sent" : "failed", reason, finished_at: new Date().toISOString() }).eq("id", ctx.dispatchId);
 }
 
 // Road distance and drive time from each camera to its nearest responders, from an OSRM server's table service
@@ -400,15 +441,22 @@ async function handle(req: Request): Promise<Response> {
   const secrets = (rows ?? [])[0] as Secrets | undefined;
   await loadCreds(secrets);
   let userId: string | null = null;
-  const fromTrigger = !!secrets?.trigger_secret && req.headers.get("x-alerts-secret") === secrets.trigger_secret;
+  const sentSecret = req.headers.get("x-alerts-secret");
+  const fromTrigger = !!secrets?.trigger_secret && !!sentSecret && await safeEqual(sentSecret, secrets.trigger_secret);
   if (!fromTrigger) {
     const jwt = (req.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "");
     const { data } = jwt ? await db.auth.getUser(jwt) : { data: { user: null } };
     if (!data?.user) return json({ error: "sign in first" }, 401);
     userId = data.user.id;
     const { data: me } = await db.from("staff").select("role, active").eq("user_id", userId).maybeSingle();
-    if (!me?.active) return json({ error: "this account has no staff access" }, 403);
-    if (roleRank(me.role) < roleRank(NEEDS[payload.action] ?? "admin")) return json({ error: `needs the ${NEEDS[payload.action] ?? "admin"} role` }, 403);
+    const denied = !me?.active ? "this account has no staff access"
+      : roleRank(me.role) < roleRank(NEEDS[payload.action] ?? "admin") ? `needs the ${NEEDS[payload.action] ?? "admin"} role` : null;
+    if (denied) {
+      // a signed-in account trying to send an alert or place a call without the right: kept in the admin log
+      if (DISPATCH_ACTIONS.has(payload.action))
+        await audit(userId, "dispatch refused", String(payload.incident_id ?? "").slice(0, 100), { action: payload.action, reason: denied });
+      return json({ error: denied }, 403);
+    }
   }
   if (fromTrigger && !["auto", "routes", "bootstrap-admin"].includes(payload.action)) return json({ error: "not allowed" }, 403);
 
@@ -512,29 +560,43 @@ async function handle(req: Request): Promise<Response> {
     db.from("alert_settings").select("*").eq("id", 1).single(),
     incident.camera_id ? db.from("cameras").select("*").eq("id", incident.camera_id).single() : Promise.resolve({ data: null }),
   ]);
-  // demo runs (Settings > Hackathon) put their crashes on temporary DEMO- cameras: those only ever reach the test numbers
-  if (String(incident.camera_id ?? "").startsWith("DEMO-")) settings!.test_mode = true;
-  const ctx: Ctx = { settings: settings!, token: secrets?.twilio_auth_token ?? null, incident, camera, purpose: fromTrigger ? "auto" : "manual", userId };
+  // test incidents and demo runs (Settings > Hackathon, DEMO- cameras) only ever reach the test numbers
+  if (forcedTestMode(incident)) settings!.test_mode = true;
+  const ctx: Ctx = { settings: settings!, token: secrets?.twilio_auth_token ?? null, incident, camera, purpose: fromTrigger ? "auto" : "manual", userId,
+                     dispatchId: null };
 
   switch (payload.action) {
     case "auto": {
-      if (fromTrigger) {   // the trigger fires once per insert; never alert twice for one incident
-        const { count } = await db.from("notifications").select("id", { count: "exact", head: true }).eq("incident_id", incident.id).eq("purpose", "auto");
-        if (count) return json({ ok: true, skipped: "already alerted" });
+      const stop = await claimDispatch(ctx, "auto", fromTrigger, payload.request_key, null);
+      if (stop) return stop;
+      try {
+        const result = await autoAlert(ctx);
+        const delivered = autoDelivered(result);
+        await finishDispatch(ctx, delivered, delivered ? null : result.status === "Call failed" ? "call failed" : "nothing was delivered");
+        return json(result);
+      } catch (error) {
+        await finishDispatch(ctx, false, String((error as Error)?.message ?? error).slice(0, 300));
+        throw error;
       }
-      return json(await autoAlert(ctx));
     }
     case "voice":
     case "bridge": {
       const responder = await responderFor(incident, payload.responder_id);
-      if (!responder?.hotline) return json({ error: "no responder with a hotline found near this camera" }, 400);
       if (payload.action === "bridge" && settings!.test_mode && !e164((settings!.test_numbers ?? [])[0]))
         return json({ error: "test mode is on: add a test number to connect to instead of the real hotline" }, 400);
-      const r = payload.action === "voice"
-        ? await deliver(ctx, { channel: "voice", to: responder.hotline, name: responder.name, responderId: responder.id, params: { Twiml: voiceTwiml(incident, camera) } })
-        : await deliver(ctx, { channel: "bridge", to: settings!.operator_phone ?? "", name: `operator, then ${responder.name}`, responderId: responder.id, ownNumber: true,
+      // claim_dispatch refuses a missing, inactive, hotline-less or far-away responder
+      const stop = await claimDispatch(ctx, payload.action, false, payload.request_key, responder?.id ?? null);
+      if (stop) return stop;
+      if (!responder?.hotline) { await finishDispatch(ctx, false, "no hotline"); return json({ error: "no responder with a hotline found near this camera" }, 400); }
+      const send = () => payload.action === "voice"
+        ? deliver(ctx, { channel: "voice", to: responder.hotline, name: responder.name, responderId: responder.id, params: { Twiml: voiceTwiml(incident, camera) } })
+        : deliver(ctx, { channel: "bridge", to: settings!.operator_phone ?? "", name: `operator, then ${responder.name}`, responderId: responder.id, ownNumber: true,
             params: { Twiml: `<Response><Say voice="Polly.Joanna">${xml(`AcciSense. Connecting you to ${responder.name} for incident ${incident.id}.`)}</Say>` +
                              `<Dial callerId="${xml(settings!.twilio_from_number ?? "")}" timeout="40">${xml(settings!.test_mode ? ((settings!.test_numbers ?? [])[0] ?? "") : responder.hotline)}</Dial></Response>` } });
+      let r: { ok: boolean; error?: string };
+      try { r = await send(); }
+      catch (error) { await finishDispatch(ctx, false, String((error as Error)?.message ?? error).slice(0, 300)); throw error; }
+      await finishDispatch(ctx, r.ok, r.ok ? null : (r.error ?? "failed").slice(0, 300));
       if (r.ok) await db.from("incidents").update({ dispatch_status: "Responder called", responder_id: responder.id, responder_destination: responder.name,
                                                     reviewed_at: new Date().toISOString(), reviewed_by: userId }).eq("id", incident.id);
       return json(r, r.ok ? 200 : 400);
