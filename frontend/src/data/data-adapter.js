@@ -228,7 +228,8 @@
       method: "POST", headers: { apikey: CONFIG.anonKey, Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(payload)
     });
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.error || `alerts: HTTP ${response.status}`);
+    // 409: already done (a duplicate), 429: rate limited; the dashboard titles its message by the status
+    if (!response.ok) throw Object.assign(new Error(data.error || `alerts: HTTP ${response.status}`), { status: response.status });
     return data;
   }
 

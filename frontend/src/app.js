@@ -1958,6 +1958,12 @@
     return `<div class="drawer-section emergency-section"><h3>Emergency response</h3>${testBanner}${list}${actions}${notificationLog(incident.id)}</div>`;
   }
 
+  // A random id for one dispatch request (crypto.randomUUID needs a secure context; fall back to random bytes).
+  function newRequestKey() {
+    if (crypto.randomUUID) return crypto.randomUUID();
+    return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
   async function runAlertAction(action, incidentId) {
     const responderId = Number($('input[name="alert-responder"]:checked')?.value) || undefined;
     const responder = (state.nearestCache[getIncident(incidentId)?.cameraId] || []).find((r) => r.id === responderId);
@@ -1974,12 +1980,14 @@
     if (state.page === "logs") renderLogTable();
     let toast = null;
     try {
-      const result = await window.ACCISENSE_DATA.alerts({ action, incident_id: incidentId, responder_id: responderId });
+      // one key per confirmed click: the server sends once even if this request arrives twice
+      const request_key = action === "checked" ? undefined : newRequestKey();
+      const result = await window.ACCISENSE_DATA.alerts({ action, incident_id: incidentId, responder_id: responderId, request_key });
       const failed = result && result.ok === false;
       toast = [failed ? "Not sent" : action === "checked" ? `${incidentId} marked checked` : action === "auto" ? "Automatic alert sent" : "Call started",
         failed ? result.error : action === "checked" ? "Moved to Handled." : testMode ? "Test mode: sent to the test numbers." : ""];
     } catch (error) {
-      toast = ["Could not complete the action", error.message];
+      toast = [error.status === 409 ? "Already done" : error.status === 429 ? "Not sent: too many calls" : "Could not complete the action", error.message];
     }
     // the lock holds until the reloaded records show the new status, so the row cannot be clicked twice
     lastDataSignature = "";
