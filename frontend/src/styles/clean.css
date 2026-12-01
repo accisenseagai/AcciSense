@@ -2461,6 +2461,7 @@ body[data-theme="dark"] .topbar .notification-button:not(.has-unread) { color: v
 
 /* ---- notification menu: rows with a remove button, pages, clear all ---- */
 .topbar .notification-popover { width: 380px; padding: 10px; }
+@media (max-width: 760px) { .topbar .notification-popover { width: min(330px, calc(100vw - 28px)); right: -32px; } }   /* the 380 px above ran past a phone's edge */
 .popover-head-actions { display: flex; gap: 4px; }
 .popover-head .text-button { padding: 6px 8px; color: var(--text-2); border-radius: 8px; font-size: 12px; }
 .popover-head .text-button:hover { color: var(--text); background: var(--surface-2); }
@@ -3091,7 +3092,9 @@ body[data-theme="dark"] .chip-camera svg { color: #b09ce6; }
 /* ===== Tester fixes (Mac) ===== */
 
 /* Footage: on narrower screens the selected camera row was wider than its panel and got cut off */
-.footage-layout { grid-template-columns: minmax(250px, .8fr) minmax(0, 2fr); }
+/* (wider screens only: on phones app.css stacks list and video in one column; this rule used to override that, and the
+   video panel ran 240 px off the right edge of a 390 px phone) */
+@media (min-width: 761px) { .footage-layout { grid-template-columns: minmax(250px, .8fr) minmax(0, 2fr); } }
 .camera-list { grid-template-columns: minmax(0, 1fr); }
 .camera-list-row, .camera-list-item { min-width: 0; }
 .camera-row-copy strong { flex-wrap: wrap; row-gap: 2px; }

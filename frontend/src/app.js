@@ -2892,16 +2892,41 @@
     showToast(fresh.length > 1 ? `${fresh.length} new incidents` : `New ${worst.severity.toLowerCase()} severity incident`, `${worst.location || worst.cameraId} · ${worst.id}`);
     if (state.settings.alertSound) playAlertTone(critical);
   }
-  // Browsers only let a page play sound after the person has clicked or typed in it: the first click opens the one
-  // audio context, which later alerts reuse (also while the tab is in the background).
-  let alertAudio = null;
+  // Browsers only let a page play sound after the person has tapped, clicked or typed in it. That gesture opens the one
+  // audio context, which later alerts reuse (also while the tab is in the background). On phones and tablets a touch's
+  // pointerdown does NOT count as such a gesture (pointerup / touchend / click do), so listening to pointerdown alone
+  // left the sound locked on every touch device. iOS Safari also wants a sound started inside the gesture itself, and
+  // suspends the context again when the tab is hidden or a call comes in, so every later gesture re-unlocks it.
+  let alertAudio = null, pendingTone = null, soundHintShown = false;
+  const audioReady = () => alertAudio && alertAudio.state === "running";
   const unlockAudio = () => {
-    try { alertAudio ??= new (window.AudioContext || window.webkitAudioContext)(); if (alertAudio.state === "suspended") alertAudio.resume(); } catch { /* no audio */ }
+    try {
+      alertAudio ??= new (window.AudioContext || window.webkitAudioContext)();
+      if (alertAudio.state !== "running") {
+        alertAudio.resume().then(() => { if (pendingTone !== null) { const c = pendingTone; pendingTone = null; scheduleTone(c); } }).catch(() => {});
+        const silent = alertAudio.createBufferSource();      // iOS: a (silent) sound inside the gesture unlocks output
+        silent.buffer = alertAudio.createBuffer(1, 1, 22050);
+        silent.connect(alertAudio.destination);
+        silent.start(0);
+      }
+    } catch { /* no audio */ }
   };
-  ["pointerdown", "keydown"].forEach((type) => document.addEventListener(type, unlockAudio, { passive: true }));
+  ["pointerdown", "pointerup", "touchend", "click", "keydown"].forEach((type) => document.addEventListener(type, unlockAudio, { passive: true, capture: true }));
   function playAlertTone(critical = false) {
     try {
       unlockAudio();
+      if (audioReady()) { scheduleTone(critical); return; }
+      // Not allowed to sound yet (nobody has touched this page since it opened): play it at the first tap instead,
+      // and say so once, because a silent alarm looks like a broken one.
+      pendingTone = pendingTone === null ? critical : pendingTone || critical;
+      clearTimeout(playAlertTone.expire);   // a tap minutes later should not sound an old alarm
+      playAlertTone.expire = setTimeout(() => { pendingTone = null; }, 60000);
+      alertAudio?.resume().then(() => { if (audioReady() && pendingTone !== null) { const c = pendingTone; pendingTone = null; scheduleTone(c); } }).catch(() => {});
+      if (!soundHintShown) { soundHintShown = true; showToast("Alert sound is off until you tap", "Tap or click anywhere on the page once to turn on the alert sound."); }
+    } catch { /* no audio device or blocked: the pop-up still shows */ }
+  }
+  function scheduleTone(critical) {
+    try {
       const audio = alertAudio;
       if (!audio) return;
       // high severity: three rising beeps, twice; otherwise two soft beeps
