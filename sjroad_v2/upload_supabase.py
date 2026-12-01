@@ -29,6 +29,7 @@ import subprocess
 import json
 import os
 import re
+import struct
 import sys
 import time
 from pathlib import Path
@@ -147,6 +148,58 @@ def source_key(source, t_event):
     return (str(source).replace("\\", "/"), round(float(t_event), 2))
 
 
+def one_line(error, limit=200):
+    """An error as one short line (Storage sometimes answers with a whole HTML page)."""
+    return " ".join(str(error).split())[:limit]
+
+
+def as_float4(x):
+    """x as a Postgres real (float4) stores it. Until 20261201120000_t_event_double_precision.sql, incidents.t_event was
+    real: a live camera's t_event (Unix time, ~1.8e9) was stored rounded to a multiple of 128 s."""
+    return struct.unpack("f", struct.pack("f", float(x)))[0]
+
+
+def from_float4_column(t):
+    """True for a value read from a real column: Postgres prints a real as the shortest decimal that rounds back to it
+    (1796085632 is sent as 1796085600). An exact double, like 1796085593.2, is not such a decimal."""
+    v = as_float4(t)
+    for digits in range(1, 10):
+        shortest = float(f"{v:.{digits}g}")
+        if as_float4(shortest) == v:
+            return shortest == float(t)
+    return float(t) == v
+
+
+class Uploaded:
+    """What is already in Supabase, to skip alerts uploaded before. An alert matches by its snapshot name (one per
+    alert), by its exact source + t_event, or, for rows stored while t_event was real, by both values rounded to float4
+    the same way. Without the float4 match every run took every alert in the folder for new and uploaded its files
+    again: ~30-50 minutes before a new alert reached the dashboard."""
+
+    def __init__(self, rows):
+        self.snapshots, self.exact, self.rounded = set(), set(), set()
+        for r in rows:
+            if r.get("footage_ref"):
+                self.snapshots.add(str(r["footage_ref"]).replace("\\", "/").split("/")[-1])
+            if r.get("source") is None or r.get("t_event") is None:
+                continue
+            t = float(r["t_event"])
+            self.exact.add(source_key(r["source"], t))
+            if from_float4_column(t):                 # stored while t_event was real: compare float4 with float4
+                self.rounded.add(source_key(r["source"], as_float4(t)))
+
+    def has(self, alert):
+        if alert.get("snapshot") and str(alert["snapshot"]).split("/")[-1] in self.snapshots:
+            return True
+        return (source_key(alert["source"], alert["t_event"]) in self.exact
+                or source_key(alert["source"], as_float4(alert["t_event"])) in self.rounded)
+
+    def add(self, alert):
+        self.exact.add(source_key(alert["source"], alert["t_event"]))
+        if alert.get("snapshot"):
+            self.snapshots.add(str(alert["snapshot"]).split("/")[-1])
+
+
 def incident_row(alert, final, camera, incident_id):
     """One incidents row (columns: BACKEND_DATA_CONTRACT.md). final = the incidents_final.jsonl line, or {}."""
     date, time_ = snapshot_stamp(alert.get("snapshot"))
@@ -214,6 +267,9 @@ class Supabase:
                 return self.s.post(f"{self.url}/storage/v1/object/{bucket}/{quote(path.name)}", data=fh, timeout=600,
                                    headers={"Content-Type": content_type, "x-upsert": "true"})
         r = self.retry(send)
+        if r.status_code >= 500:                          # 502/520/...: usually gone a moment later
+            time.sleep(2)
+            r = self.retry(send)
         if not r.ok:
             raise SystemExit(f"{bucket}/{path.name}: HTTP {r.status_code} {r.text}")
 
@@ -363,19 +419,18 @@ def main():
 
     alerts = read_jsonl(folder / "incidents.jsonl")
     finals = {f["snapshot"]: f for f in read_jsonl(folder / "incidents_final.jsonl") if f.get("snapshot")}
-    have = {source_key(r["source"], r["t_event"]) for r in db.get("incidents", "select=source,t_event&source=not.is.null")}
-    added, skipped, id_cache, last = 0, 0, {}, None
+    have = Uploaded(db.get("incidents", "select=source,t_event,footage_ref&source=not.is.null"))
+    added, skipped, failed, id_cache, last = 0, 0, 0, {}, None
     for alert in alerts:
         if alert.get("severity") == "NONE" or "source" not in alert or "t_event" not in alert:
             continue
-        key = source_key(alert["source"], alert["t_event"])
-        if key in have:                                   # already uploaded, or the same clip run twice
+        if have.has(alert):                               # already uploaded, or the same clip run twice
             continue
         snap_file = folder / alert["snapshot"] if alert.get("snapshot") else None
         if (args.min_age and alert.get("snapshot") not in finals and snap_file and snap_file.exists()
                 and time.time() - snap_file.stat().st_mtime < args.min_age):
             continue                                      # live: its final values are still coming
-        have.add(key)
+        have.add(alert)
         camera = fixed or ask_camera(alert, cameras, last)
         if camera == "q":
             break
@@ -388,26 +443,44 @@ def main():
             print("  (no incidents_final.jsonl line for this alert: alert-time severity and confidence are used)")
         date, _ = snapshot_stamp(alert.get("snapshot"))
         row = incident_row(alert, final, camera, next_ids(db, date, id_cache) if date and not args.dry_run else "INC-DRY-RUN")
+        # One alert failing (a dropped connection, a 5xx from Storage) must not stop the others: before, one failed
+        # upload ended the run and every later alert waited for a run that got through.
         snap = folder / alert["snapshot"] if alert.get("snapshot") else None
-        if snap and snap.exists():
-            db.upload_file("snapshots", snap, "image/jpeg")
-        elif snap:
-            print(f"  ! snapshot {snap.name} not found: row uploaded without an image")
-            row["footage_ref"] = None
+        try:
+            if snap and snap.exists():
+                db.upload_file("snapshots", snap, "image/jpeg")
+            elif snap:
+                print(f"  ! snapshot {snap.name} not found: row uploaded without an image")
+                row["footage_ref"] = None
+        except (SystemExit, requests.RequestException) as error:
+            print(f"  ! {alert.get('snapshot')}: snapshot upload failed, tried again next run: {one_line(error)}")
+            failed += 1
+            continue
         clip = find_clip(folder, alert)
         if clip:
-            db.upload_file("clips", clip, "video/mp4")
-            row["clip_ref"] = f"clips/{clip.name}"
-            ai = find_ai_clip(folder, alert, clip)
-            if ai:
-                db.upload_file("clips", ai, "video/mp4")
-                row["clip_ai_ref"] = f"clips/{ai.name}"
+            try:
+                db.upload_file("clips", clip, "video/mp4")
+                row["clip_ref"] = f"clips/{clip.name}"
+                ai = find_ai_clip(folder, alert, clip)
+                if ai:
+                    db.upload_file("clips", ai, "video/mp4")
+                    row["clip_ai_ref"] = f"clips/{ai.name}"
+            except (SystemExit, requests.RequestException) as error:   # the alert goes up now; --backfill-clips adds the clip
+                print(f"  ! {clip.name}: clip upload failed, the alert is uploaded without it for now: {one_line(error)}")
+                row.pop("clip_ref", None)
+                row.pop("clip_ai_ref", None)
         else:
             print("  (no video clip: the detector saved none and the source video is not on this PC)")
         if db.dry_run:
             print("  would insert:", json.dumps(row)[:300], "...")
-        elif db.insert("incidents", [row], "source,t_event"):
-            print(f"  uploaded {row['id']}  {row['severity']}  {camera['id']}")
+        else:
+            try:
+                if db.insert("incidents", [row], "source,t_event"):
+                    print(f"  uploaded {row['id']}  {row['severity']}  {camera['id']}")
+            except (SystemExit, requests.RequestException) as error:
+                print(f"  ! {row['id']}: insert failed, tried again next run: {one_line(error)}")
+                failed += 1
+                continue
         added += 1
 
     runs = [{k: r.get(k) for k in RUN_COLUMNS} | {"source": source_key(r.get("source", ""), 0)[0]} for r in read_jsonl(folder / "runs.jsonl")]
@@ -415,7 +488,7 @@ def main():
               for e in read_jsonl(folder / "events.jsonl")]
     new_runs = db.insert("detection_runs", runs, "source,finished")
     new_events = db.insert("detection_events", events, "source,event,t,detail")
-    print(f"\n{'[dry run] ' if args.dry_run else ''}incidents: {added} uploaded, {skipped} skipped | "
+    print(f"\n{'[dry run] ' if args.dry_run else ''}incidents: {added} uploaded, {skipped} skipped, {failed} failed (tried again next run) | "
           f"detection runs: {len(new_runs)} new | detector notes: {len(new_events)} new")
 
 

@@ -9,6 +9,7 @@ Watches a fixed traffic camera (or video file), tracks vehicles with YOLO + Byte
 | `detect_accidents.py` | The detector. Run it on a video, RTSP stream or webcam |
 | `evaluate.py` | Hit rate and false alarms on labeled real clips (`labels.csv`, `labels_normal.csv`) |
 | `test_scenarios.py` | Logic tests on synthetic vehicle tracks. No GPU or video needed |
+| `test_upload_supabase.py` | Uploader tests: what counts as already uploaded, and one failed upload not stopping the run. No network |
 | `dataset_tools.py` | Builds and splits the training dataset for the crash model |
 | `export_trt.py` | Exports models to FP16 TensorRT engines (optional, faster on NVIDIA GPUs) |
 | `accm.pt` | Trained crash-scene model (YOLO26m), the default `--damage-weights` |
@@ -25,6 +26,7 @@ python detect_accidents.py crash.mp4
 python detect_accidents.py "rtsp://user:pass@ip:554/stream"
 python detect_accidents.py crash.mp4 --no-show      # headless, as fast as possible
 python test_scenarios.py
+python test_upload_supabase.py
 ```
 
 The test videos are not in this repository, so `evaluate.py` needs them copied into `test_videos/` first.
