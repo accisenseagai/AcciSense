@@ -46,14 +46,14 @@ check("the same alert twice in one run is uploaded once", run.has(dict(alert)))
 check("a row without footage_ref or t_event does not break the check", not Uploaded([{"source": SRC, "t_event": None, "footage_ref": None}]).has(alert))
 
 # ---- the whole run (main) against a fake Supabase: one failed upload must not stop the others ----
-import contextlib, io, json, sys, tempfile
+import contextlib, io, json, sys, tempfile, time
 from pathlib import Path
 import upload_supabase as u
 
 
 class FakeSupabase:
     """Keeps incidents in memory; Storage answers 520 for the file names in fail_files."""
-    rows, fail_files, uploaded_files = [], set(), []
+    rows, fail_files, uploaded_files, events, delay = [], set(), [], [], 0.0
 
     def __init__(self, url, key, dry_run=False):
         self.dry_run = False
@@ -66,19 +66,22 @@ class FakeSupabase:
     def upload_file(self, bucket, path, content_type):
         if path.name in FakeSupabase.fail_files:
             raise SystemExit(f"{bucket}/{path.name}: HTTP 520 <!DOCTYPE html>\n<html>Cloudflare</html>")
+        time.sleep(FakeSupabase.delay)
         FakeSupabase.uploaded_files.append(path.name)
+        FakeSupabase.events.append(("file", path.name))
 
     def insert(self, table, rows, on_conflict):
         if table == "incidents":
             FakeSupabase.rows.extend(rows)
+            FakeSupabase.events.extend(("row", r["footage_ref"].split("/")[-1]) for r in rows)
         return rows
 
     def update(self, table, match, values):
         pass
 
 
-def run_main(folder):
-    sys.argv = ["upload_supabase.py", "--folder", str(folder), "--camera", "CAM-T"]
+def run_main(folder, *extra):
+    sys.argv = ["upload_supabase.py", "--folder", str(folder), "--camera", "CAM-T", *extra]
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         u.main()
@@ -98,16 +101,39 @@ with tempfile.TemporaryDirectory() as tmp:
     FakeSupabase.fail_files = {alerts[1]["snapshot"], alerts[2]["snapshot"][:-4] + ".mp4"}   # 520 on #2's photo, #3's clip
     first = run_main(folder)
     ids = [r["footage_ref"].split("/")[-1] for r in FakeSupabase.rows]
-    check("run 1: a 520 on one photo does not stop the run (alerts 1 and 3 are in)", ids == [alerts[0]["snapshot"], alerts[2]["snapshot"]])
+    check("run 1: a 520 on one photo does not stop the run (alerts 3 and 1 are in, newest first)", ids == [alerts[2]["snapshot"], alerts[0]["snapshot"]])
     check("run 1: the failure is reported on one line, counted", "snapshot upload failed" in first and "1 failed" in first and "<html>" not in first.split("snapshot upload failed")[1].split("\n")[0][:5])
-    check("run 1: a failed clip still lets the alert in, without a clip_ref", "clip_ref" not in FakeSupabase.rows[1] and "clip upload failed" in first)
+    check("run 1: a failed clip still lets the alert in, without a clip_ref", "clip_ref" not in FakeSupabase.rows[0] and "clip upload failed" in first)
 
     FakeSupabase.fail_files = set()
     second = run_main(folder)
     ids = [r["footage_ref"].split("/")[-1] for r in FakeSupabase.rows]
-    check("run 2: the alert that failed is uploaded, the others are not sent again", ids == [alerts[0]["snapshot"], alerts[2]["snapshot"], alerts[1]["snapshot"]])
+    check("run 2: the alert that failed is uploaded, the others are not sent again", ids == [alerts[2]["snapshot"], alerts[0]["snapshot"], alerts[1]["snapshot"]])
     third = run_main(folder)
     check("run 3: nothing left to send", len(FakeSupabase.rows) == 3 and "1 uploaded" not in third)
+
+# a backlog of 6 alerts, each photo taking 0.3 s, with a 1 s limit: the newest go first, the rest next run
+with tempfile.TemporaryDirectory() as tmp:
+    folder = Path(tmp)
+    FakeSupabase.rows, FakeSupabase.fail_files, FakeSupabase.events, FakeSupabase.delay = [], set(), [], 0.3
+    backlog = [{"source": "rtsp://x?run=2", "t_event": 1796200000.0 + 60 * n, "severity": "MODERATE", "snapshot": f"20261201_11{n:02d}00_CAM-T_{n}.jpg"} for n in range(6)]
+    (folder / "incidents.jsonl").write_text("\n".join(json.dumps(a) for a in backlog) + "\n")
+    for a in backlog:
+        (folder / a["snapshot"]).write_bytes(b"jpg")
+    newest_clip = backlog[-1]["snapshot"][:-4] + ".mp4"
+    (folder / newest_clip).write_bytes(b"mp4")
+    first = run_main(folder, "--max-seconds", "1")
+    got = [r["footage_ref"].split("/")[-1] for r in FakeSupabase.rows]
+    ev = FakeSupabase.events
+    check("the newest alert's row goes in before any clip is uploaded", ("row", backlog[-1]["snapshot"]) in ev
+          and (("file", newest_clip) not in ev or ev.index(("row", backlog[-1]["snapshot"])) < ev.index(("file", newest_clip))))
+    check("rows for the newest alerts come before clip work", all(kind == "row" or name.endswith(".jpg") for kind, name in ev[:ev.index(("file", newest_clip))]) if ("file", newest_clip) in ev else True)
+    check("time limit: the run stops early and says so", 2 <= len(got) < 6 and "time limit reached" in first)
+    check("time limit: the newest alerts went first", got == [a["snapshot"] for a in reversed(backlog)][:len(got)])
+    for _ in range(5):
+        run_main(folder, "--max-seconds", "1")
+    check("time limit: later runs finish the rest, each alert once", sorted(r["footage_ref"].split("/")[-1] for r in FakeSupabase.rows) == sorted(a["snapshot"] for a in backlog))
+    FakeSupabase.delay = 0.0
 
 print(f"\n{len(failures)} failed" if failures else "\nall passed")
 raise SystemExit(1 if failures else 0)

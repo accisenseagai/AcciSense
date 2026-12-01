@@ -313,14 +313,17 @@ def ask_camera(alert, cameras, last):
         print("  not a camera from the list")
 
 
-def backfill_clips(db, folder):
-    rows = db.get("incidents", "select=id,source,t_event,footage_ref&clip_ref=is.null&source=not.is.null&archived_at=is.null&order=id.asc")
+def backfill_clips(db, folder, max_seconds=0):
+    rows = db.get("incidents", "select=id,source,t_event,footage_ref&clip_ref=is.null&source=not.is.null&archived_at=is.null&order=created_at.desc")
     # only this folder's alerts (a live scanner's clip is written ~15 s after its alert was uploaded)
     mine = {source_key(a["source"], 0)[0] for a in read_jsonl(folder / "incidents.jsonl") if "source" in a}
     if mine:
         rows = [r for r in rows if source_key(r["source"], 0)[0] in mine]
-    done = 0
-    for row in rows:
+    done, deadline = 0, (time.monotonic() + max_seconds if max_seconds else None)
+    for row in rows:                                      # newest first; the rest in the next run when time is up
+        if deadline is not None and time.monotonic() > deadline:
+            print(f"  (time limit reached: the other clips go up in the next run)")
+            break
         snapshot = (row.get("footage_ref") or "").split("/")[-1]
         alert = dict(source=row["source"], t_event=row["t_event"], snapshot=snapshot or f"{row['id']}.jpg")
         clip = find_clip(folder, alert)
@@ -392,6 +395,9 @@ def main():
     ap.add_argument("--dry-run", action="store_true", help="print what would be uploaded, send nothing")
     ap.add_argument("--min-age", type=float, default=0,
                     help="live use: wait up to this many seconds for an alert's final values before uploading it")
+    ap.add_argument("--max-seconds", type=float, default=None,
+                    help="stop after this many seconds and leave the rest for the next run (0 = no limit). Default: "
+                         "30 with --min-age or --backfill-clips (the gateway runs those every 10 s), else no limit")
     ap.add_argument("--backfill-clips", action="store_true",
                     help="only add clips to incidents already in Supabase without one (cut from their source videos)")
     ap.add_argument("--backfill-ai-clips", action="store_true",
@@ -403,9 +409,11 @@ def main():
     if not folder.exists():
         raise SystemExit(f"No such folder: {folder}")
 
+    if args.max_seconds is None:
+        args.max_seconds = 30 if (args.min_age or args.backfill_clips) else 0
     db = Supabase(*load_env(), args.dry_run)
     if args.backfill_clips:
-        return backfill_clips(db, folder)
+        return backfill_clips(db, folder, args.max_seconds)
     if args.backfill_ai_clips:
         return backfill_ai_clips(db, folder)
     cameras = db.get("cameras", "select=*&order=id.asc")
@@ -421,15 +429,24 @@ def main():
     finals = {f["snapshot"]: f for f in read_jsonl(folder / "incidents_final.jsonl") if f.get("snapshot")}
     have = Uploaded(db.get("incidents", "select=source,t_event,footage_ref&source=not.is.null"))
     added, skipped, failed, id_cache, last = 0, 0, 0, {}, None
-    for alert in alerts:
-        if alert.get("severity") == "NONE" or "source" not in alert or "t_event" not in alert:
-            continue
+    # Live: newest alert first, and the incident row goes in as soon as its photo is up; clips follow in a second pass.
+    # The run stops after --max-seconds and the rest waits for the next run (10 s later, newest first again), so a new
+    # crash never queues behind older work: before, one run re-sent every alert's files and took 10-50 minutes.
+    deadline = time.monotonic() + args.max_seconds if args.max_seconds else None
+    out_of_time = lambda: deadline is not None and time.monotonic() > deadline
+    inserted = []                                         # (alert, row) whose clips still have to go up
+    pending = [a for a in alerts if a.get("severity") != "NONE" and "source" in a and "t_event" in a]
+    for n, alert in enumerate(reversed(pending)):
         if have.has(alert):                               # already uploaded, or the same clip run twice
             continue
         snap_file = folder / alert["snapshot"] if alert.get("snapshot") else None
         if (args.min_age and alert.get("snapshot") not in finals and snap_file and snap_file.exists()
                 and time.time() - snap_file.stat().st_mtime < args.min_age):
             continue                                      # live: its final values are still coming
+        if out_of_time():
+            left = sum(1 for a in list(reversed(pending))[n:] if not have.has(a))
+            print(f"  (time limit reached: {left} older alert(s) go up in the next run)")
+            break
         have.add(alert)
         camera = fixed or ask_camera(alert, cameras, last)
         if camera == "q":
@@ -456,32 +473,38 @@ def main():
             print(f"  ! {alert.get('snapshot')}: snapshot upload failed, tried again next run: {one_line(error)}")
             failed += 1
             continue
-        clip = find_clip(folder, alert)
-        if clip:
-            try:
-                db.upload_file("clips", clip, "video/mp4")
-                row["clip_ref"] = f"clips/{clip.name}"
-                ai = find_ai_clip(folder, alert, clip)
-                if ai:
-                    db.upload_file("clips", ai, "video/mp4")
-                    row["clip_ai_ref"] = f"clips/{ai.name}"
-            except (SystemExit, requests.RequestException) as error:   # the alert goes up now; --backfill-clips adds the clip
-                print(f"  ! {clip.name}: clip upload failed, the alert is uploaded without it for now: {one_line(error)}")
-                row.pop("clip_ref", None)
-                row.pop("clip_ai_ref", None)
-        else:
-            print("  (no video clip: the detector saved none and the source video is not on this PC)")
         if db.dry_run:
             print("  would insert:", json.dumps(row)[:300], "...")
         else:
             try:
-                if db.insert("incidents", [row], "source,t_event"):
-                    print(f"  uploaded {row['id']}  {row['severity']}  {camera['id']}")
+                if not db.insert("incidents", [row], "source,t_event"):
+                    continue                              # already there (another run got it first)
+                print(f"  uploaded {row['id']}  {row['severity']}  {camera['id']}")
             except (SystemExit, requests.RequestException) as error:
                 print(f"  ! {row['id']}: insert failed, tried again next run: {one_line(error)}")
                 failed += 1
                 continue
+        inserted.append((alert, row))
         added += 1
+
+    # second pass: the clips of the alerts just uploaded, newest first, while there is time (--backfill-clips adds
+    # the rest, and the clips a live scanner writes only ~15 s after its alert)
+    for alert, row in inserted:
+        if out_of_time():
+            break
+        clip = find_clip(folder, alert)
+        if not clip:
+            continue
+        try:
+            db.upload_file("clips", clip, "video/mp4")
+            change = {"clip_ref": f"clips/{clip.name}"}
+            ai = find_ai_clip(folder, alert, clip)
+            if ai:
+                db.upload_file("clips", ai, "video/mp4")
+                change["clip_ai_ref"] = f"clips/{ai.name}"
+            db.update("incidents", f"id=eq.{quote(row['id'])}", change)
+        except (SystemExit, requests.RequestException) as error:
+            print(f"  ! {clip.name}: clip upload failed, added later: {one_line(error)}")
 
     runs = [{k: r.get(k) for k in RUN_COLUMNS} | {"source": source_key(r.get("source", ""), 0)[0]} for r in read_jsonl(folder / "runs.jsonl")]
     events = [{"source": source_key(e.get("source", ""), 0)[0], "event": e.get("event"), "t": e.get("t"), "detail": e.get("detail")}
