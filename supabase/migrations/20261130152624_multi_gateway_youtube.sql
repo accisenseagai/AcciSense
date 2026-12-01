@@ -35,6 +35,3 @@ alter table public.camera_sources add constraint camera_sources_rtsp_url_check c
   rtsp_url ~* '^rtsps?://[^\s]+$'
   or rtsp_url ~* '^https://(www\.|m\.)?(youtube\.com/(watch\?v=|live/|@)|youtu\.be/)[^\s]+$'
 );
-
--- the gateways write their own rows with the service key
-grant select, insert, update, delete on public.gateways to service_role;

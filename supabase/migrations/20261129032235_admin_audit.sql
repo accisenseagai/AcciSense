@@ -64,5 +64,3 @@ language sql stable security definer set search_path = '' as $$
 $$;
 revoke execute on function public.staff_overview() from public, anon;
 grant execute on function public.staff_overview() to authenticated;
-
-grant select on public.admin_audit to authenticated;   -- rows still limited to admins by the policy above
