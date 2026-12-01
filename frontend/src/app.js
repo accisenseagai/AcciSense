@@ -68,7 +68,7 @@
     logDate: "",
     logPage: 1,
     pageSize: 5,
-    logView: "action",          // action = Needs action queue | handled | all
+    logView: "action",          // action = Needs Action | verified | false (False Alerts) | all (see LOG_TABS)
     logChipToday: false,
     logFiltersOpen: false,
     logExpanded: new Set(),
@@ -1054,16 +1054,23 @@
     });
   }
 
+  // The incident log's tabs. An operator's "false alarm" answer takes an incident out of the queue into False Alerts,
+  // whatever its dispatch status; the rest split by status: still to handle, or handled (Verified).
+  const LOG_TABS = [["action", "Needs Action", "alert"], ["verified", "Verified", "check"], ["false", "False Alerts", "close"], ["all", "All", "list"]];
+  const isFalseAlert = (incident) => incident.verdict === "false_alarm";
   function inView(incident, view = state.logView) {
-    return view === "all" || (view === "action" ? needsAction(incident) : !needsAction(incident));
+    if (view === "all") return true;
+    if (view === "false") return isFalseAlert(incident);
+    if (isFalseAlert(incident)) return false;
+    return view === "action" ? needsAction(incident) : !needsAction(incident);
   }
 
-  // The records the page, the CSV export and the report use: the current tab, sorted for it.
+  // When the alert was sent: the upload time when the record has one (exact), else its date and minute.
+  const sentAt = (incident) => Date.parse(incident.createdAt || "") || incidentTime(incident);
+
+  // The records the page, the CSV export and the report use: the current tab, newest alert first.
   function filteredIncidents() {
-    const list = baseFilteredIncidents().filter((i) => inView(i));
-    return state.logView === "action"
-      ? list.sort((a, b) => (SEV_RANK[b.severity] || 0) - (SEV_RANK[a.severity] || 0) || incidentTime(a) - incidentTime(b))   // worst, then waiting longest
-      : list.sort((a, b) => incidentTime(b) - incidentTime(a));
+    return baseFilteredIncidents().filter((i) => inView(i)).sort((a, b) => sentAt(b) - sentAt(a) || String(b.id).localeCompare(String(a.id)));
   }
 
   // Alerts from the same camera within GROUP_WINDOW_MS of each other become one group (one crash, several alerts).
@@ -1086,8 +1093,9 @@
         leadOf.set(lead.id, { lead, items: g.items, key: lead.id });
       }
     }
-    // keep the order of the sorted list, one entry per group
-    return list.filter((i) => leadOf.has(i.id)).map((i) => leadOf.get(i.id));
+    // one entry per group, newest first by the group's latest alert (the lead may be an earlier, worse one)
+    const latest = (group) => Math.max(...group.items.map(sentAt));
+    return [...leadOf.values()].sort((a, b) => latest(b) - latest(a));
   }
 
   const PENDING_LABEL = { checked: "Marking checked…", bridge: "Calling…", voice: "Calling…", auto: "Sending alert…" };
@@ -1098,7 +1106,7 @@
     if (state.pendingActions.has(incident.id)) return pendingPill(state.pendingActions.get(incident.id));
     const open = (group ? group.items : [incident]).filter((i) => needsAction(i) && !state.pendingActions.has(i.id));
     const done = open.length && can("operator")
-      ? `<button class="button button-checked done-button" data-action="log-done" data-ids="${escapeHtml(open.map((i) => i.id).join(","))}" title="Mark as checked: moves to Handled">${icon("check", 14)} Mark done${open.length > 1 ? ` (${open.length})` : ""}</button>`
+      ? `<button class="button button-checked done-button" data-action="log-done" data-ids="${escapeHtml(open.map((i) => i.id).join(","))}" title="Mark as checked: moves to Verified">${icon("check", 14)} Mark done${open.length > 1 ? ` (${open.length})` : ""}</button>`
       : "";
     return `<span class="row-buttons">${done}<button class="button button-table details-button" data-action="open-incident" data-id="${escapeHtml(incident.id)}">More details ${icon("chevronRight", 13)}</button></span>`;
   }
@@ -1138,7 +1146,7 @@
     if (state.page === "logs") renderLogTable();
     const marked = ids.length - failed.length;
     showToast(failed.length ? (marked ? `${marked} of ${ids.length} marked done` : "Not marked done") : ids.length === 1 ? `${ids[0]} marked done` : `${ids.length} alerts marked done`,
-      failed.length ? failed.join("\n") : "Moved to Handled.");
+      failed.length ? failed.join("\n") : "Moved to Verified.");
   }
 
   function logRow(incident, group = null, child = false) {
@@ -1201,8 +1209,11 @@
     $$("[data-count-sev]").forEach((el) => { el.textContent = sevCounts[el.dataset.countSev]; });
     const groups = groupIncidents(filteredIncidents());
     const tbody = $("#logs-body");
-    const empty = state.logView === "action"
-      ? `<div class="empty-state table-empty"><span class="empty-icon">${icon("check", 20)}</span><strong>Nothing needs action</strong><small>Every incident in this view has been called or checked.</small><button class="button button-secondary" data-action="log-view" data-view="all">Show all incidents</button></div>`
+    const filtering = state.logSearch || state.logSeverities.length || state.logStatus !== "All statuses" || state.logDate || state.logChipToday;
+    const empty = state.logView === "action" && !filtering
+      ? `<div class="empty-state table-empty"><span class="empty-icon">${icon("check", 20)}</span><strong>Nothing needs action</strong><small>Every incident in this view has been called, checked or marked a false alarm.</small><button class="button button-secondary" data-action="log-view" data-view="all">Show all incidents</button></div>`
+      : state.logView === "false" && !filtering
+      ? `<div class="empty-state table-empty"><span class="empty-icon">${icon("close", 20)}</span><strong>No false alerts</strong><small>Incidents an operator marks as a false alarm move here.</small></div>`
       : `<div class="empty-state table-empty"><span class="empty-icon">${icon("search", 20)}</span><strong>No incidents match these filters</strong><small>Clear a filter or try a different search.</small><button class="button button-secondary" data-action="clear-log-filters">Clear filters</button></div>`;
     state.logPage = Math.min(Math.max(1, state.logPage), Math.max(1, Math.ceil(groups.length / state.pageSize)));
     const start = (state.logPage - 1) * state.pageSize;
@@ -1223,7 +1234,7 @@
   function logsPage() {
     const base = baseFilteredIncidents();
     const count = (view) => groupIncidents(base.filter((i) => inView(i, view))).length;
-    const tabs = [["action", "Needs action"], ["handled", "Handled"], ["all", "All"]].map(([view, label]) => `<button role="tab" aria-selected="${state.logView === view}" class="${state.logView === view ? "selected" : ""}" data-action="log-view" data-view="${view}">${label}<span data-count-view="${view}">${count(view)}</span></button>`).join("");
+    const tabs = LOG_TABS.map(([view, label, glyph]) => `<button role="tab" aria-selected="${state.logView === view}" class="${state.logView === view ? "selected" : ""}" data-action="log-view" data-view="${view}">${icon(glyph, 15)}${label}<span data-count-view="${view}">${count(view)}</span></button>`).join("");
     const advanced = [state.logStatus !== "All statuses", state.logRange !== "Last 30 days", Boolean(state.logDate)].filter(Boolean).length;
     const statusFilter = `<label class="filter-select"><select id="log-status" aria-label="Filter by status"><option ${state.logStatus === "All statuses" ? "selected" : ""}>All statuses</option>${["Awaiting review", "Auto-called", "Responder called", "Checked", "Call failed", "Auto-relayed"].map((st) => `<option ${state.logStatus === st ? "selected" : ""}>${st}</option>`).join("")}</select>${icon("chevron", 13)}</label>`;
     const rangeFilter = `<label class="filter-select date-filter">${icon("calendar", 14)}<select id="log-range" aria-label="Filter by date range"><option ${state.logRange === "All dates" ? "selected" : ""}>All dates</option><option ${state.logRange === "Last 30 days" ? "selected" : ""}>Last 30 days</option><option ${state.logRange === "Last 7 days" ? "selected" : ""}>Last 7 days</option><option ${state.logRange === "Last 24 hours" ? "selected" : ""}>Last 24 hours</option></select>${icon("chevron", 13)}</label>`;
@@ -2023,7 +2034,7 @@
       const result = await window.ACCISENSE_DATA.alerts({ action, incident_id: incidentId, responder_id: responderId, request_key });
       const failed = result && result.ok === false;
       toast = [failed ? "Not sent" : action === "checked" ? `${incidentId} marked checked` : action === "auto" ? "Automatic alert sent" : "Call started",
-        failed ? result.error : action === "checked" ? "Moved to Handled." : testMode ? "Test mode: sent to the test numbers." : ""];
+        failed ? result.error : action === "checked" ? "Moved to Verified." : testMode ? "Test mode: sent to the test numbers." : ""];
     } catch (error) {
       toast = [error.status === 409 ? "Already done" : error.status === 429 ? "Not sent: too many calls" : "Could not complete the action", error.message];
     }
@@ -2356,7 +2367,8 @@
     const share = (n) => (total ? Math.round((n / total) * 100) : 0);
     const tally = (key) => [...records.reduce((map, i) => map.set(key(i), (map.get(key(i)) || 0) + 1), new Map())].sort((a, b) => b[1] - a[1]);
     const severities = ["High", "Moderate", "Low"].map((sev) => [sev, records.filter((i) => i.severity === sev).length]);
-    const open = records.filter(needsAction).length;
+    const open = records.filter((i) => inView(i, "action")).length;
+    const falseAlerts = records.filter(isFalseAlert).length;
     const crashes = groupIncidents(records).length;
     const places = tally((i) => i.location || "Unknown location").slice(0, 5);
     const statuses = tally((i) => i.dispatchStatus || "Unknown");
@@ -2371,7 +2383,7 @@
     }
     const peak = Math.max(1, ...days.map(([, n]) => n));
     const dayLabel = (key) => new Date(`${key}T00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric" });
-    const view = { action: "Needs action", handled: "Handled", all: "All incidents" }[state.logView];
+    const view = { action: "Needs Action", verified: "Verified", false: "False Alerts", all: "All incidents" }[state.logView];
     const filters = [state.logChipToday && "today", state.logSeverities.length && state.logSeverities.map((level) => level.toLowerCase()).join(" + "), state.logStatus !== "All statuses" && state.logStatus.toLowerCase(), state.logSearch && `“${state.logSearch}”`].filter(Boolean);
     const prepared = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date());
     const kpi = (label, value, note, tone = "") => `<div class="report-kpi ${tone}"><span>${label}</span><strong>${value}</strong><small>${note}</small></div>`;
@@ -2379,8 +2391,9 @@
       <div class="report-kpis">
         ${kpi("Incidents", total, `${crashes} ${crashes === 1 ? "crash" : "crashes"} after merging repeat alerts`)}
         ${kpi("High severity", severities[0][1], `${share(severities[0][1])}% of incidents`, "tone-high")}
-        ${kpi("Needs action", open, "Awaiting review or call failed", open ? "tone-open" : "")}
-        ${kpi("Handled", total - open, `${share(total - open)}% of incidents`)}
+        ${kpi("Needs Action", open, "Awaiting review or call failed", open ? "tone-open" : "")}
+        ${kpi("Verified", total - open - falseAlerts, `${share(total - open - falseAlerts)}% of incidents`)}
+        ${kpi("False Alerts", falseAlerts, `${share(falseAlerts)}% of incidents`)}
       </div>
       <section class="report-block"><h3>Severity mix</h3>
         <div class="severity-bar" role="img" aria-label="${severities.map(([sev, n]) => `${sev} ${n}`).join(", ")}">${severities.filter(([, n]) => n).map(([sev, n]) => `<span class="sev-${sev.toLowerCase()}" style="flex-grow:${n}" title="${sev}: ${n}"></span>`).join("")}</div>
@@ -2612,7 +2625,7 @@
       await window.ACCISENSE_DATA.rpc("set_incident_verdict", { p_id: id, p_verdict: next });
       incident.verdict = next || "";
       renderApp();
-      showToast(next ? "Answer saved" : "Answer removed", next ? `${id} is marked as ${next === "real" ? "a real accident" : "a false alarm"}.` : `${id} has no answer now.`);
+      showToast(next ? "Answer saved" : "Answer removed", next ? `${id} is marked as ${next === "real" ? "a real accident" : "a false alarm: it moves to False Alerts"}.` : `${id} has no answer now.`);
     } catch (error) { showToast("Could not save", String(error?.message || error)); }
   }
 

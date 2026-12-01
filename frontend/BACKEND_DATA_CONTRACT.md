@@ -312,7 +312,7 @@ When `upload_supabase.py` inserts an incident, a database trigger calls the Supa
 
 | Severity (final detector severity) | What happens automatically | Dashboard |
 |---|---|---|
-| Minor, Moderate | SMS with the 25 s clip link and a map link to the team numbers and to the nearest responder's mobile. Status `Awaiting review` | Operator chooses: **Call hotline (connect me)** (Twilio rings the operator phone, then connects it to the responder's hotline), **Send automated voice call** (Twilio reads the incident to the responder), or **Mark checked** (also **Mark done** on the row in Incident logs › Needs action, which marks every alert in a grouped row) |
+| Minor, Moderate | SMS with the 25 s clip link and a map link to the team numbers and to the nearest responder's mobile. Status `Awaiting review` | Operator chooses: **Call hotline (connect me)** (Twilio rings the operator phone, then connects it to the responder's hotline), **Send automated voice call** (Twilio reads the incident to the responder), or **Mark checked** (also **Mark done** on the row in Incident logs › Needs Action, which marks every alert in a grouped row) |
 | Severe, Critical | Same SMS, plus an automated voice call to the nearest responder's hotline. Status `Auto-called`, or `Call failed` | Shows what was sent. **Send automatic alert now** appears only if no automatic alert went out |
 
 The automatic call for Severe/Critical goes out on the detector's severity alone, before anyone reviews the incident. Whether that should wait for an operator is an open decision; the limits below apply either way.

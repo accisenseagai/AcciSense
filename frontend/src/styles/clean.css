@@ -530,6 +530,13 @@ body[data-theme] .sidebar .icon-button:hover {
   gap: 8px;
 }
 
+/* Incident log tabs: icon + label + count; on a phone the four sit in a 2 x 2 grid (the pill follows each tab's offsets) */
+.log-tabs button svg { flex: none; }
+@media (max-width: 560px) {
+  .log-tabs.segmented.pill-tabs { display: grid; grid-template-columns: 1fr 1fr; width: 100%; }
+  .log-tabs.segmented.pill-tabs button { justify-content: center; padding: 0 10px; }
+}
+
 /* Severity filter: the detector's four levels, always in view under the toolbar; any combination, none = all */
 .logs-severity { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: -2px 0 14px; }
 .logs-severity-label { margin-right: 2px; color: var(--muted); font-size: 12.5px; font-weight: 600; }
@@ -1859,7 +1866,7 @@ body[data-theme] .app-shell .sidebar .nav-link.active .icon { animation: navNudg
 .report-head h2 { margin: 4px 0 6px; font-size: 26px; font-weight: 600; letter-spacing: -.03em; }
 .report-head p { margin: 0; color: var(--text-2); font-size: 13px; }
 .report-body { display: grid; gap: 14px; padding: 20px 26px; overflow-y: auto; }
-.report-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.report-kpis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
 .report-kpi {
   display: grid;
   gap: 4px;

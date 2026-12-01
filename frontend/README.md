@@ -11,7 +11,7 @@ Open `index.html` in a browser. It loads the interface from `src/app.js`, styles
 - **Dashboard:** fixture-based incident and camera metrics, recent incidents, camera previews, activity chart, and activity list.
 - **Footage:** camera selection and filters, a local camera setup form for IP or RTSP addresses, live or recording mode controls, video adapter events, and an empty stream state until a source is connected.
 - **Maps:** schematic city map, severity filters, camera markers, hospital and clinic markers, zoom and layer controls, and incident/facility details.
-- **Incident logs:** search, a severity filter by the detector's four levels (Critical, Severe, Moderate, Minor; any combination, with counts), dispatch-status/date-range filters, exact-day selection, pagination, read-only incident and routing details, CSV export, and report preview. AI detection and automatic nearest-responder routing are represented by local fixtures; no manual incident verification or outbound dispatch is performed by this frontend demo.
+- **Incident logs:** tabs Needs Action, Verified (handled), False Alerts (an operator answered "false alarm") and All, newest alert first; search, a severity filter by the detector's four levels (Critical, Severe, Moderate, Minor; any combination, with counts), dispatch-status/date-range filters, exact-day selection, pagination, read-only incident and routing details, CSV export, and report preview. AI detection and automatic nearest-responder routing are represented by local fixtures; no manual incident verification or outbound dispatch is performed by this frontend demo.
 - **Settings:** locally saved preferences, theme controls, demo users, and visual integration states.
 
 ## Mock data and integration points

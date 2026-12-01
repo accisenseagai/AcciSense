@@ -59,6 +59,7 @@
       clipUrl: "",
       clipAiUrl: "",
       isTest: pick(row, "isTest") === true,
+      createdAt: pick(row, "createdAt") || "",     // when the alert was sent (uploaded): orders the incident logs
       verdict: pick(row, "verdict") || "",         // "real" / "false_alarm" from an operator; collected for training       // added by hand in Settings > Hackathon
       time: pick(row, "time") || stamp.time || "",
       date: String(pick(row, "date") || stamp.date || "").slice(0, 10),
