@@ -93,7 +93,7 @@
       makeFacility("FAC-003", "Clinic fixture 01", "Clinic", "Libjo", -7, 4)
     ],
     incidents: [
-      makeIncident(1, 0, "10:32 AM", "Alangilan", "High", "CAM-001", "Vehicle collision", "Two vehicles were involved in a collision in the northern district. One lane is obstructed."),
+      { ...makeIncident(1, 0, "10:32 AM", "Alangilan", "High", "CAM-001", "Vehicle collision", "Two vehicles were involved in a collision in the northern district. One lane is obstructed."), verdict: "real" },
       { ...makeIncident(2, 0, "09:47 AM", "Balagtas", "Moderate", "CAM-002", "Vehicle collision", "A low-speed rear-end collision was detected near the northern gateway. Traffic is moving around the scene."), dispatchStatus: "Awaiting review" },
       { ...makeIncident(3, 0, "08:20 AM", "Bolbok", "Low", "CAM-003", "Stopped vehicle", "A vehicle stopped near the diversion road. No lane obstruction was observed."), dispatchStatus: "Awaiting review", verdict: "false_alarm" },
       { ...makeIncident(4, 0, "07:15 AM", "Calicanto", "Moderate", "CAM-004", "Traffic obstruction", "A temporary obstruction affected a commercial crossroads near the city center."), dispatchStatus: "Awaiting review" },

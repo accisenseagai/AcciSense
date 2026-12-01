@@ -68,7 +68,7 @@
     logDate: "",
     logPage: 1,
     pageSize: 5,
-    logView: "action",          // action = Needs Action | verified | false (False Alerts) | all (see LOG_TABS)
+    logView: "action",          // action (Needs Action) | handled | verified | false (False Alerts) | all: see LOG_TABS
     logChipToday: false,
     logFiltersOpen: false,
     logExpanded: new Set(),
@@ -1055,12 +1055,14 @@
   }
 
   // The incident log's tabs. An operator's "false alarm" answer takes an incident out of the queue into False Alerts,
-  // whatever its dispatch status; the rest split by status: still to handle, or handled (Verified).
-  const LOG_TABS = [["action", "Needs Action", "alert"], ["verified", "Verified", "check"], ["false", "False Alerts", "close"], ["all", "All", "list"]];
+  // whatever its dispatch status; the rest split by status: still to handle (Needs Action) or done (Handled).
+  // Verified = an operator answered "real accident": it can also be in Needs Action or Handled.
+  const LOG_TABS = [["action", "Needs Action", "alert"], ["handled", "Handled", "check"], ["verified", "Verified", "shield"], ["false", "False Alerts", "close"], ["all", "All", "list"]];
   const isFalseAlert = (incident) => incident.verdict === "false_alarm";
   function inView(incident, view = state.logView) {
     if (view === "all") return true;
     if (view === "false") return isFalseAlert(incident);
+    if (view === "verified") return incident.verdict === "real";
     if (isFalseAlert(incident)) return false;
     return view === "action" ? needsAction(incident) : !needsAction(incident);
   }
@@ -1106,7 +1108,7 @@
     if (state.pendingActions.has(incident.id)) return pendingPill(state.pendingActions.get(incident.id));
     const open = (group ? group.items : [incident]).filter((i) => needsAction(i) && !state.pendingActions.has(i.id));
     const done = open.length && can("operator")
-      ? `<button class="button button-checked done-button" data-action="log-done" data-ids="${escapeHtml(open.map((i) => i.id).join(","))}" title="Mark as checked: moves to Verified">${icon("check", 14)} Mark done${open.length > 1 ? ` (${open.length})` : ""}</button>`
+      ? `<button class="button button-checked done-button" data-action="log-done" data-ids="${escapeHtml(open.map((i) => i.id).join(","))}" title="Mark as checked: moves to Handled">${icon("check", 14)} Mark done${open.length > 1 ? ` (${open.length})` : ""}</button>`
       : "";
     return `<span class="row-buttons">${done}<button class="button button-table details-button" data-action="open-incident" data-id="${escapeHtml(incident.id)}">More details ${icon("chevronRight", 13)}</button></span>`;
   }
@@ -1146,7 +1148,7 @@
     if (state.page === "logs") renderLogTable();
     const marked = ids.length - failed.length;
     showToast(failed.length ? (marked ? `${marked} of ${ids.length} marked done` : "Not marked done") : ids.length === 1 ? `${ids[0]} marked done` : `${ids.length} alerts marked done`,
-      failed.length ? failed.join("\n") : "Moved to Verified.");
+      failed.length ? failed.join("\n") : "Moved to Handled.");
   }
 
   function logRow(incident, group = null, child = false) {
@@ -1214,6 +1216,8 @@
       ? `<div class="empty-state table-empty"><span class="empty-icon">${icon("check", 20)}</span><strong>Nothing needs action</strong><small>Every incident in this view has been called, checked or marked a false alarm.</small><button class="button button-secondary" data-action="log-view" data-view="all">Show all incidents</button></div>`
       : state.logView === "false" && !filtering
       ? `<div class="empty-state table-empty"><span class="empty-icon">${icon("close", 20)}</span><strong>No false alerts</strong><small>Incidents an operator marks as a false alarm move here.</small></div>`
+      : state.logView === "verified" && !filtering
+      ? `<div class="empty-state table-empty"><span class="empty-icon">${icon("shield", 20)}</span><strong>No verified accidents</strong><small>Incidents an operator confirms as a real accident appear here.</small></div>`
       : `<div class="empty-state table-empty"><span class="empty-icon">${icon("search", 20)}</span><strong>No incidents match these filters</strong><small>Clear a filter or try a different search.</small><button class="button button-secondary" data-action="clear-log-filters">Clear filters</button></div>`;
     state.logPage = Math.min(Math.max(1, state.logPage), Math.max(1, Math.ceil(groups.length / state.pageSize)));
     const start = (state.logPage - 1) * state.pageSize;
@@ -2034,7 +2038,7 @@
       const result = await window.ACCISENSE_DATA.alerts({ action, incident_id: incidentId, responder_id: responderId, request_key });
       const failed = result && result.ok === false;
       toast = [failed ? "Not sent" : action === "checked" ? `${incidentId} marked checked` : action === "auto" ? "Automatic alert sent" : "Call started",
-        failed ? result.error : action === "checked" ? "Moved to Verified." : testMode ? "Test mode: sent to the test numbers." : ""];
+        failed ? result.error : action === "checked" ? "Moved to Handled." : testMode ? "Test mode: sent to the test numbers." : ""];
     } catch (error) {
       toast = [error.status === 409 ? "Already done" : error.status === 429 ? "Not sent: too many calls" : "Could not complete the action", error.message];
     }
@@ -2369,6 +2373,7 @@
     const severities = ["High", "Moderate", "Low"].map((sev) => [sev, records.filter((i) => i.severity === sev).length]);
     const open = records.filter((i) => inView(i, "action")).length;
     const falseAlerts = records.filter(isFalseAlert).length;
+    const confirmed = records.filter((i) => inView(i, "verified")).length;
     const crashes = groupIncidents(records).length;
     const places = tally((i) => i.location || "Unknown location").slice(0, 5);
     const statuses = tally((i) => i.dispatchStatus || "Unknown");
@@ -2383,7 +2388,7 @@
     }
     const peak = Math.max(1, ...days.map(([, n]) => n));
     const dayLabel = (key) => new Date(`${key}T00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric" });
-    const view = { action: "Needs Action", verified: "Verified", false: "False Alerts", all: "All incidents" }[state.logView];
+    const view = { action: "Needs Action", handled: "Handled", verified: "Verified", false: "False Alerts", all: "All incidents" }[state.logView];
     const filters = [state.logChipToday && "today", state.logSeverities.length && state.logSeverities.map((level) => level.toLowerCase()).join(" + "), state.logStatus !== "All statuses" && state.logStatus.toLowerCase(), state.logSearch && `“${state.logSearch}”`].filter(Boolean);
     const prepared = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date());
     const kpi = (label, value, note, tone = "") => `<div class="report-kpi ${tone}"><span>${label}</span><strong>${value}</strong><small>${note}</small></div>`;
@@ -2392,7 +2397,8 @@
         ${kpi("Incidents", total, `${crashes} ${crashes === 1 ? "crash" : "crashes"} after merging repeat alerts`)}
         ${kpi("High severity", severities[0][1], `${share(severities[0][1])}% of incidents`, "tone-high")}
         ${kpi("Needs Action", open, "Awaiting review or call failed", open ? "tone-open" : "")}
-        ${kpi("Verified", total - open - falseAlerts, `${share(total - open - falseAlerts)}% of incidents`)}
+        ${kpi("Handled", total - open - falseAlerts, `${share(total - open - falseAlerts)}% of incidents`)}
+        ${kpi("Verified", confirmed, "Confirmed real by an operator")}
         ${kpi("False Alerts", falseAlerts, `${share(falseAlerts)}% of incidents`)}
       </div>
       <section class="report-block"><h3>Severity mix</h3>
