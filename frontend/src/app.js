@@ -687,10 +687,14 @@
     media.addEventListener("error", () => failed("The browser could not play this address."));
     const start = () => media.play().catch(() => {});
     if (kind === "file") media.loop = true;   // a recorded clip standing in for a camera keeps playing
-    if (kind === "file" || media.canPlayType("application/vnd.apple.mpegurl")) { media.src = url; start(); return; }
+    if (kind === "file") { media.src = url; start(); return; }
+    // hls.js first, wherever it runs. The browser's own HLS player only where hls.js cannot (older iPhones): new
+    // Chromium (Edge, Chrome, Opera) answers canPlayType("...mpegurl") with "maybe", but its native player cannot
+    // parse the gateway's low-latency HLS (DEMUXER_ERROR_COULD_NOT_PARSE) and the stream showed as unreachable.
+    const native = () => { if (media.canPlayType("application/vnd.apple.mpegurl")) { media.src = url; start(); return true; } return false; };
     loadHls().then((Hls) => {
       if (!media.isConnected) return;
-      if (!Hls?.isSupported()) { failed("This browser cannot play HLS video."); return; }
+      if (!Hls?.isSupported()) { if (!native()) failed("This browser cannot play HLS video."); return; }
       // liveSyncDuration 1 s: closer than the stream's own 3-part hold-back (~1.6 s with 4 s camera keyframes); measured
       // 1.55 s -> 1.07 s browser delay over Funnel, no extra stalls (0.7 s stalled). maxLiveSyncPlaybackRate plays up to
       // 1.5x while behind; more than 10 s behind jumps straight back to live
@@ -714,7 +718,7 @@
       player.loadSource(url);
       player.attachMedia(media);
       start();
-    }).catch(() => failed("The video player could not load. Check the network."));
+    }).catch(() => { if (!native()) failed("The video player could not load. Check the network."); });
   }
 
   // ===== Incident map: Leaflet + OpenStreetMap tiles, incidents grouped at their camera's real coordinates =====
