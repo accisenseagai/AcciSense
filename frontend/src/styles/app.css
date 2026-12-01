@@ -224,6 +224,7 @@ button:disabled {
   place-items: center;
   min-width: 20px;
   height: 20px;
+  padding: 0 5px;
   color: var(--text-2);
   border: 1px solid var(--line);
   border-radius: 7px;

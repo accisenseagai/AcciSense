@@ -193,6 +193,14 @@
     });
   }
 
+  // Sidebar badge on Incident logs: only what still needs an operator (the "Needs action" queue), not every
+  // incident ever logged. Hidden at zero; capped at 99+ so it fits the pill.
+  function navCount() {
+    const n = state.incidents.filter(needsAction).length;
+    if (!n) return "";
+    const label = `${n} ${n === 1 ? "incident needs" : "incidents need"} action`;
+    return `<span class="nav-count" title="${label}" aria-label="${label}">${n > 99 ? "99+" : n}</span>`;
+  }
   function sidebar() {
     const items = [
       ["dashboard", "grid", "Dashboard"], ["footage", "camera", "Footage"], ["maps", "pin", "Maps"], ["logs", "list", "Incident logs"], ["system", "monitor", "System status"], ["training", "training", "Training"], ["settings", "settings", "Settings"]
@@ -200,7 +208,7 @@
     return `<aside class="sidebar" id="sidebar">
       <button class="brand" data-page="dashboard" aria-label="AcciSense dashboard"><img class="brand-logo" src="src/assets/accisense-logo-cropped.png" alt=""/><span class="brand-name">Acci<span>Sense</span></span><span class="brand-caption">Every second seen, every life matters.</span></button>
       <div class="workspace-label">Workspace <button class="icon-button tiny" data-action="workspace-menu" aria-label="Workspace options">${icon("chevron", 13)}</button></div>
-      <nav class="primary-nav" aria-label="Main navigation"><span class="nav-indicator" aria-hidden="true"></span>${items.map(([page, glyph, label]) => `<button class="nav-link ${state.page === page ? "active" : ""}" data-page="${page}" ${state.page === page ? 'aria-current="page"' : ""}>${icon(glyph, 18)}<span>${label}</span>${page === "logs" ? `<span class="nav-count">${state.incidents.length}</span>` : ""}</button>`).join("")}</nav>
+      <nav class="primary-nav" aria-label="Main navigation"><span class="nav-indicator" aria-hidden="true"></span>${items.map(([page, glyph, label]) => `<button class="nav-link ${state.page === page ? "active" : ""}" data-page="${page}" ${state.page === page ? 'aria-current="page"' : ""}>${icon(glyph, 18)}<span>${label}</span>${page === "logs" ? navCount() : ""}</button>`).join("")}</nav>
       <div class="sidebar-bottom">
         ${themeSwitch()}
         ${window.ACCISENSE_DATA?.enabled ? `<button class="sidebar-logout" data-action="sign-out">${icon("logout", 17)}<span>Log out</span></button>` : ""}
@@ -1906,8 +1914,9 @@
       link.classList.toggle("active", on);
       if (on) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
     });
-    const count = $(".nav-count", bar);
-    if (count) count.textContent = state.incidents.length;
+    const count = $(".nav-count", bar), logsLink = $('.nav-link[data-page="logs"]', bar);
+    if (count) count.remove();
+    if (logsLink) logsLink.insertAdjacentHTML("beforeend", navCount());
     syncThemeSwitch();
     bar.classList.remove("mobile-open");   // a full re-render used to close the mobile menu
     placeNavIndicator(!reducedMotion());
