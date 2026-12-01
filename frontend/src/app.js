@@ -62,14 +62,13 @@
     flyToMe: false,       // "My location" was pressed before the first position arrived
     searchText: "",
     logSearch: "",
-    logSeverity: "All severities",
+    logSeverities: [],          // detector levels shown (CRITICAL, SEVERE, MODERATE, MINOR); empty = all
     logStatus: "All statuses",
     logRange: "Last 30 days",
     logDate: "",
     logPage: 1,
     pageSize: 5,
     logView: "action",          // action = Needs action queue | handled | all
-    logChipHigh: false,
     logChipToday: false,
     logFiltersOpen: false,
     logExpanded: new Set(),
@@ -1013,7 +1012,30 @@
   }
 
   // Every filter except the view tab: tabs show their counts under the same search, chips and filters.
-  function baseFilteredIncidents() {
+  // Severity filter: the detector's four levels (the SMS and the automatic call use them; Severe and Critical are
+  // called automatically). The dashboard's own High / Moderate / Low merges Severe and Critical, so it is not used here.
+  const SEVERITY_LEVELS = [["CRITICAL", "Critical"], ["SEVERE", "Severe"], ["MODERATE", "Moderate"], ["MINOR", "Minor"]];
+  const LEVEL_FROM_UI = { High: "SEVERE", Moderate: "MODERATE", Low: "MINOR" };   // records without a detector level (fixtures)
+  function severityLevel(incident) {
+    const level = String(incident.detection?.detectorSeverity || "").toUpperCase();
+    return SEVERITY_LEVELS.some(([key]) => key === level) ? level : LEVEL_FROM_UI[incident.severity] || "MINOR";
+  }
+  // incidents per level under every other filter and the current tab, counted like the tabs (grouped)
+  function severityCounts() {
+    const pool = baseFilteredIncidents(true).filter((incident) => inView(incident));
+    return Object.fromEntries(SEVERITY_LEVELS.map(([key]) => [key, groupIncidents(pool.filter((incident) => severityLevel(incident) === key)).length]));
+  }
+  function severityChips() {
+    const counts = severityCounts();
+    const chips = SEVERITY_LEVELS.map(([key, label]) => {
+      const on = state.logSeverities.includes(key);
+      return `<button class="tool-chip sev-chip sev-${key.toLowerCase()} ${on ? "on" : ""}" data-action="log-severity" data-level="${key}" aria-pressed="${on}"><i aria-hidden="true"></i>${label}<span class="chip-count" data-count-sev="${key}">${counts[key]}</span></button>`;
+    }).join("");
+    const clear = state.logSeverities.length ? `<button class="button button-quiet sev-clear" data-action="log-severity-clear">${icon("refresh", 13)} All levels</button>` : "";
+    return `<div class="logs-severity" role="group" aria-label="Filter by severity"><span class="logs-severity-label">Severity</span>${chips}${clear}</div>`;
+  }
+
+  function baseFilteredIncidents(ignoreSeverity = false) {
     const today = localDateKey(new Date());
     const oldestDate = (daysBack) => {
       const date = new Date();
@@ -1023,11 +1045,11 @@
     return state.incidents.filter((incident) => {
       const query = state.logSearch.toLowerCase().trim();
       const matchesQuery = !query || `${incident.id} ${incident.location} ${incident.locationDescription || ""} ${incident.cameraId} ${incident.type} ${incident.detection?.medical || ""} ${incident.detection?.kind || ""} ${incident.detection?.source || ""}`.toLowerCase().includes(query);
-      const matchesSeverity = state.logSeverity === "All severities" || incident.severity === state.logSeverity;
+      const matchesSeverity = ignoreSeverity || !state.logSeverities.length || state.logSeverities.includes(severityLevel(incident));
       const matchesStatus = state.logStatus === "All statuses" || incident.dispatchStatus === state.logStatus;
       const matchesDate = !state.logDate || incident.date === state.logDate;
       const matchesRange = state.logRange === "All dates" ? true : state.logRange === "Last 24 hours" ? incident.date === today : state.logRange === "Last 7 days" ? incident.date >= oldestDate(6) : incident.date >= oldestDate(29);
-      const matchesChips = (!state.logChipHigh || incident.severity === "High") && (!state.logChipToday || incident.date === today);
+      const matchesChips = !state.logChipToday || incident.date === today;
       return matchesQuery && matchesSeverity && matchesStatus && matchesDate && matchesRange && matchesChips;
     });
   }
@@ -1175,6 +1197,8 @@
   function renderLogTable() {
     const base = baseFilteredIncidents();
     $$("[data-count-view]").forEach((el) => { el.textContent = groupIncidents(base.filter((i) => inView(i, el.dataset.countView))).length; });
+    const sevCounts = severityCounts();   // typing in search re-counts without redrawing the page
+    $$("[data-count-sev]").forEach((el) => { el.textContent = sevCounts[el.dataset.countSev]; });
     const groups = groupIncidents(filteredIncidents());
     const tbody = $("#logs-body");
     const empty = state.logView === "action"
@@ -1200,18 +1224,18 @@
     const base = baseFilteredIncidents();
     const count = (view) => groupIncidents(base.filter((i) => inView(i, view))).length;
     const tabs = [["action", "Needs action"], ["handled", "Handled"], ["all", "All"]].map(([view, label]) => `<button role="tab" aria-selected="${state.logView === view}" class="${state.logView === view ? "selected" : ""}" data-action="log-view" data-view="${view}">${label}<span data-count-view="${view}">${count(view)}</span></button>`).join("");
-    const advanced = [state.logSeverity !== "All severities", state.logStatus !== "All statuses", state.logRange !== "Last 30 days", Boolean(state.logDate)].filter(Boolean).length;
-    const severityFilter = `<label class="filter-select">${icon("filter", 14)}<select id="log-severity" aria-label="Filter by severity"><option ${state.logSeverity === "All severities" ? "selected" : ""}>All severities</option><option ${state.logSeverity === "High" ? "selected" : ""}>High</option><option ${state.logSeverity === "Moderate" ? "selected" : ""}>Moderate</option><option ${state.logSeverity === "Low" ? "selected" : ""}>Low</option></select>${icon("chevron", 13)}</label>`;
+    const advanced = [state.logStatus !== "All statuses", state.logRange !== "Last 30 days", Boolean(state.logDate)].filter(Boolean).length;
     const statusFilter = `<label class="filter-select"><select id="log-status" aria-label="Filter by status"><option ${state.logStatus === "All statuses" ? "selected" : ""}>All statuses</option>${["Awaiting review", "Auto-called", "Responder called", "Checked", "Call failed", "Auto-relayed"].map((st) => `<option ${state.logStatus === st ? "selected" : ""}>${st}</option>`).join("")}</select>${icon("chevron", 13)}</label>`;
     const rangeFilter = `<label class="filter-select date-filter">${icon("calendar", 14)}<select id="log-range" aria-label="Filter by date range"><option ${state.logRange === "All dates" ? "selected" : ""}>All dates</option><option ${state.logRange === "Last 30 days" ? "selected" : ""}>Last 30 days</option><option ${state.logRange === "Last 7 days" ? "selected" : ""}>Last 7 days</option><option ${state.logRange === "Last 24 hours" ? "selected" : ""}>Last 24 hours</option></select>${icon("chevron", 13)}</label>`;
     const exactDateFilter = `<label class="exact-date-filter"><span>On date</span><input id="log-date" type="date" value="${escapeHtml(state.logDate)}" max="${localDateKey(new Date())}" aria-label="Show incidents on a date"/></label>`;
     const searchFilter = `<label class="logs-search">${icon("search", 15)}<input id="log-search" type="search" value="${escapeHtml(state.logSearch)}" placeholder="Search incidents, cameras, places…"/></label>`;
-    const chips = `<span class="tool-group"><button class="tool-chip ${state.logChipHigh ? "on" : ""}" data-action="log-chip" data-chip="High" aria-pressed="${state.logChipHigh}">${icon("alert", 15)} High only</button><button class="tool-chip ${state.logChipToday ? "on" : ""}" data-action="log-chip" data-chip="Today" aria-pressed="${state.logChipToday}">${icon("calendar", 15)} Today</button>`;
+    const chips = `<span class="tool-group"><button class="tool-chip ${state.logChipToday ? "on" : ""}" data-action="log-chip" data-chip="Today" aria-pressed="${state.logChipToday}">${icon("calendar", 15)} Today</button>`;
     const filtersButton = `<button class="tool-chip ${state.logFiltersOpen || advanced ? "on" : ""}" data-action="log-filters" aria-expanded="${state.logFiltersOpen}">${icon("filter", 15)} Filters${advanced ? `<span class="chip-count">${advanced}</span>` : ""}</button></span>`;
     const headingAction = `<button class="button button-secondary" data-action="export-csv">${icon("download", 15)} Export CSV</button><button class="button button-primary" data-action="create-report">${icon("layers", 15)} Create report</button>`;
     return `${pageHeading("Incident logs", headingAction)}
       <div class="logs-toolbar"><div class="log-tabs segmented pill-tabs" data-seg="log-view" role="tablist" aria-label="Incident queue"><span class="seg-indicator" aria-hidden="true"></span><span class="seg-hover" aria-hidden="true"></span>${tabs}</div><div class="logs-toolbar-right">${searchFilter}${chips}${filtersButton}</div></div>
-      ${state.logFiltersOpen ? `<div class="logs-advanced">${severityFilter}${statusFilter}${rangeFilter}${exactDateFilter}<button class="button button-quiet" data-action="clear-log-filters">${icon("refresh", 14)} Reset all</button></div>` : ""}
+      ${severityChips()}
+      ${state.logFiltersOpen ? `<div class="logs-advanced">${statusFilter}${rangeFilter}${exactDateFilter}<button class="button button-quiet" data-action="clear-log-filters">${icon("refresh", 14)} Reset all</button></div>` : ""}
       <section class="panel logs-panel"><div class="logs-table-wrap"><table class="logs-table compact-logs"><colgroup><col class="col-photo"/><col class="col-incident"/><col class="col-when"/><col class="col-status"/><col class="col-actions"/></colgroup><thead><tr><th><span class="sr-only">Photo</span></th><th>Incident</th><th>When</th><th>Status</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody id="logs-body"></tbody></table></div><div class="table-footer"><span id="page-label"></span><div class="pagination"><div id="pagination" class="pagination-buttons"></div></div></div></section>
       <div class="logs-summary"><div class="summary-note">${icon("shield", 16)} <span>${isLive() ? "Records come from the sjroad_v2 detector via <strong>Supabase</strong>." : "Records and dispatch information use <strong>local fixtures</strong>."} Alerts from one camera within 2 minutes are grouped as one incident.</span></div><span>${state.incidents.length} total records</span></div>`;
   }
@@ -2348,7 +2372,7 @@
     const peak = Math.max(1, ...days.map(([, n]) => n));
     const dayLabel = (key) => new Date(`${key}T00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric" });
     const view = { action: "Needs action", handled: "Handled", all: "All incidents" }[state.logView];
-    const filters = [state.logChipHigh && "high only", state.logChipToday && "today", state.logSeverity !== "All severities" && state.logSeverity.toLowerCase(), state.logStatus !== "All statuses" && state.logStatus.toLowerCase(), state.logSearch && `“${state.logSearch}”`].filter(Boolean);
+    const filters = [state.logChipToday && "today", state.logSeverities.length && state.logSeverities.map((level) => level.toLowerCase()).join(" + "), state.logStatus !== "All statuses" && state.logStatus.toLowerCase(), state.logSearch && `“${state.logSearch}”`].filter(Boolean);
     const prepared = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date());
     const kpi = (label, value, note, tone = "") => `<div class="report-kpi ${tone}"><span>${label}</span><strong>${value}</strong><small>${note}</small></div>`;
     const body = total ? `
@@ -3202,10 +3226,16 @@ Their current password keeps working until they use the link.`)) staffAction({ a
       case "drawer-camera": state.selectedCamera = target.dataset.camera; state.drawerIncidentId = null; setPage("footage"); break;
       case "page-logs": changeLogPage(Number(target.dataset.pageNumber) || 1); break;
       case "log-view": state.logView = target.dataset.view; state.logPage = 1; setPage("logs"); break;
-      case "log-chip": if (target.dataset.chip === "High") state.logChipHigh = !state.logChipHigh; else state.logChipToday = !state.logChipToday; state.logPage = 1; renderPage(); break;
+      case "log-chip": state.logChipToday = !state.logChipToday; state.logPage = 1; renderPage(); break;
+      case "log-severity": {
+        const level = target.dataset.level;
+        state.logSeverities = state.logSeverities.includes(level) ? state.logSeverities.filter((l) => l !== level) : [...state.logSeverities, level];
+        state.logPage = 1; renderPage(); break;
+      }
+      case "log-severity-clear": state.logSeverities = []; state.logPage = 1; renderPage(); break;
       case "log-filters": state.logFiltersOpen = !state.logFiltersOpen; renderPage(); break;
       case "toggle-log-group": { const key = target.dataset.group; if (state.logExpanded.has(key)) state.logExpanded.delete(key); else state.logExpanded.add(key); renderLogTable(); break; }
-      case "clear-log-filters": state.logChipHigh = false; state.logChipToday = false; state.logSearch = ""; state.logSeverity = "All severities"; state.logStatus = "All statuses"; state.logRange = "Last 30 days"; state.logDate = ""; state.logPage = 1; renderPage(); break;
+      case "clear-log-filters": state.logChipToday = false; state.logSearch = ""; state.logSeverities = []; state.logStatus = "All statuses"; state.logRange = "Last 30 days"; state.logDate = ""; state.logPage = 1; renderPage(); break;
       case "export-csv": downloadCsv(); break;
       case "create-report": openModal("report-ready"); break;
       case "download-report": downloadCsv(); break;
@@ -3329,8 +3359,7 @@ Their current password keeps working until they use the link.`)) staffAction({ a
 
   function handleChange(event) {
     const target = event.target;
-    if (target.id === "log-severity") { state.logSeverity = target.value; state.logPage = 1; renderLogTable(); }
-    else if (target.id === "log-status") { state.logStatus = target.value; state.logPage = 1; renderLogTable(); }
+    if (target.id === "log-status") { state.logStatus = target.value; state.logPage = 1; renderLogTable(); }
     else if (target.id === "log-range") { state.logRange = target.value; state.logDate = ""; state.logPage = 1; renderPage(); }
     // BACKEND INTEGRATION: Use this ISO date value to request one day's records; keep returned rows in the shared incident shape.
     else if (target.id === "log-date") { state.logDate = target.value; state.logRange = target.value ? "All dates" : "Last 30 days"; state.logPage = 1; renderPage(); }

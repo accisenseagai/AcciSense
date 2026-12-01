@@ -530,6 +530,20 @@ body[data-theme] .sidebar .icon-button:hover {
   gap: 8px;
 }
 
+/* Severity filter: the detector's four levels, always in view under the toolbar; any combination, none = all */
+.logs-severity { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: -2px 0 14px; }
+.logs-severity-label { margin-right: 2px; color: var(--muted); font-size: 12.5px; font-weight: 600; }
+.sev-chip i { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--sev-color); }
+.sev-chip.sev-critical { --sev-color: color-mix(in srgb, var(--red) 70%, #000000); }
+.sev-chip.sev-severe { --sev-color: var(--red); }
+.sev-chip.sev-moderate { --sev-color: var(--amber); }
+.sev-chip.sev-minor { --sev-color: var(--green); }
+body[data-theme="dark"] .sev-chip.sev-critical { --sev-color: color-mix(in srgb, var(--red) 60%, #ffffff); }
+.sev-chip.on { border-color: var(--sev-color); background: color-mix(in srgb, var(--sev-color) 14%, var(--surface)); color: var(--text); }
+body[data-theme="dark"] .sev-chip.on { color: var(--text); border-color: var(--sev-color); background: color-mix(in srgb, var(--sev-color) 18%, transparent); }
+.sev-clear { min-height: 32px; padding: 0 10px; font-size: 12.5px; }
+@media (max-width: 560px) { .logs-severity-label { width: 100%; } }
+
 .log-tabs {
   display: inline-flex;
   gap: 4px;
