@@ -154,7 +154,7 @@ def one_line(error, limit=200):
 
 
 def as_float4(x):
-    """x as a Postgres real (float4) stores it. Until 20261201120000_t_event_double_precision.sql, incidents.t_event was
+    """x as a Postgres real (float4) stores it. Until 20261201040434_t_event_double_precision.sql, incidents.t_event was
     real: a live camera's t_event (Unix time, ~1.8e9) was stored rounded to a multiple of 128 s."""
     return struct.unpack("f", struct.pack("f", float(x)))[0]
 
