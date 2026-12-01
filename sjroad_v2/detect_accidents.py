@@ -165,6 +165,14 @@ NIGHT_SKY = 48          # median grey of the top fifth of the picture below this
 # picture saturated over the 5 s before its two "crash scene" false alarms; every real picture catch in labels.csv had
 # at most 3 blooms and at most 3.9% saturated. Both must hold. Thin margin, measured on 2 false alarms: re-check
 # with more clips.
+# A crowded street (many vehicles, mostly motorcycles and tricycles, stopping and weaving close together) looks like
+# "contact, then a sudden stop" all the time. Live CAM-010 (Davao, YouTube) raised 72 false alarms in one night, 30 Nov
+# to 1 Dec 2026, all answered "false alarm" in the dashboard: median 14 vehicles in view, 62% two-wheelers. Every real
+# catch in labels.csv had at most 11 vehicles in view, and the busiest were mostly cars. In a crowded scene the picture
+# checks (crash scene, rollover, single-vehicle) are not trusted and a collision must be very clear.
+CROWD_VEHICLES = 12        # median vehicles in view over the last 5 s at or above this = crowded...
+CROWD_BUSY, CROWD_TWO = 8, 0.5   # ...or at least this many, at least this share of them two-wheelers
+CROWD_COLLISION = 0.9      # in a crowded scene a collision alert needs at least this confidence
 GLARE_BLOOMS = 4        # median count of saturated blobs (>= 0.4% of the picture each) at or above this...
 GLARE_SAT_PCT = 4.3     # ...and median share (%) of saturated pixels (>= 235 grey) at or above this = glare blooms
 VIEW_EVERY_S, VIEW_KEEP_S = 0.2, 8.0   # one small grey picture per 0.2 s is kept for 8 s
@@ -399,11 +407,12 @@ class AccidentEngine:
         self.views = deque()    # (t, grey picture, frame width, frame height, [(vehicle id or -1, box), ...]) of the last seconds
         self.sky = deque(maxlen=25)     # per view: median grey of the top fifth (dark night sky, see NIGHT_SKY)
         self.glare = deque(maxlen=25)   # per view: (saturated blobs, saturated %), see GLARE_BLOOMS
+        self.crowd = deque()            # (t, vehicles in view, two-wheelers in view) of the last 5 s, see CROWD_VEHICLES
 
     def scene_cut(self):
         """The video jumped to a different camera/clip: every track, contact and pending candidate is meaningless now."""
         for d in (self.tracks, self.hits, self.muted, self.alias, self.contact, self.movers, self.scans, self.wheeled,
-                  self.views, self.sky, self.glare):
+                  self.views, self.sky, self.glare, self.crowd):
             d.clear()
         self.pending, self.sites, self.scan_start, self.recent = [], [], None, []
 
@@ -452,7 +461,38 @@ class AccidentEngine:
         """Tracked long enough and detected confidently enough to take part in a crash decision."""
         return tr.first_seen is not None and t - tr.first_seen >= MIN_TRACK_AGE_S and tr.conf >= MIN_TRACK_CONF
 
+    @property
+    def crowded(self):
+        if len(self.crowd) < 10:
+            return False
+        n = float(np.median([c[1] for c in self.crowd]))
+        two = sum(c[2] for c in self.crowd) / max(1, sum(c[1] for c in self.crowd))
+        return n >= CROWD_VEHICLES or (n >= CROWD_BUSY and two >= CROWD_TWO)
+
+    def _crowd_check(self, t, alerts):
+        """Drops the alerts a crowded street raises by itself (see CROWD_VEHICLES)."""
+        if not alerts or not self.crowded:
+            return alerts
+        kept = []
+        for a in alerts:
+            kind = a[4].get("kind", "")
+            if kind.startswith("collision") and a[0] >= CROWD_COLLISION:
+                kept.append(a)
+            else:
+                self.events.append(f"[crowd]    {t:6.2f}s  {kind} ({a[0]:.2f}) in a crowded street (many vehicles, mostly "
+                                   "two-wheelers, stopping close together): not trusted, ignored")
+        return kept
+
     def update(self, t, dets, cond=None, view=None):
+        d = np.asarray(dets) if dets is not None else np.zeros((0, 7))
+        n = int(len(d))
+        two = int(sum(1 for c in d[:, 6] if int(c) in TWO_WHEEL_CLS or int(c) == RIDER_CLS)) if n else 0
+        self.crowd.append((t, n, two))
+        while self.crowd and t - self.crowd[0][0] > 5.0:
+            self.crowd.popleft()
+        return self._crowd_check(t, self._update(t, dets, cond, view))
+
+    def _update(self, t, dets, cond=None, view=None):
         """dets: Nx7 array (x1,y1,x2,y2,track_id,conf,cls); cond: {"shake","low_light","blurry"} flags from SceneMonitor;
         view: small_gray(frame), or None (every frame or only now and then: without it the stranded check is off).
         Returns confirmed alerts: [(confidence, ids, union_box, impact, info), ...]."""
@@ -812,6 +852,9 @@ class AccidentEngine:
         return due
 
     def damage_scan(self, t, boxes):
+        return self._crowd_check(t, self._damage_scan(t, boxes))
+
+    def _damage_scan(self, t, boxes):
         """boxes: [(x1, y1, x2, y2, conf, level 1-4), ...] = damaged vehicles the damage model sees in this frame.
         Returns alerts in the same form as update(). An alert needs ALL of: the damage was not there when watching
         began, it is detected again and again at the same spot, the spot is at rest, and a vehicle was driving there
