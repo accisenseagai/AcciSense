@@ -102,7 +102,7 @@ with tempfile.TemporaryDirectory() as tmp:
     first = run_main(folder)
     ids = [r["footage_ref"].split("/")[-1] for r in FakeSupabase.rows]
     check("run 1: a 520 on one photo does not stop the run (alerts 3 and 1 are in, newest first)", ids == [alerts[2]["snapshot"], alerts[0]["snapshot"]])
-    check("run 1: the failure is reported on one line, counted", "snapshot upload failed" in first and "1 failed" in first and "<html>" not in first.split("snapshot upload failed")[1].split("\n")[0][:5])
+    check("run 1: the failure is reported on one line, counted", "snapshot upload failed" in first and "1 to send again next run" in first and "<html>" not in first.split("snapshot upload failed")[1].split("\n")[0][:5])
     check("run 1: a failed clip still lets the alert in, without a clip_ref", "clip_ref" not in FakeSupabase.rows[0] and "clip upload failed" in first)
 
     FakeSupabase.fail_files = set()
@@ -111,6 +111,9 @@ with tempfile.TemporaryDirectory() as tmp:
     check("run 2: the alert that failed is uploaded, the others are not sent again", ids == [alerts[2]["snapshot"], alerts[0]["snapshot"], alerts[1]["snapshot"]])
     third = run_main(folder)
     check("run 3: nothing left to send", len(FakeSupabase.rows) == 3 and "1 uploaded" not in third)
+    # what the gateway would copy into its log from a quiet run (it keeps lines with "!", "failed" or "Error")
+    noisy = [l for l in third.splitlines() if "!" in l or "failed" in l or "Error" in l]
+    check("a quiet run prints nothing the gateway would log", not noisy)
 
 # a backlog of 6 alerts, each photo taking 0.3 s, with a 1 s limit: the newest go first, the rest next run
 with tempfile.TemporaryDirectory() as tmp:

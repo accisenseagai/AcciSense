@@ -511,7 +511,10 @@ def main():
               for e in read_jsonl(folder / "events.jsonl")]
     new_runs = db.insert("detection_runs", runs, "source,finished")
     new_events = db.insert("detection_events", events, "source,event,t,detail")
-    print(f"\n{'[dry run] ' if args.dry_run else ''}incidents: {added} uploaded, {skipped} skipped, {failed} failed (tried again next run) | "
+    # no "failed" / "Error" / "!" here unless something did fail: the gateway copies such lines into its log, and it
+    # runs this every ~10 s (a failed alert already printed its own "!" line)
+    retry = f", {failed} to send again next run" if failed else ""
+    print(f"\n{'[dry run] ' if args.dry_run else ''}incidents: {added} uploaded, {skipped} skipped{retry} | "
           f"detection runs: {len(new_runs)} new | detector notes: {len(new_events)} new")
 
 
