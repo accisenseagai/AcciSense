@@ -1067,8 +1067,9 @@
     return view === "action" ? needsAction(incident) : !needsAction(incident);
   }
 
-  // When the alert was sent: the upload time when the record has one (exact), else its date and minute.
-  const sentAt = (incident) => Date.parse(incident.createdAt || "") || incidentTime(incident);
+  // When the alert was raised: the detector's time from the snapshot name (to the second), else the upload time, else
+  // its date and minute. Not the upload time first: alerts that went up late (a backlog) would show as new.
+  const sentAt = (incident) => incident.detectedAt || Date.parse(incident.createdAt || "") || incidentTime(incident);
 
   // The records the page, the CSV export and the report use: the current tab, newest alert first.
   function filteredIncidents() {

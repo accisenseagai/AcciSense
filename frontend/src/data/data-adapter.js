@@ -32,6 +32,12 @@
     return "Low";
   }
 
+  // "20261201_082618_CAM-010_..._1796084777.1s.jpg" -> epoch ms of 2026-12-01 08:26:18 (the gateway PC's clock), or null
+  function detectedAt(name) {
+    const m = /(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})/.exec(String(name || "").split("/").pop());
+    return m ? new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]).getTime() : null;
+  }
+
   // "20261127_105108_test_video_8_3.2s.jpg" -> { date: "2026-11-27", time: "10:51 AM" }
   function stampFromSnapshot(name) {
     const m = /(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})/.exec(String(name || "").split("/").pop());
@@ -59,7 +65,8 @@
       clipUrl: "",
       clipAiUrl: "",
       isTest: pick(row, "isTest") === true,
-      createdAt: pick(row, "createdAt") || "",     // when the alert was sent (uploaded): orders the incident logs
+      createdAt: pick(row, "createdAt") || "",     // when it reached Supabase (can be late: a backlog going up)
+      detectedAt: detectedAt(snapshot),            // when the detector raised it, to the second: orders the incident logs
       verdict: pick(row, "verdict") || "",         // "real" / "false_alarm" from an operator; collected for training       // added by hand in Settings > Hackathon
       time: pick(row, "time") || stamp.time || "",
       date: String(pick(row, "date") || stamp.date || "").slice(0, 10),
