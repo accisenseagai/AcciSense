@@ -660,6 +660,7 @@
     });
     return hlsReady;
   }
+  const LIVE_DELAY_MAX = 6;   // seconds: the most a stream's own hold-back may push live playback back (see playStream)
   const streamKind = (url) => (/\.m3u8(\?|#|$)/i.test(url) ? "hls" : /\.(mp4|webm|ogv|mov)(\?|#|$)/i.test(url) ? "file" : "image");
   function stopStreams() { if (recorder && recorder.state !== "inactive") recorder.stop(); hlsPlayers.forEach((player) => player.destroy()); hlsPlayers = []; }
   function attachStreams() {
@@ -696,6 +697,19 @@
       // 1.5x while behind; more than 10 s behind jumps straight back to live
       const player = new Hls({ lowLatencyMode: true, backBufferLength: 30, liveSyncDuration: 1, liveMaxLatencyDuration: 10, maxLiveSyncPlaybackRate: 1.5 });
       hlsPlayers.push(player);
+      // Never closer to live than the stream itself allows (its PART-HOLD-BACK, capped below the 10 s jump back to live).
+      // The camera allows 0.5 s, so it keeps the 1 s above. The AI view is made at the detector's uneven frame rate and
+      // asks for 1.5-3.5 s: held at 1 s its buffer ran dry and it paused every few seconds (measured over the Funnel:
+      // 4 pauses, 8.4 s stalled in 40 s). hls.js speeds up to cut delay but never slows down to add it, so after a
+      // pause playback restarts at the safe distance instead of where the buffer ran out.
+      player.on(Hls.Events.LEVEL_UPDATED, (_, data) => {
+        const hold = Math.min(data.details?.partHoldBack || 0, LIVE_DELAY_MAX);
+        if (hold > player.config.liveSyncDuration) player.config.liveSyncDuration = hold;
+      });
+      media.addEventListener("waiting", () => {
+        const target = player.targetLatency, latency = player.latency, at = player.liveSyncPosition;
+        if (target && at != null && latency < target - 0.25) media.currentTime = at;   // a rewound picture is further back: left alone
+      });
       player.on(Hls.Events.ERROR, (_, data) => { if (data.fatal) failed(data.type === "networkError" ? "The stream did not answer. Check the gateway, HTTPS and CORS." : "The stream could not be decoded."); });
       media.hls = player;   // live rewind changes its catch-up settings (seekLive)
       player.loadSource(url);
