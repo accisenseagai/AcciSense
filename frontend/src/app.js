@@ -1056,10 +1056,53 @@
 
   const PENDING_LABEL = { checked: "Marking checked…", bridge: "Calling…", voice: "Calling…", auto: "Sending alert…" };
   const pendingPill = (action) => `<span class="row-pending" role="status">${icon("refresh", 13, "spin-icon")}<span>${PENDING_LABEL[action] || "Working…"}</span><i class="row-progress" aria-hidden="true"></i></span>`;
-  // Calling and marking checked happen in the incident panel, where the photo, responder and history are in view.
-  function rowActions(incident) {
+  // Calling happens in the incident panel, where the photo, responder and history are in view. Marking done is also
+  // here on the row: it marks every alert of the row's group that still needs action (the same "checked" action).
+  function rowActions(incident, group = null) {
     if (state.pendingActions.has(incident.id)) return pendingPill(state.pendingActions.get(incident.id));
-    return `<button class="button button-table details-button" data-action="open-incident" data-id="${escapeHtml(incident.id)}">More details ${icon("chevronRight", 13)}</button>`;
+    const open = (group ? group.items : [incident]).filter((i) => needsAction(i) && !state.pendingActions.has(i.id));
+    const done = open.length && can("operator")
+      ? `<button class="button button-checked done-button" data-action="log-done" data-ids="${escapeHtml(open.map((i) => i.id).join(","))}" title="Mark as checked: moves to Handled">${icon("check", 14)} Mark done${open.length > 1 ? ` (${open.length})` : ""}</button>`
+      : "";
+    return `<span class="row-buttons">${done}<button class="button button-table details-button" data-action="open-incident" data-id="${escapeHtml(incident.id)}">More details ${icon("chevronRight", 13)}</button></span>`;
+  }
+
+  // Marks incidents done (dispatch status "Checked", reviewed by this operator) through the alerts function.
+  // Sample data has no backend: the change is shown locally only and says so.
+  async function markIncidentsDone(ids) {
+    ids = ids.filter((id) => id && !state.pendingActions.has(id));
+    if (!ids.length) return;
+    const question = ids.length === 1
+      ? `Mark ${ids[0]} as done?\n\nIt moves to Handled. Do this only once the incident has been reviewed.`
+      : `Mark all ${ids.length} alerts in this group as done?\n\n${ids.join(", ")}\n\nThey move to Handled. Do this only once the incident has been reviewed.`;
+    if (!window.confirm(question)) return;
+    if (SAMPLE) {
+      ids.forEach((id) => { const i = getIncident(id); if (i) i.dispatchStatus = "Checked"; });
+      renderLogTable();
+      showToast(ids.length === 1 ? `${ids[0]} marked done` : `${ids.length} alerts marked done`, "Sample data: shown here only, not saved.");
+      return;
+    }
+    ids.forEach((id) => state.pendingActions.set(id, "checked"));
+    state.alertBusy = true;
+    renderLogTable();
+    const failed = [];
+    for (const id of ids) {
+      try {
+        const result = await window.ACCISENSE_DATA.alerts({ action: "checked", incident_id: id });
+        if (result && result.ok === false) failed.push(`${id}: ${result.error}`);
+      } catch (error) {
+        failed.push(`${id}: ${error.message}`);
+      }
+    }
+    // the lock holds until the reloaded records show the new status, so the row cannot be clicked twice
+    lastDataSignature = "";
+    await loadLiveData();
+    ids.forEach((id) => state.pendingActions.delete(id));
+    state.alertBusy = state.pendingActions.size > 0;
+    if (state.page === "logs") renderLogTable();
+    const marked = ids.length - failed.length;
+    showToast(failed.length ? (marked ? `${marked} of ${ids.length} marked done` : "Not marked done") : ids.length === 1 ? `${ids[0]} marked done` : `${ids.length} alerts marked done`,
+      failed.length ? failed.join("\n") : "Moved to Handled.");
   }
 
   function logRow(incident, group = null, child = false) {
@@ -1077,7 +1120,7 @@
       <td class="log-what"><button class="log-open" data-action="open-incident" data-id="${escapeHtml(incident.id)}"><span class="log-text"><strong>${incident.isTest ? `<em class="test-tag">Test</em>` : ""}${escapeHtml(titleCase(incident.type))}</strong>${meta}</span></button>${badge}</td>
       <td class="log-when" title="${escapeHtml(`${incident.date} ${incident.time} · ${incident.id}`)}">${escapeHtml(relativeTime(incident))}</td>
       <td class="log-status">${status}</td>
-      <td class="log-actions">${rowActions(incident)}</td></tr>`;
+      <td class="log-actions">${rowActions(incident, group)}</td></tr>`;
   }
 
   // The alerts merged into one incident: a strip of small cards (time, severity, status) under its row, oldest first.
@@ -3069,6 +3112,7 @@ Their current password keeps working until they use the link.`)) staffAction({ a
       case "alert-bridge": runAlertAction("bridge", target.dataset.id); break;
       case "alert-voice": runAlertAction("voice", target.dataset.id); break;
       case "alert-checked": runAlertAction("checked", target.dataset.id); break;
+      case "log-done": markIncidentsDone((target.dataset.ids || "").split(",")); break;
       case "alert-auto": runAlertAction("auto", target.dataset.id); break;
       case "pick-responder": state.alertResponderId = Number(target.value); return;
       case "toggle-theme": toggleTheme(null, target); break;

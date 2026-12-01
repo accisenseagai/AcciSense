@@ -3139,6 +3139,10 @@ body { caret-color: transparent; }
 .compact-logs .log-actions { padding-right: 20px; text-align: right; }
 .compact-logs .log-actions .details-button { display: inline-flex; width: auto; min-height: 38px; padding: 0 16px; border-radius: 12px; }
 .compact-logs .log-actions .row-pending { display: inline-flex; width: 170px; margin: 0; }
+/* Mark done above More details, same width, in the actions column */
+.log-actions .row-buttons { display: inline-flex; flex-direction: column; align-items: stretch; gap: 8px; }
+.log-actions .row-buttons .button { justify-content: center; }
+.compact-logs .log-actions .done-button { display: inline-flex; align-items: center; gap: 5px; min-height: 38px; padding: 0 14px; border-radius: 12px; white-space: nowrap; }
 .logs-table .log-media .log-thumb { width: 180px; }
 @media (max-width: 1100px) {
   .compact-logs .col-photo { width: 150px; }
@@ -3174,7 +3178,7 @@ body { caret-color: transparent; }
 body.reduce-motion :is(.skeleton, .log-thumb) { animation: none; }
 
 /* Incident logs: the More details column always has room for its button; narrower screens shrink the others */
-.compact-logs .col-actions { width: 150px; }
+.compact-logs .col-actions { width: 164px; }
 @media (max-width: 1400px) {
   .compact-logs .col-photo { width: 168px; }
   .logs-table .log-media .log-thumb, .sk-thumb { width: 148px; height: 83px; }
@@ -3188,7 +3192,7 @@ body.reduce-motion :is(.skeleton, .log-thumb) { animation: none; }
   .compact-logs .col-incident { width: 26%; }
   .compact-logs .col-when { width: 125px; }
   .compact-logs .col-status { width: 125px; }
-  .compact-logs .col-actions { width: 136px; }
+  .compact-logs .col-actions { width: 150px; }
   .compact-logs .log-actions .details-button { padding: 0 12px; }
 }
 
