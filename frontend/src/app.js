@@ -2864,13 +2864,18 @@
     syncTitle();
   }
   const syncTitle = () => { const unread = state.notifications.filter((n) => n.unread).length; document.title = unread ? `(${unread}) ${APP_TITLE}` : APP_TITLE; };
+  // when the record reached the database (to the millisecond); the minute-level detection time for older records
+  const noticeTime = (i) => { const t = Date.parse(i.createdAt || ""); return Number.isFinite(t) ? t : incidentTime(i); };
   function syncIncidentFeed() {
     if (!safeStore.get("seenIncidents", null)) safeStore.set("seenIncidents", state.incidents.map((i) => i.id));   // first visit: nothing is new yet
     const seen = new Set(safeStore.get("seenIncidents", []));
     const newest = [...state.incidents].sort((a, b) => incidentTime(b) - incidentTime(a));
     const dismissed = new Set(safeStore.get("dismissedNotices", []));
-    state.notifications = newest.filter((i) => !dismissed.has(i.id)).slice(0, 40).map((i) => ({
-      id: i.id, incidentId: i.id, icon: i.severity === "Low" ? "check" : "alert", unread: !seen.has(i.id), time: relativeTime(i),
+    // "Clear all" / "Mark all read" cover EVERY incident up to that moment, not only the 40 the bell lists: with 300+
+    // incidents, clearing the 40 shown used to pull the next 40 older (unread) ones in, and the count came back.
+    const clearedTo = Number(safeStore.get("noticesClearedTo", 0)), readTo = Math.max(clearedTo, Number(safeStore.get("noticesReadTo", 0)));
+    state.notifications = newest.filter((i) => !dismissed.has(i.id) && noticeTime(i) > clearedTo).slice(0, 40).map((i) => ({
+      id: i.id, incidentId: i.id, icon: i.severity === "Low" ? "check" : "alert", unread: !seen.has(i.id) && noticeTime(i) > readTo, time: relativeTime(i),
       title: `${i.severity} severity · ${i.location || i.cameraId}`, text: `${i.id} · ${i.dispatchStatus}`
     }));
     const fresh = knownIncidentIds ? newest.filter((i) => !knownIncidentIds.has(i.id)) : [];
@@ -3331,9 +3336,9 @@ Their current password keeps working until they use the link.`)) staffAction({ a
       case "toggle-notifications": state.modal = state.modal === "notifications" ? null : "notifications"; state.noticePage = 1; menuOpening = true; renderTopbar(); break;
       case "notice-page": state.noticePage += Number(target.dataset.step) || 0; renderTopbar(); break;
       case "remove-notification": dismissNotices([target.dataset.id]); renderTopbar(); break;
-      case "clear-notifications": dismissNotices(state.notifications.map((item) => item.id)); renderTopbar(); showToast("Notifications cleared", "New incidents will show up again."); break;
+      case "clear-notifications": safeStore.set("noticesClearedTo", Math.max(0, ...state.incidents.map(noticeTime).filter(Number.isFinite))); dismissNotices(state.notifications.map((item) => item.id)); renderTopbar(); showToast("Notifications cleared", "New incidents will show up again."); break;
       case "toggle-profile": state.modal = state.modal === "profile" ? null : "profile"; menuOpening = true; renderTopbar(); break;
-      case "mark-all-read": markSeen(state.notifications.map((item) => item.id)); state.notifications.forEach((item) => item.unread = false); state.modal = "notifications"; renderTopbar(); showToast("You're all caught up", "All notifications have been marked as read."); break;
+      case "mark-all-read": safeStore.set("noticesReadTo", Math.max(0, ...state.incidents.map(noticeTime).filter(Number.isFinite))); markSeen(state.notifications.map((item) => item.id)); state.notifications.forEach((item) => item.unread = false); state.modal = "notifications"; renderTopbar(); showToast("You're all caught up", "All notifications have been marked as read."); break;
       case "open-notification": { const notice = state.notifications.find((item) => item.id === target.dataset.id); if (notice) { notice.unread = false; markSeen([notice.id]); } state.modal = null; const match = notice && (notice.incidentId || notice.text.match(/INC-\d{8}-\d{3}/)?.[0]); if (match && getIncident(match)) { state.logView = "all"; setPage("logs"); openIncident(match); } else { renderApp(); showToast(notice?.title || "Notification", notice?.text || ""); } break; }
       case "open-logs": setPage("logs"); break;
       case "open-account": state.settingsTab = "Users"; setPage("settings"); break;
