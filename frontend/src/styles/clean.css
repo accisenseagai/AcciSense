@@ -3384,6 +3384,17 @@ body.reduce-motion :is(.skeleton, .log-thumb) { animation: none; }
 .cam-usage-value { color: var(--text); font-size: 12px; font-variant-numeric: tabular-nums; min-width: 44px; text-align: right; }
 .cam-usage-note { margin: 8px 0 0; color: var(--muted); font-size: 12px; }
 .server-card.is-stale .cam-usage { opacity: .55; }
+.footage-usage { display: grid; grid-template-columns: minmax(150px, 1.2fr) repeat(4, minmax(0, 1fr)); gap: 14px; align-items: center; margin: 12px 0 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); }
+.footage-usage.is-empty { display: flex; gap: 10px; flex-wrap: wrap; }
+.footage-usage.is-empty small { color: var(--muted); font-size: 12px; }
+.footage-usage-title { display: flex; flex-direction: column; gap: 2px; color: var(--text); font-size: 13px; font-weight: 600; }
+.footage-usage.is-empty .footage-usage-title { flex-direction: row; align-items: center; gap: 6px; }
+.footage-usage-title b { font-weight: 600; display: inline-flex; align-items: center; gap: 6px; }
+.footage-usage-title small { color: var(--muted); font-size: 11px; font-weight: 400; }
+.footage-usage-item { display: grid; gap: 6px; min-width: 0; }
+.footage-usage-item > span:first-child { display: flex; justify-content: space-between; gap: 6px; color: var(--muted); font-size: 12px; }
+.footage-usage-item strong { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+@media (max-width: 760px) { .footage-usage { grid-template-columns: repeat(2, minmax(0, 1fr)); } .footage-usage-title { grid-column: 1 / -1; } }
 @media (max-width: 760px) {
   .cam-usage-head { display: none; }
   .cam-usage-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 14px; padding: 10px 0; }

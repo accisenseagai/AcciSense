@@ -582,7 +582,35 @@
     } catch { /* keep the last values; each card shows how old they are */ }
     drawSystem();
   }
-  function drawSystem() { const list = $("#server-list"); if (list && state.page === "system") list.innerHTML = serverList(); }
+  function drawSystem() {
+    const list = $("#server-list"); if (list && state.page === "system") list.innerHTML = serverList();
+    $$("[data-usage]").forEach((el) => { const camera = getCamera(el.dataset.usage); if (camera) el.outerHTML = footageUsage(camera); });
+  }
+  // This camera's scanner usage as its gateway last reported it: { usage, stats (the whole PC), gateway } or null
+  function usageOfCamera(id) {
+    const legacy = state.alertSettings?.stream_gateway_stats;
+    const sources = [...state.gateways.map((g) => ({ stats: g.stats, gateway: g.name })), ...(legacy ? [{ stats: legacy, gateway: "Camera gateway PC" }] : [])];
+    const found = sources.filter((src) => src.stats?.cameras?.[id]).sort((a, b) => (b.stats.cameras[id].at || 0) - (a.stats.cameras[id].at || 0))[0];
+    return found ? { usage: found.stats.cameras[id], stats: found.stats, gateway: found.gateway } : null;
+  }
+  // Footage: the selected camera's own share of the PC that scans it (same numbers as System status > Usage by camera)
+  function footageUsage(camera) {
+    if (!isLive()) return "";
+    const found = usageOfCamera(camera.id);
+    const reportAge = found?.stats?.at ? (Date.now() - new Date(found.stats.at).getTime()) / 1000 : Infinity;
+    if (!found || reportAge > 60) return `<div class="footage-usage is-empty" data-usage="${escapeHtml(camera.id)}"><span class="footage-usage-title"><b>${icon("monitor", 14)} AI scanner usage</b></span><small>Not reported: no gateway is scanning this camera right now.</small></div>`;
+    const { usage: u, stats: st, gateway } = found;
+    const gb = (mb) => (mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`);
+    const share = (mb, total) => (mb != null && total ? Math.min(100, (mb / total) * 100) : null);
+    const items = [
+      ["CPU", u.cpu_percent, u.cpu_percent != null ? `${Math.round(u.cpu_percent)}%` : null, "of the PC's processor"],
+      ["RAM", share(u.ram_mb, st.ram?.total_mb), u.ram_mb != null ? gb(u.ram_mb) : null, st.ram?.total_mb ? `of ${gb(st.ram.total_mb)}` : ""],
+      ["GPU", u.gpu_percent, u.gpu_percent != null ? `${Math.round(u.gpu_percent)}%` : null, "of the graphics card"],
+      ["VRAM", share(u.vram_mb, st.gpu?.total_mb), u.vram_mb != null ? gb(u.vram_mb) : null, st.gpu?.total_mb ? `of ${gb(st.gpu.total_mb)}, held by the AI model` : "held by the AI model"]
+    ];
+    return `<div class="footage-usage" data-usage="${escapeHtml(camera.id)}"><span class="footage-usage-title"><b>${icon("monitor", 14)} AI scanner usage</b><small>on ${escapeHtml(gateway)}${u.fps != null ? ` · ${u.fps} fps` : ""}</small></span>
+      ${items.map(([label, v, text, note]) => { const tip = text ? `${label}: ${text} ${note}` : `${label}: not measured`; return `<div class="footage-usage-item" title="${escapeHtml(tip)}" aria-label="${escapeHtml(tip)}"><span>${label}<strong>${text || "—"}</strong></span><span class="cam-usage-bar"><i style="--share:${v == null ? 0 : Math.max(v, 1.5).toFixed(1)}%"></i></span></div>`; }).join("")}</div>`;
+  }
   function startStats() { if (statsTimer || !isLive()) return; statsTimer = setInterval(refreshSystem, 10000); }
   function stopStats() { clearInterval(statsTimer); statsTimer = null; }
 
@@ -684,6 +712,7 @@
         <section class="panel video-panel"><div class="video-panel-header"><div><div class="video-title-row"><span class="live-indicator ${camera.status !== "live" ? "is-offline" : ""}"><i></i>${escapeHtml(cameraState(camera))}</span><span class="camera-ref">${escapeHtml(camera.id)}</span>${signalBadge(camera, true)}<span class="stream-mode-badge">${state.footageLive ? "Live view" : `Recordings · ${escapeHtml(state.footageRange)}`}</span></div><h2>${escapeHtml(camera.name)} <span>· ${escapeHtml(camera.location)}</span></h2><p class="location-context">${escapeHtml(camera.locationDescription || "")}</p></div><button class="icon-button" data-action="camera-details" aria-label="${detailsLabel}" title="${detailsLabel}">${icon(detailsLabel === "Camera settings" ? "settings" : "more", 17)}</button></div>
         <div class="video-frame" data-camera-id="${escapeHtml(camera.id)}">${frame}<div class="zoom-rail" aria-label="Zoom"><span>6×</span><input id="zoom-rail-input" type="range" min="1" max="6" step="0.1" value="1" aria-label="Zoom level" title="${ZOOM_KEYS} + scroll on the video to zoom"/><span>1×</span></div></div>
         <div class="video-controls"><button class="video-control-button primary-control" data-action="toggle-play" aria-label="${state.footagePlaying ? "Pause" : "Play"}">${icon(state.footagePlaying ? "pause" : "play", 17)}</button><span class="video-time" data-video-position>--:--</span><input class="scrubber" id="footage-seek" type="range" min="0" max="100" value="${state.footageProgress}" aria-label="Seek video" disabled/><span class="video-time" data-video-duration>--:--</span><button class="video-control-button" data-action="toggle-volume" aria-label="Toggle audio">${icon(state.footageVolume ? "volume" : "volumeOff", 16)}</button>${state.footageLive ? `<button class="video-control-button go-live" data-action="go-live" title="Back to live" aria-label="Back to live"><i></i>LIVE</button>` : ""}<span class="video-control-sep" aria-hidden="true"></span><button class="video-control-button" data-action="zoom" data-step="-1" aria-label="Zoom out" title="Zoom out">${icon("zoomOut", 16)}</button><button class="video-zoom-level" data-action="zoom" data-step="0" title="Reset zoom (${ZOOM_KEYS} + scroll on the video to zoom, drag to move)" aria-label="Reset zoom">1×</button><button class="video-control-button" data-action="zoom" data-step="1" aria-label="Zoom in" title="Zoom in">${icon("zoomIn", 16)}</button><button class="video-control-button record-control" data-action="record-footage" aria-label="Record" title="Record what is playing (saved to your computer)">${icon("record", 15)}<span class="rec-time"></span></button><button class="video-control-button" data-action="fullscreen">${icon("fullscreen", 16)}<span class="sr-only">Toggle full screen</span></button></div>
+        ${footageUsage(camera)}
         ${clipList}
         ${linked ? `<button class="linked-incident" data-action="open-incident" data-id="${linked.id}">${icon("alert", 15)}<span><strong>${escapeHtml(linked.id)}</strong><small>${state.footageLive ? "Latest incident · " : ""}${escapeHtml(linked.type)} · ${escapeHtml(relativeTime(linked))}</small></span>${severityPill(linked.severity)}${icon("chevronRight", 15)}</button>` : ""}
         <div class="video-panel-footer"><span><i class="status-dot ${camera.status === "live" ? "online" : camera.status === "offline" ? "offline" : "maintenance"}"></i>${escapeHtml(footerText)}</span><button class="text-button" data-action="open-camera-map">${icon("pin", 14)} View on map</button></div></section></div>`;
@@ -1890,7 +1919,7 @@
     if (isLive()) attachStreams();
     if (state.page === "footage") { applyZoom(); syncRecordButton(); }
     if (state.page === "footage") startPings(); else stopPings();
-    if (state.page === "system") startStats(); else stopStats();
+    if (state.page === "system" || state.page === "footage") startStats(); else stopStats();   // footage shows the camera's scanner usage
     if (state.page === "training") { if (!training.loaded && !training.loading) loadTrainingItems(); attachTrainingClip(); }
     if (state.page === "settings") applyResponderFilter();
     placeSegments();
