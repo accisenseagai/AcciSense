@@ -1942,7 +1942,7 @@
   async function pitchSetup(cam) {
     // the temporary camera the incident belongs to: CAM-010's spot, never streamed (the scanner leaves it alone)
     await window.ACCISENSE_DATA.write("POST", "cameras", "", { id: pitch.cameraId, name: "Demo: Pitch day", location: cam.location || null,
-      location_description: cam.locationDescription || null, lat: cam.lat, lng: cam.lng, x: cam.x, y: cam.y, status: "maintenance", stream_url: null }, "return=minimal");
+      location_description: cam.locationDescription || null, lat: cam.lat, lng: cam.lng, x: cam.x, y: cam.y, status: "maintenance", stream_url: null }, "return=minimal,resolution=ignore-duplicates");   // a retry after a lost response must not fail on the row the first try made
     if (!demoPhoneSlots().some((p) => p?.active)) { pitchLog("No demo phones saved: the alert goes to the test numbers", "warn"); return; }
     await placeDemoPhones(cam);
     await window.ACCISENSE_DATA.alerts({ action: "routes", camera_ids: [pitch.cameraId] }).catch(() => {});
@@ -1952,7 +1952,7 @@
     const cam = getCamera(PITCH.camera) || {};
     pitchLog("Accident detected: car hits a motorcyclist, severity CRITICAL", "bad");
     try {
-      await pitch.setup;
+      if (!(await pitch.setup)) { pitchLog("Retrying setup"); await pitchSetup(cam); }   // a network blip at 0:00 must not cost the alert
       const id = `TEST-PITCH-${pitch.stamp}`;
       await window.ACCISENSE_DATA.write("POST", "incidents", "", {
         id, is_test: true, date: localDateKey(at), time: `${pad(at.getHours() % 12 || 12)}:${pad(at.getMinutes())} ${at.getHours() < 12 ? "AM" : "PM"}`,
@@ -1990,7 +1990,7 @@
     if (cam.streamUrl) pitchPlay(camLive, cam.streamUrl);
     if (cam.streamAiUrl) pitchPlay(aiLive, cam.streamAiUrl);
     pitchLog(`${PITCH.camera} live, AI scanning`);
-    pitch.setup = pitchSetup(cam).catch((error) => pitchLog(`Setup problem: ${error.message}`, "bad"));
+    pitch.setup = pitchSetup(cam).then(() => true, (error) => { pitchLog(`Setup problem: ${error.message}`, "bad"); return false; });
     $(".pitch-close", el).addEventListener("click", pitchClose);
     const t0 = performance.now(), switchAt = PITCH.alertAt - PITCH.detectAt;
     const tick = () => {
