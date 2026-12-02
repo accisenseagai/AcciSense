@@ -36,6 +36,9 @@ TEACH_SZ, TEACH_CONF = 1280, 0.35
 EVERY_S = 2.5                   # one frame per this many seconds of each 15 s sample
 GENERIC = 700                   # this many other-traffic images (accident_ds train split) against forgetting
 FIX = {"tricycle": 3, "bicycle": 1, "not_vehicle": None}
+# the Training page's types (vehicle_types.py learns them all) folded into the COCO classes this detector keeps
+TYPE_TO_COCO = {"car": 2, "motorcycle": 3, "tricycle": 3, "jeepney": 5, "multicab": 7, "van": 2, "bus": 5, "truck": 7,
+                "bicycle": 1, "pedicab": 1}
 SHEET_COLS, SHEET_ROWS, CROP = 10, 8, (128, 96)
 
 
@@ -147,7 +150,7 @@ def cmd_apply():
         name = Path(r["frame"]).name
         if (OUT / "images" / name).exists():
             box = tuple(float(r[k]) for k in ("x1", "y1", "x2", "y2"))
-            cls = {"car": 2, "motorcycle": 3, "bus": 5, "truck": 7}.get(r["vehicle_type"]) if r["answer"] == "yes" else None
+            cls = TYPE_TO_COCO.get(r["vehicle_type"]) if r["answer"] == "yes" else None
             ops.setdefault(name, []).append((box, cls))
     changed = removed = added = 0
     for img in sorted((OUT / "images").glob("*.jpg")):
