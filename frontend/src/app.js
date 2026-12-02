@@ -1920,7 +1920,8 @@
   // requested: the real nearest-responder check picks the nearest demo phone, which is texted and called. Stops at endAt.
   // Own players and its own element on <body>: page re-renders (stopStreams) never touch it.
   const PITCH = { camera: "CAM-010", raw: "src/assets/demo/pitch-cam.mp4", ai: "src/assets/demo/pitch-ai.mp4", poster: "src/assets/demo/pitch.jpg",
-                  detectAt: 7.84, alertAt: 25, endAt: 35 };
+                  detectAt: 7.84, alertAt: 25, endAt: 35,
+                  rec: { id: "CAM-IN-01", name: "Highway camera, India", note: "Recorded" } };   // the second feed: test_video_4, filmed in India
   let pitch = null;
   const pitchClock = (t) => `0:${String(Math.min(Math.floor(t), PITCH.endAt)).padStart(2, "0")}`;
   function pitchLog(text, tone = "") {
@@ -1941,7 +1942,7 @@
   }
   async function pitchSetup(cam) {
     // the temporary camera the incident belongs to: CAM-010's spot, never streamed (the scanner leaves it alone)
-    await window.ACCISENSE_DATA.write("POST", "cameras", "", { id: pitch.cameraId, name: "Demo: Pitch day", location: cam.location || null,
+    await window.ACCISENSE_DATA.write("POST", "cameras", "", { id: pitch.cameraId, name: `Demo: Pitch day (${PITCH.rec.name})`, location: cam.location || null,
       location_description: cam.locationDescription || null, lat: cam.lat, lng: cam.lng, x: cam.x, y: cam.y, status: "maintenance", stream_url: null }, "return=minimal,resolution=ignore-duplicates");   // a retry after a lost response must not fail on the row the first try made
     if (!demoPhoneSlots().some((p) => p?.active)) { pitchLog("No demo phones saved: the alert goes to the test numbers", "warn"); return; }
     await placeDemoPhones(cam);
@@ -1957,7 +1958,7 @@
       await window.ACCISENSE_DATA.write("POST", "incidents", "", {
         id, is_test: true, date: localDateKey(at), time: `${pad(at.getHours() % 12 || 12)}:${pad(at.getMinutes())} ${at.getHours() < 12 ? "AM" : "PM"}`,
         severity: "High", type: "collision with a motorcycle or bicycle", kind: "collision", vru: true, description: "Pitch day demo (Settings › Hackathon): recorded crash, recorded AI result.",
-        camera_id: pitch.cameraId, location: cam.location || null, location_description: cam.locationDescription || null,
+        camera_id: pitch.cameraId, location: PITCH.rec.name, location_description: `${PITCH.rec.id}, recorded footage (demo alert routed from ${cam.location || PITCH.camera})`,
         footage_ref: abs(PITCH.poster), clip_ref: abs(PITCH.raw), clip_ai_ref: abs(PITCH.ai), source: `hackathon:pitch:${pitch.stamp}`, t_event: PITCH.detectAt,
         confidence: 0.53, detector_severity: "CRITICAL", final_severity: "CRITICAL", impact_level: "CRITICAL", final_medical: "IMMEDIATE",
         final_medical_why: "motorcycle or bicycle rider involved (unprotected)", final_confidence: 0.53, vehicles_involved: 2, debris: false
@@ -1979,8 +1980,8 @@
     const stamp = `${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
     const el = Object.assign(document.createElement("div"), { className: "pitch" });
     el.setAttribute("role", "dialog"); el.setAttribute("aria-modal", "true"); el.setAttribute("aria-label", "Pitch day demo");
-    const pane = (label, cls) => `<figure class="pitch-pane"><video class="${cls}-live" muted playsinline crossorigin="anonymous"></video><video class="${cls}-rec" muted playsinline preload="auto" hidden></video><figcaption>${label}</figcaption></figure>`;
-    el.innerHTML = `<header class="pitch-head"><div><strong>AcciSense</strong><span>${escapeHtml(cam.name)}</span></div><span class="pitch-live">Live</span><time class="pitch-clock">0:00</time><button type="button" class="pitch-close" aria-label="Close the pitch demo">${icon("close", 18)}</button></header>
+    const pane = (label, cls) => `<figure class="pitch-pane"><video class="${cls}-live" muted playsinline crossorigin="anonymous"></video><video class="${cls}-rec" muted playsinline preload="auto" hidden></video><figcaption><span class="pitch-cam-id">${escapeHtml(PITCH.camera)}</span> · ${label}</figcaption></figure>`;
+    el.innerHTML = `<header class="pitch-head"><div><strong>AcciSense</strong><span class="pitch-cam-name">${escapeHtml(PITCH.camera)} · ${escapeHtml(cam.name)}</span></div><span class="pitch-live">Live</span><time class="pitch-clock">0:00</time><button type="button" class="pitch-close" aria-label="Close the pitch demo">${icon("close", 18)}</button></header>
       <div class="pitch-panes">${pane("Camera", "cam")}${pane("AI vision", "ai")}<div class="pitch-end" hidden><strong>Feed ended</strong><span>The incident and the alerts are in Incident logs.</span></div></div>
       <ol class="pitch-log" aria-live="polite"></ol>`;
     document.body.append(el);
@@ -2003,6 +2004,12 @@
         pitch.players.forEach((player) => player.destroy()); pitch.players = [];
         [camLive, aiLive].forEach((v) => { v.pause(); v.hidden = true; });
         [camRec, aiRec].forEach((v) => { v.hidden = false; v.currentTime = 0; v.play().catch(() => {}); });
+        // show the camera change: new id, name and a Recorded badge, plus a short flash on both panes
+        $(".pitch-cam-name", el).textContent = `${PITCH.rec.id} · ${PITCH.rec.name}`;
+        $$(".pitch-cam-id", el).forEach((span) => { span.textContent = PITCH.rec.id; });
+        Object.assign($(".pitch-live", el), { textContent: PITCH.rec.note }).classList.add("is-rec");
+        $$(".pitch-pane", el).forEach((pane) => pane.classList.add("is-switch"));
+        pitchLog(`Switched to ${PITCH.rec.id}: ${PITCH.rec.name}, AI scanning`);
       }
       if (pitch.switched && !pitch.filed && camRec.currentTime >= PITCH.detectAt) { pitch.filed = true; pitchFile(); }
       if (pitch.switched && camRec.currentTime >= PITCH.detectAt + PITCH.endAt - PITCH.alertAt) return pitchEnd();
