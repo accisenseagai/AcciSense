@@ -720,6 +720,8 @@ struct State {
     #[serde(default)]
     public_checked: f64,
     #[serde(skip)]
+    peds: BTreeSet<String>, // last pedestrian-watch setting read, kept when a read fails (see sync)
+    #[serde(skip)]
     youtube: BTreeMap<String, (String, String, f64)>, // camera id -> (YouTube link, stream address, when looked up)
     #[serde(skip)]
     was_up: BTreeMap<String, bool>,                   // stream name -> playing at the last pass
@@ -845,13 +847,12 @@ fn sync(db: &Supabase, http: &ureq::Agent, checker: &ureq::Agent, st: &mut State
         .filter_map(|c| Some((c["id"].as_str()?.to_string(), c)))
         .collect();
     // the camera setting "also watch for pedestrians": its own query, so a database without that column yet (or an
-    // error reading it) only means "off for every camera" and never stops the cameras from streaming
-    let peds: BTreeSet<String> = db
-        .get("cameras", "select=id&detect_pedestrians=is.true&removed_at=is.null")
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|c| c["id"].as_str().map(String::from))
-        .collect();
+    // error reading it) never stops the cameras from streaming. A failed read keeps the last setting: treating it as
+    // "off" would restart every pedestrian camera's scanner twice on one network blip.
+    if let Ok(rows) = db.get("cameras", "select=id&detect_pedestrians=is.true&removed_at=is.null") {
+        st.peds = rows.into_iter().filter_map(|c| c["id"].as_str().map(String::from)).collect();
+    }
+    let peds = st.peds.clone();
     let sources: BTreeMap<String, Value> = db
         .get("camera_sources", "select=camera_id,rtsp_url,rtsp_tcp")?
         .into_iter()

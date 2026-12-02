@@ -1645,10 +1645,15 @@ class UsageReporter:
         threading.Thread(target=self._run, daemon=True).start()
 
     def _procs(self):
+        """This process and its children, reusing each child's Process object: psutil's cpu_percent(None) measures
+        since the previous call on the SAME object, so a fresh object every round would always read 0 (ffmpeg lost)."""
         try:
-            return [self.me] + self.me.children(recursive=True)
+            kids = self.me.children(recursive=True)
         except self.psutil.Error:
-            return [self.me]
+            kids = []
+        known = getattr(self, "_kids", {})
+        self._kids = {p.pid: known[p.pid] if p.pid in known and known[p.pid].is_running() else p for p in kids}
+        return [self.me] + list(self._kids.values())
 
     def _gpu(self, pids):
         """Summed SM use of these processes over one nvidia-smi sample (None without an NVIDIA GPU)."""
