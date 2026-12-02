@@ -1786,6 +1786,12 @@
   async function loadDemoClips() {
     try { state.demoClips = await window.ACCISENSE_DATA.listDemo(); } catch (error) { state.demoClips = []; showToast("Could not list test clips", error.message); }
     try { state.demoRuns = await window.ACCISENSE_DATA.write("GET", "demo_runs", "?select=*&order=created_at.desc&limit=6"); } catch { state.demoRuns = []; }
+    const demoCam = state.demoRuns[0]?.camera_id;   // the checker's ranking and what was sent, for the latest AI run
+    try { state.demoRank = demoCam ? await window.ACCISENSE_DATA.nearestResponders(demoCam, 3) : []; } catch { state.demoRank = []; }
+    try {
+      state.demoSends = demoCam ? await window.ACCISENSE_DATA.write("GET", "notifications",
+        `?select=channel,status,recipient_name,to_number,error,created_at,incidents!inner(camera_id)&incidents.camera_id=eq.${encodeURIComponent(demoCam)}&order=created_at.desc&limit=12`) : [];
+    } catch { state.demoSends = []; }
     const onTab = state.page === "settings" && state.settingsTab === "Hackathon";
     if (onTab) renderPage();
     clearTimeout(demoRunTimer);
@@ -1864,7 +1870,17 @@
     const s = state.alertSettings || {};
     const twilioCard = `<section class="panel settings-card hack-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("bell", 17)}</span><div><h2>Test the Twilio alerts</h2><p>For demos: send a sample alert text or a test call to a phone in the room, to show how responders are reached. ${s.twilio_from_number ? `Sent from ${escapeHtml(s.twilio_from_number)}.` : ""}</p></div></div>
       ${twilioTestRow(s)}</section>`;
-    return `<div class="settings-grid hack-settings">${aiRun}${twilioCard}${upload}${library}${cleanup}</div>`;
+    const phones = demoPhoneSlots();
+    const lastRun = (state.demoRuns || [])[0];
+    const rank = (state.demoRank || []).map((r, i) => `<li class="demo-run"><div><strong>${i + 1}. ${escapeHtml(r.name)}</strong><small>${escapeHtml(r.hotline || r.sms_number || "")} · ${r.straight_km.toFixed(1)} km away${r.by_road ? ` · ${r.distance_km.toFixed(1)} km by road, ${Math.round(r.duration_min)} min` : " · road distance not computed"}</small></div>${i === 0 ? `<span class="pill pill-ok">Alerted first</span>` : "<span></span>"}<span></span></li>`).join("");
+    const sends = (state.demoSends || []).map((n) => `<li class="demo-run"><div><strong>${n.channel === "sms" ? "SMS" : "Call"} to ${escapeHtml(n.recipient_name || "")}</strong><small>${escapeHtml(n.to_number || "no number")} · ${escapeHtml(new Date(n.created_at).toLocaleTimeString())}${n.error ? ` · ${escapeHtml(n.error)}` : ""}</small></div><span class="pill ${n.status === "failed" ? "pill-bad" : n.status === "skipped" ? "pill-warn" : "pill-ok"}">${escapeHtml(n.status)}</span><span></span></li>`).join("");
+    const phoneCard = `<section class="panel settings-card hack-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("users", 17)}</span><div><h2>Demo phones (nearest responder test)</h2><p>Three phones in the room play responders. Each AI run places Phone 1, 2 and 3 at 1, 2 and 3 km from the demo camera, then the system's nearest-responder check ranks them. When the AI detects the crash, the nearest one (Phone 1) gets the alert text and an automated call. Demo phones are only ever reached by demo cameras, never by real ones.</p></div></div>
+      <form id="demo-phones-form" class="ops-form">
+        <div class="form-columns">${phones.map((p, i) => `<label class="form-field"><span class="field-label">Phone ${i + 1} · ${i + 1} km</span><input name="phone${i + 1}" type="tel" inputmode="tel" value="${escapeHtml(p?.active ? p.hotline || "" : "")}" placeholder="+639171234567"/></label>`).join("")}</div>
+        <div class="save-bar hack-save"><span class="muted save-note">Leave a phone empty to switch it off. A Twilio trial account only reaches numbers verified in Twilio. Alerts must be on (Settings › Emergency alerts).</span><button class="button button-primary" type="submit" ${busy}>${icon("check", 15)} Save phones</button></div>
+      </form>
+      ${lastRun ? `<p class="muted">Latest run: <strong>${escapeHtml(lastRun.title)}</strong> on ${escapeHtml(lastRun.camera_id)}</p>${rank ? `<ul class="demo-runs">${rank}</ul>` : `<p class="muted">No demo phone in range of this run's camera.</p>`}${sends ? `<ul class="demo-runs">${sends}</ul>` : `<p class="muted">Nothing sent yet: the text and call go out when the AI detects the crash.</p>`}` : `<p class="muted">Start an AI run to rank the phones.</p>`}</section>`;
+    return `<div class="settings-grid hack-settings">${aiRun}${phoneCard}${twilioCard}${upload}${library}${cleanup}</div>`;
   }
 
   // The first frame worth showing, as a JPEG, for the incident's snapshot and the clip's poster.
@@ -1881,6 +1897,17 @@
       video.addEventListener("error", () => done(null), { once: true });
       setTimeout(() => done(null), 8000);
     });
+  }
+  // Demo phones are responders named "Demo Phone 1..3" with source "demo" (see nearest_responders): slot i -> row or null
+  function demoPhoneSlots() {
+    return [1, 2, 3].map((n) => (state.demoPhones || []).find((r) => r.name === `Demo Phone ${n}`) || null);
+  }
+  // Phone n sits n km due north of the spot: one line, so the road ranking follows the 1 / 2 / 3 km order
+  const KM_PER_DEG_LAT = 111.32;
+  async function placeDemoPhones(spot) {
+    for (const [i, p] of demoPhoneSlots().entries()) {
+      if (p?.active) await window.ACCISENSE_DATA.write("PATCH", "responders", `?id=eq.${p.id}`, { lat: spot.lat + (i + 1) / KM_PER_DEG_LAT, lng: spot.lng, updated_at: new Date().toISOString() }, "return=minimal");
+    }
   }
   async function demoTask(label, work, okTitle) {
     state.demoBusy = label; renderPage();
@@ -2389,9 +2416,29 @@
         const clipUrl = await window.ACCISENSE_DATA.uploadDemo(video, `run-${cameraId.toLowerCase()}.mp4`);
         await window.ACCISENSE_DATA.write("POST", "cameras", "", { id: cameraId, name: `Demo: ${title}`, location: place.location || null, location_description: place.locationDescription || null,
           lat: place.lat, lng: place.lng, x: place.x, y: place.y, status: "maintenance", stream_url: null }, "return=minimal");   // the scanner switches it live once its AI view is running
+        if (demoPhoneSlots().some((p) => p?.active)) {
+          state.demoBusy = "Placing the demo phones…"; renderPage();
+          await placeDemoPhones(place);
+          await window.ACCISENSE_DATA.alerts({ action: "routes", camera_ids: [cameraId] }).catch(() => {});   // road distances; straight-line ranking if routing fails
+        }
         await window.ACCISENSE_DATA.write("POST", "demo_runs", "", { camera_id: cameraId, clip_url: clipUrl, title }, "return=minimal");
         form.reset();
       }, `AI run queued on ${cameraId}`);
+    }
+    if (form.id === "demo-phones-form") {
+      const typed = [1, 2, 3].map((n) => f[`phone${n}`].value.trim());
+      const spot = state.cameras.find((c) => !c.id.startsWith("DEMO-") && c.lat != null);   // placeholder spot until the next AI run moves them
+      return demoTask("Saving the demo phones…", async () => {
+        const numbers = typed.map((v, i) => (v ? phonesOrThrow(v, `Phone ${i + 1}`)[0] : null));   // all checked before anything is written
+        for (const [i, p] of demoPhoneSlots().entries()) {
+          const n = numbers[i];
+          if (!n) { if (p?.active) await window.ACCISENSE_DATA.write("PATCH", "responders", `?id=eq.${p.id}`, { active: false }, "return=minimal"); continue; }
+          const row = { hotline: n, sms_number: n, active: true, updated_at: new Date().toISOString() };
+          if (p) await window.ACCISENSE_DATA.write("PATCH", "responders", `?id=eq.${p.id}`, row, "return=minimal");
+          else await window.ACCISENSE_DATA.write("POST", "responders", "", { ...row, name: `Demo Phone ${i + 1}`, type: "other", source: "demo",
+            address: "Hackathon demo phone", lat: spot ? spot.lat + (i + 1) / KM_PER_DEG_LAT : null, lng: spot ? spot.lng : null }, "return=minimal");
+        }
+      }, "Demo phones saved");
     }
     if (form.id === "demo-upload-form") {
       const raw = f.raw.files[0], ai = f.ai.files[0], title = f.title.value.trim();
@@ -2989,7 +3036,8 @@
       state.cameras = data.cameras;   // live: an empty camera table means no cameras, never the demo fixtures
       state.runs = data.runs;
       state.events = data.events;
-      state.responders = data.ops.responders;
+      state.responders = (data.ops.responders || []).filter((r) => r.source !== "demo");   // hackathon demo phones live on the Hackathon tab only
+      state.demoPhones = (data.ops.responders || []).filter((r) => r.source === "demo").sort((a, b) => a.name.localeCompare(b.name));
       state.alertSettings = data.ops.settings;
       drawSystem();
       state.cameraSources = Object.fromEntries((data.ops.sources || []).map((row) => [row.camera_id, row]));

@@ -22,14 +22,16 @@
 // voice:   automated voice call to a responder (Minor/Moderate, operator decides).
 // bridge:  rings the operator's phone, then connects it to the responder's hotline.
 // Test mode (default on): every SMS / call goes to the test numbers instead; the real recipient is only logged.
-// Test incidents (is_test) and DEMO- cameras are always in test mode.
+// Test incidents (is_test) and DEMO- cameras are always in test mode. One exception: on a DEMO- camera the nearest
+// hackathon demo phone (responders.source = 'demo', Settings > Hackathon) is texted and called on its own number,
+// whatever the severity (dispatch.ts demoDirect; nearest_responders keeps demo phones away from real cameras).
 // Every auto / voice / bridge is claimed first by public.claim_dispatch() (one automatic alert per incident, an
 // operator click processed once by its request_key, rate limits, responder checks) and logged in dispatch_requests.
 // Deployed with verify_jwt = false: this code authorizes every request itself.
 // Deploy the dispatch_hardening migration BEFORE this version: operator calls are refused while claim_dispatch is missing.
 import { createClient } from "npm:@supabase/supabase-js@2";
 import nodemailer from "npm:nodemailer@6";
-import { autoDelivered, type Claim, forcedTestMode, refusal, requestKey, safeEqual } from "./dispatch.ts";
+import { autoDelivered, type Claim, demoDirect, forcedTestMode, refusal, requestKey, safeEqual } from "./dispatch.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_KEY = (() => {
@@ -99,7 +101,9 @@ async function smsGate(to: string, text: string) {
 }
 
 // ownNumber: the operator's own phone (first leg of a bridge) is rung even in test mode; only responders are redirected.
-type Send = { channel: "sms" | "voice" | "bridge"; to: string; name: string; responderId?: number | null; params: Record<string, string>; ownNumber?: boolean };
+// direct: a hackathon demo phone on a DEMO- incident (dispatch.ts demoDirect), also rung on its own number.
+type Send = { channel: "sms" | "voice" | "bridge"; to: string; name: string; responderId?: number | null; params: Record<string, string>; ownNumber?: boolean;
+              direct?: boolean };
 
 // Sends (or skips) one message/call, applying test mode, and logs it in notifications.
 async function deliver(ctx: Ctx, s: Send) {
@@ -107,7 +111,7 @@ async function deliver(ctx: Ctx, s: Send) {
   const intended = e164(s.to);
   const base = { incident_id: incident.id, channel: s.channel, purpose, intended_to: s.to, recipient_name: s.name,
                  responder_id: s.responderId ?? null, test_mode: settings.test_mode, created_by: userId, dispatch_id: ctx.dispatchId };
-  const targets = settings.test_mode && !s.ownNumber ? (settings.test_numbers ?? []).map(e164).filter(Boolean) as string[] : intended ? [intended] : [];
+  const targets = settings.test_mode && !s.ownNumber && !s.direct ? (settings.test_numbers ?? []).map(e164).filter(Boolean) as string[] : intended ? [intended] : [];
   const twilioReady = Boolean(token && settings.twilio_account_sid && settings.twilio_from_number);
   // the phone gateway: every text, and a voice call as a ring when Twilio is not set up (a bridge needs Twilio)
   const viaGateway = smsGateway() && (s.channel === "sms" || (s.channel === "voice" && !twilioReady));
@@ -175,18 +179,20 @@ async function nearest(cameraId: string | null) {
 
 async function autoAlert(ctx: Ctx) {
   const { incident, camera, settings } = ctx;
-  const severe = isSevere(incident);
   const responders = (await nearest(incident.camera_id)).filter((r) => r.distance_km <= Number(settings.responder_radius_km ?? 15));
   const callee = responders.find((r) => r.hotline);
   const texter = responders.find((r) => r.sms_number);
+  // hackathon demo: the nearest demo phone is texted and called on its own number, whatever the severity
+  const demo = (r: Record<string, any> | undefined) => Boolean(r && demoDirect(incident.camera_id, r));
+  const severe = isSevere(incident) || demo(callee);
   const body = smsBody(incident, camera, await clipLink(incident.clip_ref));
   const results: Record<string, unknown>[] = [];
   for (const n of settings.team_sms_numbers ?? []) results.push(await deliver(ctx, { channel: "sms", to: n, name: "operations team", params: { Body: body } }));
-  if (texter) results.push(await deliver(ctx, { channel: "sms", to: texter.sms_number, name: texter.name, responderId: texter.id, params: { Body: body } }));
+  if (texter) results.push(await deliver(ctx, { channel: "sms", to: texter.sms_number, name: texter.name, responderId: texter.id, params: { Body: body }, direct: demo(texter) }));
   let called: { ok: boolean } | null = null;
   if (severe) {
     called = callee
-      ? await deliver(ctx, { channel: "voice", to: callee.hotline, name: callee.name, responderId: callee.id, params: { Twiml: voiceTwiml(incident, camera) } })
+      ? await deliver(ctx, { channel: "voice", to: callee.hotline, name: callee.name, responderId: callee.id, params: { Twiml: voiceTwiml(incident, camera) }, direct: demo(callee) })
       : await deliver(ctx, { channel: "voice", to: "", name: "nearest responder (none with a hotline in range)", params: {} });
   }
   const status = severe ? (called?.ok ? "Auto-called" : "Call failed") : "Awaiting review";
@@ -246,13 +252,14 @@ async function computeRoutes(settings: Record<string, any>, cameraIds?: string[]
   if (cameraIds?.length) camQuery = camQuery.in("id", cameraIds);
   const [{ data: cameras }, { data: responders }] = await Promise.all([
     camQuery,
-    db.from("responders").select("id, lat, lng, hotline, sms_number").eq("active", true),
+    db.from("responders").select("id, lat, lng, hotline, sms_number, source").eq("active", true),
   ]);
   const reachable = (responders ?? []).filter((r) => r.hotline || r.sms_number);
+  // hackathon demo phones are routed only from DEMO- cameras, real responders only from real ones (as nearest_responders)
   const report: Record<string, unknown>[] = [];
   for (const [n, cam] of (cameras ?? []).entries()) {
     if (n) await new Promise((r) => setTimeout(r, 1100));   // the public demo server allows about 1 request per second
-    const cand = reachable.map((r) => ({ ...r, km: straightKm(cam, r) })).sort((a, b) => a.km - b.km).slice(0, ROUTE_CANDIDATES);
+    const cand = reachable.filter((r) => (r.source === "demo") === String(cam.id).startsWith("DEMO-")).map((r) => ({ ...r, km: straightKm(cam, r) })).sort((a, b) => a.km - b.km).slice(0, ROUTE_CANDIDATES);
     if (!cand.length) { report.push({ camera: cam.id, routed: 0 }); continue; }
     const coords = [cam, ...cand].map((p) => `${p.lng},${p.lat}`).join(";");
     try {

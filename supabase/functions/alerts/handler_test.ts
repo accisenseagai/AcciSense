@@ -19,15 +19,17 @@ const world = {
   dispatchUpdates: [] as Row[],
   audit: [] as Row[],
   autoCount: 0,
+  nearest: null as Row[] | null,     // nearest_responders answer; null = [responder]
 };
 
-function reset(over: { settings?: Row; incident?: Row; claim?: Row | null; staffRole?: string } = {}) {
+function reset(over: { settings?: Row; incident?: Row; claim?: Row | null; staffRole?: string; nearest?: Row[] } = {}) {
   world.settings = { id: 1, enabled: true, test_mode: false, test_numbers: [TEST_NUMBER], team_sms_numbers: [], operator_phone: "+639170000099",
                      twilio_account_sid: "AC123", twilio_from_number: "+15550000000", responder_radius_km: 15, ...over.settings };
   world.incident = { id: "INC-1", camera_id: "CAM-1", is_test: false, final_severity: "Severe", clip_ref: null, ...over.incident };
   world.claim = over.claim === undefined ? { ok: true, status: "claimed", http: 200, dispatch_id: 77, force_test: false, test_mode: false } : over.claim;
   world.staffRole = over.staffRole ?? "operator";
   world.claimArgs = []; world.twilio = []; world.notifications = []; world.dispatchUpdates = []; world.audit = []; world.autoCount = 0;
+  world.nearest = over.nearest ?? null;
 }
 
 const responder = { id: 5, name: "Batangas Medical Center", type: "hospital", hotline: HOTLINE, sms_number: "+639170000002", distance_km: 2, active: true };
@@ -52,7 +54,7 @@ globalThis.fetch = async (input: string | URL | Request, init?: RequestInit) => 
     world.claimArgs.push(body);
     return world.claim ? reply(world.claim) : reply({ message: "function public.claim_dispatch does not exist", code: "PGRST202" }, 404);
   }
-  if (path === "/rest/v1/rpc/nearest_responders") return reply([responder]);
+  if (path === "/rest/v1/rpc/nearest_responders") return reply(world.nearest ?? [responder]);
   const table = path.replace("/rest/v1/", "");
   const row = (r: Row) => reply(one ? r : [r]);
   switch (table) {
@@ -165,4 +167,30 @@ Deno.test("a failed call marks the claim failed, so it can be retried", async ()
   assertEquals(res.status, 400);
   assertEquals(world.dispatchUpdates.at(-1)?.status, "failed");
   assertEquals(world.twilio.length, 0);
+});
+
+const DEMO_PHONE = "+639170000777";
+const demoPhone = { id: 9, name: "Demo Phone 1", type: "other", hotline: DEMO_PHONE, sms_number: DEMO_PHONE, distance_km: 1, active: true, source: "demo" };
+
+Deno.test("demo run: the nearest demo phone is texted and called on its own number, even for a Moderate crash", async () => {
+  reset({ incident: { camera_id: "DEMO-1202-110920", final_severity: "Moderate" }, nearest: [demoPhone] });
+  const res = await fromTrigger({ action: "auto", incident_id: "INC-1" });
+  assertEquals(res.status, 200);
+  assertEquals(world.twilio.map((t) => t.To), [DEMO_PHONE, DEMO_PHONE]);
+  assert(world.twilio.some((t) => t.Twiml), "called");
+  assert(world.twilio.some((t) => String(t.Body ?? "").startsWith("[TEST - for Demo Phone 1]")), "texted, marked as a test");
+});
+
+Deno.test("demo phone on a real camera (database mix-up): redirected to the test number, never rung directly", async () => {
+  reset({ settings: { test_mode: true }, incident: { camera_id: "CAM-1", final_severity: "Severe" }, nearest: [demoPhone] });
+  await fromTrigger({ action: "auto", incident_id: "INC-1" });
+  assert(world.twilio.length > 0);
+  assert(world.twilio.every((t) => t.To === TEST_NUMBER));
+});
+
+Deno.test("demo run reaching a real responder (database mix-up): only the test number", async () => {
+  reset({ incident: { camera_id: "DEMO-1202-110920", final_severity: "Severe" }, nearest: [{ ...responder, source: "osm" }] });
+  await fromTrigger({ action: "auto", incident_id: "INC-1" });
+  assert(world.twilio.length > 0);
+  assert(world.twilio.every((t) => t.To === TEST_NUMBER));
 });

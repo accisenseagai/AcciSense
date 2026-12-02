@@ -18,6 +18,13 @@ export function forcedTestMode(incident: { is_test?: unknown; camera_id?: unknow
   return incident.is_test === true || String(incident.camera_id ?? "").startsWith("DEMO-");
 }
 
+// Hackathon demo phones (responders with source "demo") are texted and called on their own number, not redirected to
+// the test numbers, but only for a crash on a DEMO- camera. nearest_responders already keeps them apart; this is
+// checked again here so a real incident can never reach a demo phone, whatever the database returns.
+export function demoDirect(cameraId: unknown, responder: { source?: unknown } | null | undefined): boolean {
+  return String(cameraId ?? "").startsWith("DEMO-") && responder?.source === "demo";
+}
+
 // A request_key from the dashboard: one per confirmed click. Anything else is ignored (treated as no key).
 export function requestKey(value: unknown): string | null {
   return typeof value === "string" && /^[A-Za-z0-9-]{8,100}$/.test(value) ? value : null;

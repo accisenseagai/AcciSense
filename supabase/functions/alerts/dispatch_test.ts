@@ -1,7 +1,7 @@
 // deno test supabase/functions/alerts/dispatch_test.ts
 // Pure helpers only: nothing here talks to the database, Twilio or the SMS gateway.
 import { assert, assertEquals, assertFalse } from "jsr:@std/assert@1";
-import { autoDelivered, forcedTestMode, refusal, requestKey, safeEqual } from "./dispatch.ts";
+import { autoDelivered, demoDirect, forcedTestMode, refusal, requestKey, safeEqual } from "./dispatch.ts";
 
 Deno.test("safeEqual: equal secrets match, anything else does not", async () => {
   const secret = "a".repeat(64);
@@ -45,4 +45,13 @@ Deno.test("autoDelivered: failed calls and all-skipped alerts can be retried", (
   assertFalse(autoDelivered({ severe: true, status: "Call failed", results: [{ ok: true }], called: { ok: false } }));
   assertFalse(autoDelivered({ severe: false, status: "Awaiting review", results: [{ ok: false }, { ok: false }] }));
   assertFalse(autoDelivered({ severe: false, status: "Awaiting review", results: [] }));
+});
+
+Deno.test("demoDirect: only a demo responder on a DEMO- camera", () => {
+  assert(demoDirect("DEMO-1202-110920", { source: "demo" }));
+  assertFalse(demoDirect("CAM-010", { source: "demo" }));            // a real crash never reaches a demo phone
+  assertFalse(demoDirect("DEMO-1202-110920", { source: "osm" }));    // a demo run never reaches a real responder directly
+  assertFalse(demoDirect("CAM-DEMO-1", { source: "demo" }));         // prefix only
+  assertFalse(demoDirect(null, { source: "demo" }));
+  assertFalse(demoDirect("DEMO-1", null));
 });
