@@ -126,3 +126,25 @@ mod tests {
         println!("{}", stats());
     }
 }
+
+/// Each camera scanner's own share of this PC, from the usage.json it writes every 5 s into
+/// sjroad_v2/incidents_live/<camera>/ (detect_accidents.py UsageReporter): { "CAM-010": {cpu_percent, ram_mb,
+/// gpu_percent, vram_mb, fps, at}, ... }. Only scanners heard from in the last 30 s, so a stopped camera drops out.
+pub fn camera_usage(incidents_live: &std::path::Path) -> Value {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    let mut out = serde_json::Map::new();
+    let Ok(dirs) = std::fs::read_dir(incidents_live) else { return Value::Object(out) };
+    for dir in dirs.flatten() {
+        let Ok(text) = std::fs::read_to_string(dir.path().join("usage.json")) else { continue };
+        let Ok(mut usage) = serde_json::from_str::<Value>(&text) else { continue };
+        let at = usage["at"].as_f64().unwrap_or(0.0);
+        if now - at > 30.0 {
+            continue;
+        }
+        if let Some(o) = usage.as_object_mut() {
+            o.remove("pid");
+        }
+        out.insert(dir.file_name().to_string_lossy().into_owned(), usage);
+    }
+    Value::Object(out)
+}

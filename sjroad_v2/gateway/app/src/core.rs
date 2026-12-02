@@ -974,7 +974,10 @@ fn sync(db: &Supabase, http: &ureq::Agent, checker: &ureq::Agent, st: &mut State
     st.link_written.retain(|cam, _| sources.contains_key(cam));
 
     // 4. check in, and check the public address when it changes and once a minute
-    let stats = crate::machine::stats();
+    let mut stats = crate::machine::stats();
+    if let Some(sj) = base.parent() {
+        stats["cameras"] = crate::machine::camera_usage(&sj.join("incidents_live")); // per-camera scanner usage
+    }
     let mut checkin = json!({ "stream_gateway_seen_at": now_iso(), "stream_gateway_stats": stats.clone() });
     let mut row = json!({ "seen_at": now_iso(), "stats": stats, "platform": PLATFORM });
     let last_url = st.public_check.as_ref().and_then(|c| c["url"].as_str()).map(String::from);

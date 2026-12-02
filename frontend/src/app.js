@@ -527,8 +527,39 @@
     return `<section class="panel server-card ${fresh ? "" : "is-stale"}" aria-label="${escapeHtml(server.name)}">
       <div class="panel-header"><div class="panel-title-wrap"><span class="panel-title-icon blue-icon">${icon(server.glyph, 17)}</span><div><h2>${escapeHtml(server.name)}</h2><p>${escapeHtml(server.role)}</p></div></div><span class="integration-state"><i class="status-dot ${dot}"></i>${text}</span></div>
       <div class="system-meters">${meters.map(([label, value, note]) => `<div class="system-meter tone-${tone(value)}" role="meter" aria-label="${label}: ${escapeHtml(note)}" aria-valuemin="0" aria-valuemax="100" ${value != null ? `aria-valuenow="${value}"` : ""}><div class="system-meter-top"><span>${label}</span><strong>${value != null ? `${value}%` : "—"}</strong></div><span class="system-meter-bar"><i style="--share:${value ?? 0}%"></i></span><small title="${escapeHtml(note)}">${escapeHtml(note)}</small></div>`).join("")}</div>
+      ${cameraUsage(st)}
       <div class="panel-foot"><span>${at ? `Last report ${escapeHtml(when)}${fresh ? ` · ${age < 5 ? "just now" : `${age} s ago`}` : ""}` : "It reports here every 10 seconds while it runs."}</span></div>
     </section>`;
+  }
+  // Each camera scanner's own share of this PC (the gateway sends what every detect_accidents.py measures of itself).
+  // One row per camera on a shared 0-100% scale: CPU and GPU as reported, RAM and VRAM as a share of the PC's total.
+  function cameraUsage(st) {
+    const rows = Object.entries(st?.cameras || {}).sort(([a], [b]) => a.localeCompare(b));
+    if (!rows.length) return "";
+    const share = (mb, total) => (mb != null && total ? Math.min(100, (mb / total) * 100) : null);
+    const gb = (mb) => (mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`);
+    const cols = [
+      ["CPU", (u) => u.cpu_percent, (u) => `${Math.round(u.cpu_percent)}%`],
+      ["RAM", (u) => share(u.ram_mb, st.ram?.total_mb), (u) => gb(u.ram_mb)],
+      ["GPU", (u) => u.gpu_percent, (u) => `${Math.round(u.gpu_percent)}%`],
+      ["VRAM", (u) => share(u.vram_mb, st.gpu?.total_mb), (u) => gb(u.vram_mb)]
+    ];
+    const sum = (key) => rows.reduce((t, [, u]) => t + (Number(u[key]) || 0), 0);
+    const total = { cpu_percent: sum("cpu_percent"), ram_mb: sum("ram_mb"), gpu_percent: sum("gpu_percent"), vram_mb: sum("vram_mb") };
+    const name = (id) => getCamera(id)?.name || id;
+    const cell = (u, [label, value, text], camLabel) => {
+      const v = u[{ CPU: "cpu_percent", RAM: "ram_mb", GPU: "gpu_percent", VRAM: "vram_mb" }[label]] == null ? null : value(u);
+      const shown = v == null ? "—" : text(u);
+      const tip = v == null ? `${camLabel} ${label}: not measured` : `${camLabel} ${label}: ${shown}${label === "RAM" || label === "VRAM" ? ` (${Math.round(v)}% of the PC)` : " of the PC"}`;
+      return `<div class="cam-usage-cell" data-label="${label}" role="img" aria-label="${escapeHtml(tip)}" title="${escapeHtml(tip)}"><span class="cam-usage-bar"><i style="--share:${v == null ? 0 : Math.max(v, 1.5).toFixed(1)}%"></i></span><span class="cam-usage-value">${shown}</span></div>`;
+    };
+    const row = (id, u, label, cls = "") => `<div class="cam-usage-row ${cls}" role="row"><div class="cam-usage-name" role="rowheader"><strong>${escapeHtml(label)}</strong>${u.fps != null ? `<small>${u.fps} fps</small>` : ""}</div>${cols.map((c) => cell(u, c, label)).join("")}</div>`;
+    return `<div class="cam-usage" role="table" aria-label="Usage by camera">
+      <div class="cam-usage-head" role="row"><span role="columnheader">Usage by camera</span>${cols.map(([l]) => `<span role="columnheader">${l}</span>`).join("")}</div>
+      ${rows.map(([id, u]) => row(id, u, `${id} · ${name(id)}`)).join("")}
+      ${rows.length > 1 ? row("", total, "All cameras", "is-total") : ""}
+      <p class="cam-usage-note">Each camera's accident scanner, as a share of this PC. VRAM is what the AI model holds; the rest of the bars above is the gateway, the browser and other apps.</p>
+    </div>`;
   }
   function serverList() {
     if (!isLive() || !state.alertSettings) return `<div class="empty-state"><span class="empty-icon">${icon("monitor", 20)}</span><strong>No servers to show</strong><small>Sign in to the live workspace: servers report their usage there.</small></div>`;

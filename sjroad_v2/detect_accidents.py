@@ -1497,6 +1497,77 @@ EVENT_RE = re.compile(r"\[(\w+)\]\s+(-?[\d.]+)s\s+(.*)")
 SEV_COLOR = {0: (0, 220, 0), 1: (0, 230, 255), 2: (0, 140, 255), 3: (0, 0, 255), 4: (200, 0, 200)}   # BGR
 
 
+class UsageReporter:
+    """This scanner's share of the PC, written to <incidents>/usage.json every few seconds for the gateway, which
+    sends it to the dashboard's System status page: CPU and RAM of this process and its ffmpeg children (psutil),
+    its GPU share (nvidia-smi pmon, summed over the same processes), the VRAM PyTorch holds, and frames per second.
+    Anything it cannot read is null; without psutil it writes nothing."""
+
+    def __init__(self, folder, st):
+        try:
+            import psutil
+        except ImportError:
+            return
+        self.psutil, self.path, self.st = psutil, Path(folder) / "usage.json", st
+        self.me, self.cores = psutil.Process(), psutil.cpu_count() or 1
+        self.gpu_pct, self.gpu_at = None, 0.0
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _procs(self):
+        try:
+            return [self.me] + self.me.children(recursive=True)
+        except self.psutil.Error:
+            return [self.me]
+
+    def _gpu(self, pids):
+        """Summed SM use of these processes over one nvidia-smi sample (None without an NVIDIA GPU)."""
+        if not shutil.which("nvidia-smi"):
+            return None
+        try:
+            out = subprocess.run(["nvidia-smi", "pmon", "-c", "1", "-s", "u"], capture_output=True, text=True, timeout=10,
+                                 creationflags=0x08000000 if os.name == "nt" else 0).stdout
+        except (OSError, subprocess.SubprocessError):
+            return None
+        total = 0.0
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) > 3 and parts[1].isdigit() and int(parts[1]) in pids:
+                total += float(parts[3]) if parts[3].replace(".", "", 1).isdigit() else 0.0
+        return round(min(total, 100.0), 1)
+
+    def _run(self):
+        for p in self._procs():
+            try:
+                p.cpu_percent(None)   # the first call only starts the measurement
+            except self.psutil.Error:
+                pass
+        frames0, t0 = self.st["frames"], time.time()
+        while True:
+            time.sleep(5)
+            procs, cpu, ram = self._procs(), 0.0, 0
+            for p in procs:
+                try:
+                    cpu += p.cpu_percent(None)
+                    ram += p.memory_info().rss
+                except self.psutil.Error:
+                    pass
+            now = time.time()
+            if now - self.gpu_at >= 10:
+                self.gpu_pct, self.gpu_at = self._gpu({p.pid for p in procs}), now
+            torch = sys.modules.get("torch")
+            vram = round(torch.cuda.memory_reserved() / 2**20) if torch is not None and torch.cuda.is_available() else None
+            fps = (self.st["frames"] - frames0) / max(now - t0, 1e-6)
+            frames0, t0 = self.st["frames"], now
+            usage = {"at": now, "pid": self.me.pid, "cpu_percent": round(cpu / self.cores, 1), "ram_mb": round(ram / 2**20),
+                     "gpu_percent": self.gpu_pct, "vram_mb": vram, "fps": round(fps, 1)}
+            try:
+                tmp = self.path.with_suffix(".tmp")
+                tmp.write_text(json.dumps(usage), encoding="utf-8")
+                os.replace(tmp, self.path)
+            except OSError:
+                pass
+
+
 def main():
     global DAMAGE_CONF_MIN, VERIFY_S, DET_SIDE
     ap = argparse.ArgumentParser()
@@ -1606,6 +1677,9 @@ def main():
     st = dict(frames=0, no_veh=0, veh_sum=0, veh_max=0, shake=0, dark=0, blur=0, touching=0, best=0.0, alerts=0, cuts=0, resets=0)
     numbered, prev_cond = False, {}
     inc_dir = Path(args.incidents) if args.incidents else None
+    if inc_dir:
+        inc_dir.mkdir(parents=True, exist_ok=True)
+        UsageReporter(inc_dir, st)
     src_name = str(clean_source(args.source))
     last_frame = [time.time()]
     if not is_file:
