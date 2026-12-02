@@ -211,7 +211,8 @@ EDGE_FRAC = 0.005      # a box this close to the picture's border is cut off by 
                        # HIST_SECONDS before the contact (cars driving in at the bottom of a freeway camera). Skipping
                        # such vehicles altogether was tried: it lost test_video_4 and 7, where a crash car is at the border
 DET_SIDE = 640         # the detector's input size (--imgsz): the frame is shrunk so its long side is this many pixels
-MIN_DET_PX = 18        # a vehicle smaller than this IN THAT shrunken picture cannot be judged: the box wobbles by 2-3 px
+DRAW_HOLD_S = 0.5      # AI view only: a box the tracker missed for a moment stays drawn this long (no blinking labels)
+MIN_DET_PX = 18       # a vehicle smaller than this IN THAT shrunken picture cannot be judged: the box wobbles by 2-3 px
                        # whatever its size, which for a 12 px car reads as jumping a quarter of its length per frame.
                        # Smallest vehicle in a real crash of the test clips: 27 px; distant-freeway false alarm: 12 px
 NEW_CONTACT_S = 1.0    # contact is a fresh collision only within this long of the vehicles first touching
@@ -1817,6 +1818,7 @@ def main():
     flag_box, flag_until, sev_level, flag_why = None, -1.0, 0, []
     st = dict(frames=0, no_veh=0, veh_sum=0, veh_max=0, shake=0, dark=0, blur=0, touching=0, best=0.0, alerts=0, cuts=0, resets=0)
     numbered, prev_cond = False, {}
+    drawn = {}      # ("v", vehicle id) / ("p", person id) -> what was last drawn for it, held DRAW_HOLD_S (drawing only)
     inc_dir = Path(args.incidents) if args.incidents else None
     if inc_dir:
         inc_dir.mkdir(parents=True, exist_ok=True)
@@ -1951,14 +1953,19 @@ def main():
         for x1, y1, x2, y2, tid, _c, cls in dets if draw else ():
             cid = engine.canon(tid)
             dmg = engine.tracks[cid].dmg if cid in engine.tracks else 0
-            cv2.rectangle(frame, (int(x1), int(y1)), (int(x2), int(y2)), SEV_COLOR[dmg], 2)
             kind = names.get(int(cls), "")
             kind = "rider" if int(cls) == RIDER_CLS else kind     # people are tracked only as motorcycle riders
             label = f"{kind} #{cid}".strip() + (f" {SEVERITY_NAMES[dmg].lower()} damage" if dmg else "")
-            cv2.putText(frame, label, (int(x1), int(y1) - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 220, 0), 2)
-        for x1, y1, x2, y2, *_ in engine.walkers if draw else ():   # people on foot: a thin box, never part of crash scoring
-            cv2.rectangle(frame, (int(x1), int(y1)), (int(x2), int(y2)), (255, 200, 0), 1)
-            cv2.putText(frame, "person", (int(x1), int(y1) - 4), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 200, 0), 1)
+            drawn[("v", cid)] = (ts, (x1, y1, x2, y2), label, SEV_COLOR[dmg], (0, 220, 0), 2, 0.6)
+        for x1, y1, x2, y2, tid, *_ in engine.walkers if draw else ():   # people on foot: a thin box, never part of crash scoring
+            drawn[("p", int(tid))] = (ts, (x1, y1, x2, y2), "person", (255, 200, 0), (255, 200, 0), 1, 0.5)
+        # Drawing only: a box the tracker missed for a frame or two stays up DRAW_HOLD_S, so labels do not blink.
+        for key, (seen, (x1, y1, x2, y2), label, box_color, text_color, width, scale) in list(drawn.items()):
+            if ts - seen > DRAW_HOLD_S or ts < seen:      # gone (or the clip restarted): drop it
+                del drawn[key]
+                continue
+            cv2.rectangle(frame, (int(x1), int(y1)), (int(x2), int(y2)), box_color, width)
+            cv2.putText(frame, label, (int(x1), int(y1) - 5), cv2.FONT_HERSHEY_SIMPLEX, scale, text_color, width)
         for s in engine.sites if draw else ():          # what the damage model keeps seeing at one spot
             if len(s["hits"]) >= DMG_MIN_SCANS and s["level"]:   # only a damage level, not an unconfirmed "accident?" guess
                 x1, y1, x2, y2 = (int(v) for v in s["box"])
