@@ -1872,7 +1872,8 @@
       ${twilioTestRow(s)}</section>`;
     const phones = demoPhoneSlots();
     const lastRun = (state.demoRuns || [])[0];
-    const rank = (state.demoRank || []).map((r, i) => `<li class="demo-run"><div><strong>${i + 1}. ${escapeHtml(r.name)}</strong><small>${escapeHtml(r.hotline || r.sms_number || "")} · ${r.straight_km.toFixed(1)} km away${r.by_road ? ` · ${r.distance_km.toFixed(1)} km by road, ${Math.round(r.duration_min)} min` : " · road distance not computed"}</small></div>${i === 0 ? `<span class="pill pill-ok">Alerted first</span>` : "<span></span>"}<span></span></li>`).join("");
+    const radiusKm = Number(state.alertSettings?.responder_radius_km) || 15;   // the alert skips responders beyond this
+    const rank = (state.demoRank || []).map((r, i) => `<li class="demo-run"><div><strong>${i + 1}. ${escapeHtml(r.name)}</strong><small>${escapeHtml(r.hotline || r.sms_number || "")} · ${r.straight_km.toFixed(1)} km away${r.by_road ? ` · ${r.distance_km.toFixed(1)} km by road, ${Math.round(r.duration_min)} min` : " · road distance not computed"}</small></div>${r.distance_km > radiusKm ? `<span class="pill pill-warn">Too far: ${radiusKm} km limit</span>` : i === 0 ? `<span class="pill pill-ok">Alerted first</span>` : "<span></span>"}<span></span></li>`).join("");
     const sends = (state.demoSends || []).map((n) => `<li class="demo-run"><div><strong>${n.channel === "sms" ? "SMS" : "Call"} to ${escapeHtml(n.recipient_name || "")}</strong><small>${escapeHtml(n.to_number || "no number")} · ${escapeHtml(new Date(n.created_at).toLocaleTimeString())}${n.error ? ` · ${escapeHtml(n.error)}` : ""}</small></div><span class="pill ${n.status === "failed" ? "pill-bad" : n.status === "skipped" ? "pill-warn" : "pill-ok"}">${escapeHtml(n.status)}</span><span></span></li>`).join("");
     const phoneCard = `<section class="panel settings-card hack-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("users", 17)}</span><div><h2>Demo phones (nearest responder test)</h2><p>Three phones in the room play responders. Each AI run places Phone 1, 2 and 3 at 1, 2 and 3 km from the demo camera, then the system's nearest-responder check ranks them. When the AI detects the crash, the nearest one (Phone 1) gets the alert text and an automated call. Demo phones are only ever reached by demo cameras, never by real ones.</p></div></div>
       <form id="demo-phones-form" class="ops-form">
@@ -2427,17 +2428,20 @@
     }
     if (form.id === "demo-phones-form") {
       const typed = [1, 2, 3].map((n) => f[`phone${n}`].value.trim());
-      const spot = state.cameras.find((c) => !c.id.startsWith("DEMO-") && c.lat != null);   // placeholder spot until the next AI run moves them
+      // placed 1 / 2 / 3 km from the latest AI run's camera, so the ranking shown is right at once (each new run moves them again)
+      const runCam = state.cameras.find((c) => c.id === state.demoRuns?.[0]?.camera_id && c.lat != null);
+      const spot = runCam || state.cameras.find((c) => !c.id.startsWith("DEMO-") && c.lat != null);
       return demoTask("Saving the demo phones…", async () => {
         const numbers = typed.map((v, i) => (v ? phonesOrThrow(v, `Phone ${i + 1}`)[0] : null));   // all checked before anything is written
         for (const [i, p] of demoPhoneSlots().entries()) {
           const n = numbers[i];
           if (!n) { if (p?.active) await window.ACCISENSE_DATA.write("PATCH", "responders", `?id=eq.${p.id}`, { active: false }, "return=minimal"); continue; }
-          const row = { hotline: n, sms_number: n, active: true, updated_at: new Date().toISOString() };
+          const row = { hotline: n, sms_number: n, active: true, updated_at: new Date().toISOString(),
+                        ...(spot ? { lat: spot.lat + (i + 1) / KM_PER_DEG_LAT, lng: spot.lng } : {}) };
           if (p) await window.ACCISENSE_DATA.write("PATCH", "responders", `?id=eq.${p.id}`, row, "return=minimal");
-          else await window.ACCISENSE_DATA.write("POST", "responders", "", { ...row, name: `Demo Phone ${i + 1}`, type: "other", source: "demo",
-            address: "Hackathon demo phone", lat: spot ? spot.lat + (i + 1) / KM_PER_DEG_LAT : null, lng: spot ? spot.lng : null }, "return=minimal");
+          else await window.ACCISENSE_DATA.write("POST", "responders", "", { ...row, name: `Demo Phone ${i + 1}`, type: "other", source: "demo", address: "Hackathon demo phone" }, "return=minimal");
         }
+        if (runCam) await window.ACCISENSE_DATA.alerts({ action: "routes", camera_ids: [runCam.id] }).catch(() => {});
       }, "Demo phones saved");
     }
     if (form.id === "demo-upload-form") {
