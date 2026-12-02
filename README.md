@@ -1,6 +1,6 @@
 # AcciSense
 
-AcciSense watches existing road CCTV cameras, detects vehicle accidents, and puts each one in front of an operator with a video clip, its severity and the nearest emergency responder.
+AcciSense monitors existing road CCTV cameras, detects vehicle collisions using AI, assesses their severity, and presents detected incidents to operators with video footage and relevant details, while notifying authorized emergency responders through automated alerts and calls.
 
 | Folder | What it is | Where it runs |
 |---|---|---|
