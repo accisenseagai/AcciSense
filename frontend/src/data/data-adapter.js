@@ -319,7 +319,7 @@
       select(t.incidents, "&archived_at=is.null&order=id.desc&limit=500"),   // archived: kept in the table, not shown
       select(t.cameras, "&removed_at=is.null&order=id.asc"),   // deleted cameras stay in the table for incident history
       optional(select(t.runs, "&order=finished.desc&limit=50")),
-      optional(select(t.events, "&limit=1000"))
+      optional(select(t.events, "&order=id.desc&limit=1000"))   // newest first: the table keeps every note
     ]);
     return {
       incidents: await signMedia(incidents.map(normalizeIncident)),

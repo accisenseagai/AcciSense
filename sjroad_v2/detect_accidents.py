@@ -879,7 +879,8 @@ class AccidentEngine:
         moving = float((np.abs(now[spot] - ago[spot]) > STRAND_GRAY).mean())
         speed = float(np.linalg.norm(v))
         if hit:
-            if diff < STRAND_HIT_DIFF or not self._claim(box, (tr.id,), t):
+            # same picture guards as the plain stranded case below: glare, night or a crowd changes the spot too
+            if diff < STRAND_HIT_DIFF or self._picture_untrusted() or self.crowded or not self._claim(box, (tr.id,), t):
                 return []
             reasons = [f"#{tr.id} vanished while touching a standing vehicle", f"no vehicle is recognised there any more, but "
                        f"{diff:.0%} of the spot looks different from before it came",
@@ -1750,7 +1751,7 @@ def main():
     log("detect_accidents v7 (vehicle-motion logic + trained damage model + scene-cut reset + incident log)")
 
     # Video files: use video time (frame/fps) so results don't depend on how fast your PC runs.
-    is_file = isinstance(source, str) and not source.lower().startswith(("rtsp://", "rtmp://", "http"))
+    is_file = isinstance(source, str) and "://" not in source   # rtsps://, udp://, srt:// are streams too
     vid_fps = 25.0
     if is_file:
         cap = cv2.VideoCapture(source)

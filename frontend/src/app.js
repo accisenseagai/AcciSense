@@ -326,8 +326,9 @@
     return `<option value="">${escapeHtml(placeholder)}</option>${state.locations.map((location) => `<option value="${escapeHtml(location.name)}">${escapeHtml(location.name)}</option>`).join("")}`;
   }
 
-  function severityPill(severity) { return `<span class="severity-pill severity-${String(severity).toLowerCase()}"><i></i>${escapeHtml(severity)}</span>`; }
-  function statusPill(status) { return `<span class="status-pill status-${String(status).toLowerCase().replace(/\s+/g, "-")}"><i></i>${escapeHtml(status)}</span>`; }
+  const classPart = (v) => String(v).toLowerCase().replace(/\s+/g, "-").replace(/[^a-z0-9-]/g, "");   // DB text inside class="": never a quote
+  function severityPill(severity) { return `<span class="severity-pill severity-${classPart(severity)}"><i></i>${escapeHtml(severity)}</span>`; }
+  function statusPill(status) { return `<span class="status-pill status-${classPart(status)}"><i></i>${escapeHtml(status)}</span>`; }
   function cameraCard(camera) {
     return `<button class="camera-preview-card" data-action="open-camera" data-camera="${escapeHtml(camera.id)}" aria-label="Open ${escapeHtml(camera.name)} camera">
       ${streamSurface(camera, true)}
@@ -408,7 +409,7 @@
   const EVENT_KIND = { verified: "incident", damage: "incident", solo: "incident", stranded: "incident", rejected: "system", merged: "relayed", relink: "camera" };
   function activityItems() {
     if (!isLive()) return MOCKS.activity;
-    return state.events.filter((e) => e.event !== "relink").slice(-4).reverse()
+    return state.events.filter((e) => e.event !== "relink").slice(0, 4)
       .map((e) => ({ kind: EVENT_KIND[e.event] || "system", text: `${titleCase(String(e.event).replace(/_/g, " "))}: ${e.detail}`, time: eventWhere(e) }));
   }
   // "CAM-009 · 4:02:31 PM" for the live scanner (its source is the gateway's stream address, t is clock time);
@@ -431,7 +432,7 @@
   };
   function activityRows() {
     if (!isLive()) return MOCKS.activity.map((a) => ({ kind: a.kind, title: a.text, detail: "", where: a.time, incident: null }));
-    return state.events.slice().reverse().map((e) => {
+    return state.events.map((e) => {
       const kind = e.event === "rejected" ? "rejected" : EVENT_KIND[e.event] || "system";
       const incident = e.t == null ? null : state.incidents.find((i) => i.detection?.source === e.source && i.detection?.tEvent != null && Math.abs(i.detection.tEvent - e.t) <= 10) || null;
       return { kind, title: titleCase(String(e.event).replace(/_/g, " ")), detail: e.detail, where: eventWhere(e), incident };
@@ -2559,6 +2560,7 @@
       const spot = runCam || state.cameras.find((c) => !c.id.startsWith("DEMO-") && c.lat != null);
       return demoTask("Saving the demo phones…", async () => {
         const numbers = typed.map((v, i) => (v ? phonesOrThrow(v, `Phone ${i + 1}`)[0] : null));   // all checked before anything is written
+        if (!spot && numbers.some((n, i) => n && !demoPhoneSlots()[i])) throw new Error("Add a camera with a map location first: new demo phones are placed near it");   // responders.lat/lng are not null
         for (const [i, p] of demoPhoneSlots().entries()) {
           const n = numbers[i];
           if (!n) { if (p?.active) await window.ACCISENSE_DATA.write("PATCH", "responders", `?id=eq.${p.id}`, { active: false }, "return=minimal"); continue; }

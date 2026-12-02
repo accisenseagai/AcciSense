@@ -147,6 +147,7 @@ function describe(i: Record<string, any>, camera: Record<string, any> | null) {
 const CLIP_LINK_DAYS = 7;   // responders open the clip from the SMS without an account: a signed link, valid a week
 async function clipLink(ref: string | null) {
   if (!ref) return null;
+  if (/^https:\/\//.test(String(ref))) return String(ref);   // already a public link (Pitch day's bundled clip), not a bucket path
   const path = String(ref).replace(/^clips\//, "");
   const { data } = await db.storage.from("clips").createSignedUrl(path, CLIP_LINK_DAYS * 86400);
   return data?.signedUrl ?? null;
