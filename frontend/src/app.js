@@ -175,6 +175,13 @@
   const streamFor = (camera) => (state.clipView === "ai" && camera.streamAiUrl ? camera.streamAiUrl : camera.streamUrl);
   const ZOOM_KEYS = /Mac|iPhone|iPad/.test(navigator.userAgentData?.platform || navigator.platform || "") ? "⌘" : "Ctrl";
   const isDemoFeed = (url) => /\/assets\/demo\//.test(url || "");
+  // A camera this PC's gateway streams (its address is on a gateway) is scanned there: until the scanner has loaded and
+  // publishes its AI view, the camera has no stream_ai_url, so the AI vision is still starting up.
+  function aiStarting(camera) {
+    if (!isLive() || camera.status !== "live" || camera.streamAiUrl || !camera.streamUrl || isDemoFeed(camera.streamUrl)) return false;
+    const bases = [...state.gateways.map((g) => g.url), state.alertSettings?.stream_gateway_url].filter(Boolean).map((u) => u.replace(/\/+$/, "") + "/");
+    return bases.some((base) => camera.streamUrl.startsWith(base));
+  }
   function streamSurface(camera, compact = false) {
     const url = isLive() ? streamFor(camera) : "";
     const demoStarting = camera.status === "maintenance" && camera.id.startsWith("DEMO-");
@@ -182,7 +189,7 @@
       : isLive() ? "No stream address yet" : "Stream source not configured";
     const hint = compact || url ? "" : demoStarting ? "The video starts with the AI view once the scanner on the laptop is ready (about 10 seconds)." : isLive() ? (can("admin") ? "Add the camera's HLS or MJPEG address in its camera settings." : "An admin adds the stream address in camera settings.")
       : "Video sources can be attached through the frontend stream adapter.";
-    return `<div class="stream-surface ${compact ? "compact-stream" : ""}" data-camera-id="${escapeHtml(camera.id)}"${url ? ` data-stream="${escapeHtml(url)}"` : ""}${url && camera.streamAiUrl ? ` data-stream-raw="${escapeHtml(camera.streamUrl)}" data-stream-ai="${escapeHtml(camera.streamAiUrl)}"` : ""}><video ${compact ? "" : 'id="camera-video"'} class="stream-video" data-camera-id="${escapeHtml(camera.id)}" muted playsinline crossorigin="anonymous"></video><div class="stream-empty">${icon("camera", compact ? 18 : 24)}<strong>${reason}</strong>${hint ? `<small>${hint}</small>` : ""}</div><span class="stream-status ${camera.status}"><i></i>${escapeHtml(cameraState(camera))}</span>${url && isDemoFeed(url) ? `<span class="stream-demo" title="This camera plays a recorded test clip on a loop">Test clip</span>` : ""}${url && camera.streamAiUrl && !isDemoFeed(camera.streamAiUrl) ? `<span class="stream-scan" title="The accident scanner is watching this camera live (its AI view is being published)"><i></i>AI scanning</span>` : ""}${url && camera.streamAiUrl && !compact ? viewSwitch(true) : ""}</div>`;
+    return `<div class="stream-surface ${compact ? "compact-stream" : ""}" data-camera-id="${escapeHtml(camera.id)}"${url ? ` data-stream="${escapeHtml(url)}"` : ""}${url && camera.streamAiUrl ? ` data-stream-raw="${escapeHtml(camera.streamUrl)}" data-stream-ai="${escapeHtml(camera.streamAiUrl)}"` : ""}><video ${compact ? "" : 'id="camera-video"'} class="stream-video" data-camera-id="${escapeHtml(camera.id)}" muted playsinline crossorigin="anonymous"></video><div class="stream-empty">${icon("camera", compact ? 18 : 24)}<strong>${reason}</strong>${hint ? `<small>${hint}</small>` : ""}</div><span class="stream-status ${camera.status}"><i></i>${escapeHtml(cameraState(camera))}</span>${url && isDemoFeed(url) ? `<span class="stream-demo" title="This camera plays a recorded test clip on a loop">Test clip</span>` : ""}${url && camera.streamAiUrl && !isDemoFeed(camera.streamAiUrl) ? `<span class="stream-scan" title="The accident scanner is watching this camera live (its AI view is being published)"><i></i>AI scanning</span>` : ""}${url && aiStarting(camera) ? `<span class="stream-scan is-starting" title="The accident scanner is loading for this camera; its AI view appears in a few seconds"><i></i>AI vision starting…</span>` : ""}${url && camera.streamAiUrl && !compact ? viewSwitch(true) : url && !compact && aiStarting(camera) ? viewSwitch(false, true) : ""}</div>`;
   }
 
   const THEMES = [["light", "sun", "Light"], ["system", "monitor", "System"], ["dark", "moon", "Dark"]];
@@ -570,6 +577,12 @@
     return `${pageHeading("System status", action)}<p class="page-lead">Usage of the computers AcciSense runs on. Bars turn amber at 70% and red at 90%.</p><div class="server-list" id="server-list">${serverList()}</div>`;
   }
   let statsTimer = null;
+  let aiStartTimer = null;
+  async function pollAiStart() {   // a redraw schedules the next look itself; an unchanged load does not, so this does
+    await loadLiveData();
+    clearTimeout(aiStartTimer);
+    if (state.cameras.some(aiStarting)) aiStartTimer = setTimeout(pollAiStart, 5000);
+  }
   async function refreshSystem() {
     if (!isLive() || !state.alertSettings) return;
     try {
@@ -1919,7 +1932,9 @@
     if (isLive()) attachStreams();
     if (state.page === "footage") { applyZoom(); syncRecordButton(); }
     if (state.page === "footage") startPings(); else stopPings();
-    if (state.page === "system" || state.page === "footage") startStats(); else stopStats();   // footage shows the camera's scanner usage
+    if (state.page === "system" || state.page === "footage") startStats(); else stopStats();
+    clearTimeout(aiStartTimer);   // a camera's AI vision is starting: look again in 5 s, so it shows as soon as it is up
+    if (state.cameras.some(aiStarting)) aiStartTimer = setTimeout(pollAiStart, 5000);   // footage shows the camera's scanner usage
     if (state.page === "training") { if (!training.loaded && !training.loading) loadTrainingItems(); attachTrainingClip(); }
     if (state.page === "settings") applyResponderFilter();
     placeSegments();
@@ -2050,9 +2065,9 @@
   const clipSrc = (incident) => (state.clipView === "ai" && incident.clipAiUrl ? incident.clipAiUrl : incident.clipUrl);
   const clipData = (incident) => `data-clip-raw="${escapeHtml(incident.clipUrl)}" data-clip-ai="${escapeHtml(incident.clipAiUrl || "")}"`;
   const clipViewSwitch = (incident) => viewSwitch(Boolean(incident.clipAiUrl));
-  function viewSwitch(ai) {
+  function viewSwitch(ai, starting = false) {
     const view = ai ? state.clipView : "raw";
-    return `<div class="clip-view-switch" role="group" aria-label="Video view"><button type="button" class="${view === "raw" ? "on" : ""}" data-action="clip-view" data-view="raw" aria-pressed="${view === "raw"}">${icon("camera", 13)} Camera</button><button type="button" class="${view === "ai" ? "on" : ""}" data-action="clip-view" data-view="ai" aria-pressed="${view === "ai"}" ${ai ? "" : 'disabled title="No AI-vision video for this alert: it was recorded before the detector saved one"'}>${icon("spark", 13)} AI vision</button></div>`;
+    return `<div class="clip-view-switch" role="group" aria-label="Video view"><button type="button" class="${view === "raw" ? "on" : ""}" data-action="clip-view" data-view="raw" aria-pressed="${view === "raw"}">${icon("camera", 13)} Camera</button><button type="button" class="${view === "ai" ? "on" : ""}" data-action="clip-view" data-view="ai" aria-pressed="${view === "ai"}" ${ai ? "" : starting ? 'disabled title="The accident scanner is starting up: the AI view appears in a few seconds"' : 'disabled title="No AI-vision video for this alert: it was recorded before the detector saved one"'}>${icon("spark", 13)} ${starting ? "AI vision starting…" : "AI vision"}</button></div>`;
   }
   // Swap every clip on screen to the chosen view, at the same moment and play state.
   function applyClipView() {
