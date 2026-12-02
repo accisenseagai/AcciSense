@@ -3829,7 +3829,7 @@ Their current password keeps working until they use the link.`)) staffAction({ a
       staffAction({ action: "invite-staff", full_name: f.full_name.value.trim(), email: f.email.value.trim(), role: f.role.value, origin: location.origin }, "Account created");
       return;
     }
-    if (event.target.matches("#signin-form, #alert-settings-form, #messaging-form, #camera-locations-form, #responder-add-form, #demo-upload-form, #demo-run-form, form[data-responder-id]")) {
+    if (event.target.matches("#signin-form, #alert-settings-form, #messaging-form, #camera-locations-form, #responder-add-form, #demo-upload-form, #demo-run-form, #demo-phones-form, form[data-responder-id]")) {
       event.preventDefault();
       handleOpsSubmit(event.target);
       return;
