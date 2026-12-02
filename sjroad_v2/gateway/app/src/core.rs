@@ -740,6 +740,7 @@ pub struct Pass {
     pub sources: BTreeMap<String, Value>,
     pub streams: BTreeMap<String, String>,
     pub up: BTreeMap<String, bool>,
+    pub peds: BTreeSet<String>, // cameras whose scanner also watches for vehicles hitting pedestrians
 }
 
 impl Pass {
@@ -842,6 +843,14 @@ fn sync(db: &Supabase, http: &ureq::Agent, checker: &ureq::Agent, st: &mut State
             None => me.primary, // cameras assigned to no gateway go to the primary one
         })
         .filter_map(|c| Some((c["id"].as_str()?.to_string(), c)))
+        .collect();
+    // the camera setting "also watch for pedestrians": its own query, so a database without that column yet (or an
+    // error reading it) only means "off for every camera" and never stops the cameras from streaming
+    let peds: BTreeSet<String> = db
+        .get("cameras", "select=id&detect_pedestrians=is.true&removed_at=is.null")
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|c| c["id"].as_str().map(String::from))
         .collect();
     let sources: BTreeMap<String, Value> = db
         .get("camera_sources", "select=camera_id,rtsp_url,rtsp_tcp")?
@@ -1008,7 +1017,7 @@ fn sync(db: &Supabase, http: &ureq::Agent, checker: &ureq::Agent, st: &mut State
         Some(c) => step(hub, ADDRESS, St::Failed, &format!("{gateway}: {}", c["error"].as_str().unwrap_or("not reachable")), None),
         None => {}
     }
-    Ok(Pass { cameras, sources, streams: st.streams.clone(), up })
+    Ok(Pass { cameras, sources, streams: st.streams.clone(), up, peds })
 }
 
 // ---------------------------------------------------------------- this gateway in the dashboard

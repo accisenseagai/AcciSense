@@ -452,6 +452,67 @@ FALSE_CASES = [
 # ---------------------------------------------------------------------------------------------------------------
 # scene monitor checks
 # ---------------------------------------------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------------------------------------------
+# pedestrians (camera setting "pedestrians": true). A person box is (x, y, w, h, conf, 0): class 0 = COCO person
+# ---------------------------------------------------------------------------------------------------------------
+WALKER, LYING = (20, 50), (50, 20)
+PEDS = {"pedestrians": True}
+
+
+def p_hit_stop():
+    """car at 3 lengths/s hits a person standing on the road, stops hard; the person falls and lies there"""
+    def car(k): return (min(12 * k, 320), 110, *CAR)
+    def person(k): return (400, 120, *WALKER, 0.8, 0) if k <= 27 else (405, 150, *LYING, 0.7, 0)
+    return build([(car, 1), (person, 50)])
+
+
+def p_hit_run():
+    """car hits a person and drives on; the person is thrown forward, then lies on the road"""
+    def car(k): return (12 * k, 110, *CAR)
+    def person(k):
+        if k <= 26: return (400, 120, *WALKER, 0.8, 0)
+        if k <= 34: return (400 + 8 * (k - 26), 125 + 3 * (k - 26), 30, 40, 0.6, 0)
+        return (470, 150, *LYING, 0.7, 0)
+    return build([(car, 1), (person, 50)])
+
+
+def p_brake_for_walker():
+    """a car brakes hard for a person crossing; the person walks on, upright"""
+    def car(k): return (min(12 * k, 300), 110, *CAR)
+    def person(k): return (395, 180 - 1.5 * k, *WALKER, 0.8, 0)
+    return build([(car, 1), (person, 50)])
+
+
+def p_passes_in_front():
+    """a car drives past in front of a person standing further back (their feet are well above the car's bottom)"""
+    def car(k): return (12 * k, 110, *CAR)
+    def person(k): return (400, 60, *WALKER, 0.8, 0)
+    return build([(car, 1), (person, 50)])
+
+
+def p_boards_jeepney():
+    """a jeepney slows to a stop next to a person, who then steps in and is not seen again"""
+    def jeep(k): return (min(8 * k, 300), 100, 160, 70)
+    def person(k): return (440, 120, *WALKER, 0.8, 0) if k <= 60 else None
+    return build([(jeep, 1), (person, 50)])
+
+
+def p_sitting_kerb():
+    """a person already sitting low on the kerb; a car drives close past"""
+    def car(k): return (12 * k, 110, *CAR)
+    def person(k): return (400, 145, 30, 25, 0.7, 0)
+    return build([(car, 1), (person, 50)])
+
+
+def p_rider():
+    """a motorcycle rider (person box sitting on the motorcycle) with pedestrian mode on: still a rider, not a walker"""
+    def car(k): return (12 * k, 110, *CAR)
+    def bike(k): return (300 - 4 * k, 120, 40, 50, 0.8, 3)
+    def rider(k): return (300 - 4 * k, 95, 30, 50, 0.8, 0)
+    return build([(car, 1), (bike, 7), (rider, 50)])
+
+
 def scene_checks():
     if cv2 is None:
         return [("scene monitor", None, "skipped: install opencv-python")]
@@ -551,6 +612,30 @@ def main():
             ("'crash scene' alerts are not held", len(run(t_wall_crash(), None, strict)[0]), 1)]:
         fails += got != want
         print(f"  {'PASS' if got == want else 'FAIL'}  {name:62s} {'' if got == want else f'got {got}'}")
+
+    print("\nPedestrians (camera setting on; off by default)")
+    for name, make, want, prof in [
+            ("car hits a person, stops; the person lies there -> 1 alert", p_hit_stop, 1, PEDS),
+            ("car hits a person and drives on (thrown, then down) -> 1 alert", p_hit_run, 1, PEDS),
+            ("car brakes hard for a person who walks on -> no alert", p_brake_for_walker, 0, PEDS),
+            ("car passes in front of a person further back -> no alert", p_passes_in_front, 0, PEDS),
+            ("jeepney stops, a person steps in -> no alert", p_boards_jeepney, 0, PEDS),
+            ("car passes a person sitting on the kerb -> no alert", p_sitting_kerb, 0, PEDS),
+            ("motorcycle rider is not taken for a pedestrian -> no alert", p_rider, 0, PEDS),
+            ("pedestrian setting off: the same hit is not watched -> no alert", p_hit_stop, 0, None)]:
+        got = []
+        for seed in range(10):
+            globals()["SEED"] = seed
+            alerts = run(make(), None, prof)[0]
+            got.append(sum(1 for a in alerts if a[4]["kind"] == "collision with a pedestrian"))
+        globals()["SEED"] = 0
+        ok = all(g == want for g in got)
+        fails += not ok
+        print(f"  {'PASS' if ok else 'FAIL'}  {name:62s} {'' if ok else f'got {got} over 10 noise seeds'}")
+    hit = run(p_hit_stop(), None, PEDS)[0]
+    tri = ns["triage"](hit[0][4]["kind"], hit[0][4]["vru"], 1)[0] if hit else None
+    fails += tri != 1
+    print(f"  {'PASS' if tri == 1 else 'FAIL'}  {'pedestrian hit, minor impact -> IMMEDIATE':62s} {'' if tri == 1 else f'got {tri}'}")
 
     print("\nCamera login never reaches the incident log or a file name")
     import re

@@ -129,6 +129,24 @@ RIDER_CLS = 0          # COCO 'person'. A motorcyclist coming towards the camera
 
 TWO_WHEEL_CLS = {1, 3}  # COCO bicycle, motorcycle. With RIDER_CLS: unprotected road users -> highest medical priority
 
+# ---- pedestrians (per camera, off by default: --pedestrians, or "pedestrians": true in camera_profiles.json) ----
+# A vehicle hits a person on foot: a MOVING vehicle's box covers part of a person's box with their feet at the same
+# depth (a car passing in front of someone further back has its bottom well below their feet), and in the next
+# PED_JUDGE_S the person goes down (box turns from tall to wide and stays) or is thrown (sudden speed), backed by a
+# second sign (the vehicle stopped hard, or both). A car braking for someone, or someone getting into a jeepney,
+# shows neither and is ignored. People riding a two-wheeler stay riders (see RIDER_CLS).
+PED_OVERLAP = 0.25     # share of the person's box the vehicle's box must cover
+PED_FEET = 0.35        # their feet within this many vehicle-heights of the vehicle's bottom edge (same depth)
+PED_JUDGE_S = 2.5      # judged this long after contact
+PED_UPRIGHT = 0.75     # before contact the person stood: box width/height at most this (walking adult ~0.4)
+PED_DOWN = 1.1         # after: width/height at least this in most looks = lying on the road
+PED_THROWN = 2.5       # after: moving at least this many body-lengths/s...
+PED_THROWN_X = 2.5     # ...and this many times faster than they walked before, in the vehicle's direction (within
+PED_THROWN_ANGLE = 60  # this many degrees) and no faster than PED_THROWN_MAX times the vehicle itself (in pixels): a
+PED_THROWN_MAX = 1.3   # person is thrown by the vehicle, never ahead of it (a faster jump is the tracker swapping boxes)
+PED_STOP = 0.6         # the vehicle lost at least this share of its speed within SOLO_STOP_S, near the contact
+PED_RIDER_SHARE = 0.3  # a person whose box sat on a two-wheeler's in this share of looks is a rider, not a pedestrian
+
 # ---- swallowed at impact: a vehicle's track ends the moment it touches another one (no frames left to score) ----
 SWALLOW_S = 1.0        # judged this long after it vanished: it must not have been seen again...
 SWALLOW_CLOSING = 1.5  # ...the two were closing at least this fast (vehicle-lengths/s)...
@@ -426,13 +444,17 @@ class AccidentEngine:
         self.corroborate = False        # camera profile: motion alerts need the crash-scene model to agree (PROFILES_FILE)
         self.looks = deque()            # (t, [(x1, y1, x2, y2, conf), ...]) crash-scene model looks of the last seconds
         self.held = []                  # motion alerts waiting for that agreement
+        self.pedestrians = False        # camera setting: also watch for vehicles hitting people on foot (PED_*)
+        self.peds = {}                  # person tracker id -> Track of a person on foot (pedestrian mode only)
+        self.ped_ride = {}              # person tracker id -> [looks, looks sitting on a two-wheeler]
+        self.ped_contacts = []          # contacts waiting PED_JUDGE_S to be judged: dicts, see _pedestrians
 
     def scene_cut(self):
         """The video jumped to a different camera/clip: every track, contact and pending candidate is meaningless now."""
         for d in (self.tracks, self.hits, self.muted, self.alias, self.contact, self.movers, self.scans, self.wheeled,
-                  self.views, self.sky, self.glare, self.crowd, self.looks):
+                  self.views, self.sky, self.glare, self.crowd, self.looks, self.peds, self.ped_ride):
             d.clear()
-        self.pending, self.sites, self.scan_start, self.recent, self.held = [], [], None, [], []
+        self.pending, self.sites, self.scan_start, self.recent, self.held, self.ped_contacts = [], [], None, [], [], []
 
     @property
     def night_sky(self):
@@ -514,6 +536,7 @@ class AccidentEngine:
         """profile: one camera's entry of PROFILES_FILE (or None): 'corroborate', plus 'thresholds' for the
         crash-scene model this camera uses ('scan_weights'), set module-wide (one camera per detector process)."""
         self.corroborate = bool((profile or {}).get("corroborate"))
+        self.pedestrians = self.pedestrians or bool((profile or {}).get("pedestrians"))
         for name, value in ((profile or {}).get("thresholds") or {}).items():
             if name in PROFILE_KNOBS:
                 globals()[name] = type(globals()[name])(value)
@@ -562,6 +585,8 @@ class AccidentEngine:
         self.last = []
         dets = everything = np.asarray(dets, np.float32).reshape(-1, 7)
         self.wheeled.update(int(i) for i in dets[dets[:, 6] != self.rider_cls, 4])
+        walkers = [d for d in everything if self.pedestrians and self.rider_cls is not None and int(d[6]) == self.rider_cls
+                   and int(d[4]) not in self.wheeled]
         dets = self.dets = dets[[int(i) in self.wheeled for i in dets[:, 4]]]
         rows = [(float(d[0]), float(d[1]), float(d[2]), float(d[3]), int(d[4]), int(d[6]), float(d[5])) for d in dets]
         present = {self.canon(r[4]) for r in rows if r[4] in self.alias or r[4] in self.tracks}
@@ -630,6 +655,8 @@ class AccidentEngine:
             if speed >= MIN_SPEED:
                 self.movers.append((t, tr.pts[-1][1], tr.pts[-1][2], tr.pts[-1][3], speed, tr.id))
             out += self._solo(tr, t)
+        if self.pedestrians:
+            out += self._pedestrians(t, walkers, active)
         thr = PAIR_THRESH + (DEGRADED_BONUS if self.degraded else 0.0)
         need = MIN_HITS + (1 if self.degraded else 0)
         for i in range(len(active)):
@@ -705,6 +732,106 @@ class AccidentEngine:
                         self.pending.append(cand)
         out += self._swallowed(t) + self._verify(t)
         return out
+
+    def _pedestrians(self, t, walkers, vehicles):
+        """Pedestrian mode (PED_*): tracks the people on foot, notes a moving vehicle's new contact with one, and judges
+        each contact PED_JUDGE_S later. walkers: this frame's person detections (Nx7 rows) that were never a vehicle;
+        vehicles: this frame's vehicle tracks. -> [alert] or []"""
+        wheels = [v.box for v in vehicles if v.cls in self.two_wheel]
+        for d in walkers:
+            tid, box = int(d[4]), tuple(float(v) for v in d[:4])
+            tr = self.peds.get(tid)
+            if tr is None:
+                tr = self.peds[tid] = Track(tid)
+            tr.add(t, box, int(d[6]), 0, float(d[5]))
+            ride = self.ped_ride.setdefault(tid, [0, 0])
+            ride[0] += 1
+            ride[1] += any(overlap(box, w)[0] >= 0.5 for w in wheels)
+            if self.views and min(box[0] / self.views[-1][2], box[1] / self.views[-1][3], 1 - box[2] / self.views[-1][2],
+                                  1 - box[3] / self.views[-1][3]) < EDGE_FRAC:
+                tr.edge_t = t
+        for tid in [k for k, v in self.peds.items() if t - v.last_seen > PED_JUDGE_S + 1.0]:
+            if not any(c["pid"] == tid for c in self.ped_contacts):
+                self.peds.pop(tid)
+                self.ped_ride.pop(tid, None)
+        moving = []
+        for v in vehicles:
+            speeds = [q[1] for q in v.motion if q[0] >= t - 0.5]
+            if self._reliable(v, t) and speeds and max(speeds) >= MIN_SPEED and v.cls not in self.two_wheel | {self.rider_cls}:
+                moving.append((v, max(speeds)))
+        for p in self.peds.values():
+            if p.last_seen != t or t - p.first_seen < MIN_TRACK_AGE_S or p.conf < MIN_TRACK_CONF:
+                continue
+            looks, riding = self.ped_ride.get(p.id, (0, 0))
+            if riding >= PED_RIDER_SHARE * looks or self.muted.get(("ped", p.id), 0) > t:
+                continue
+            for v, speed in moving:
+                vh = v.box[3] - v.box[1]
+                if overlap(p.box, v.box)[0] < PED_OVERLAP or abs(p.box[3] - v.box[3]) > PED_FEET * vh:
+                    continue
+                if any(c["pid"] == p.id and c["vid"] == v.id for c in self.ped_contacts):
+                    continue
+                before = [q[4] for q in p.pts if q[0] < t]
+                if len(before) < 3 or float(np.median(before)) > PED_UPRIGHT:
+                    continue                    # not seen standing before: no fall to tell apart
+                walk, vv = p._velocity(t - 0.8, t), v._velocity(t - 0.5, t)
+                if vv is None:
+                    continue
+                self.ped_contacts.append(dict(pid=p.id, vid=v.id, t0=t, speed=speed, walk=0.0 if walk is None else
+                                              float(np.linalg.norm(walk)), box=v.box, pbox=p.box, fast=0.0,
+                                              vpx=vv * v.pts[-1][3]))      # the vehicle's velocity in pixels/s
+        out, keep = [], []
+        for c in self.ped_contacts:
+            p = self.peds.get(c["pid"])
+            if p is not None and p.last_seen == t and t - c["t0"] <= 1.2:      # the fastest 0.2 s after contact, noted now:
+                vel = p._velocity(t - 0.2, t)                                  # the track keeps only HIST_SECONDS
+                if vel is not None:
+                    px, vpx = vel * p.pts[-1][3], c["vpx"]                     # both in pixels/s
+                    sv = float(np.linalg.norm(vpx))
+                    cos = float(np.dot(px, vpx)) / max(float(np.linalg.norm(px)) * sv, 1e-6)
+                    if cos >= np.cos(np.radians(PED_THROWN_ANGLE)) and np.linalg.norm(px) <= PED_THROWN_MAX * sv:
+                        c["fast"] = max(c["fast"], float(np.linalg.norm(vel)))
+            if t - c["t0"] < PED_JUDGE_S:
+                keep.append(c)
+                continue
+            alert = self._judge_pedestrian(c, t)
+            if alert:
+                out.append(alert)
+        self.ped_contacts = keep
+        return out
+
+    def _judge_pedestrian(self, c, t):
+        p, v, t0 = self.peds.get(c["pid"]), self.tracks.get(c["vid"]), c["t0"]
+        if p is None:
+            return None
+        after = [q for q in p.pts if t0 + 0.3 < q[0] <= t0 + PED_JUDGE_S]
+        down = len(after) >= 5 and sum(q[4] >= PED_DOWN for q in after) >= 0.6 * len(after) and p.edge_t < t0
+        fast = c["fast"]
+        thrown = fast >= PED_THROWN and fast >= PED_THROWN_X * max(c["walk"], 0.4)
+        braked = v.braked if v is not None else (-9.0, 0.0)
+        stop = t0 - 0.3 <= braked[0] <= t0 + 1.5 and braked[1] >= PED_STOP
+        vanished = not after and p.edge_t < t0
+        evidence = down + thrown + stop + 0.5 * vanished
+        if not (down or thrown) or evidence < 2:
+            if c["speed"] >= MIN_SPEED and (down or thrown or stop):
+                self.events.append(f"[ped-no]   {t0:6.2f}s  vehicle #{c['vid']} touched person #{c['pid']}: "
+                                   f"{'down' if down else 'thrown' if thrown else 'vehicle stopped'} only, not enough: ignored")
+            return None
+        self.muted[("ped", c["pid"])] = t + COOLDOWN_S
+        box = (min(c["box"][0], c["pbox"][0]), min(c["box"][1], c["pbox"][1]), max(c["box"][2], c["pbox"][2]),
+               max(c["box"][3], c["pbox"][3]))
+        if not self._claim(box, (c["vid"],), t):
+            return None
+        reasons = [f"vehicle #{c['vid']} reached person #{c['pid']} at {c['speed']:.1f} vehicle-lengths/s"]
+        reasons += (["the person went down and stayed down"] if down else []) + \
+                   ([f"the person was thrown ({fast:.1f} body-lengths/s)"] if thrown else []) + \
+                   ([f"the vehicle stopped hard ({braked[1]:.0%} of its speed)"] if stop else []) + \
+                   (["the person was not seen again"] if vanished else [])
+        self.stats["pedestrian"] = self.stats.get("pedestrian", 0) + 1
+        self.events.append(f"[pedestrian] {t0:6.2f}s  " + "; ".join(reasons))
+        info = dict(t_event=t0, reasons=reasons, evidence=float(evidence), degraded=self.degraded,
+                    kind="collision with a pedestrian", vru=True)
+        return (min(0.95, 0.5 + 0.15 * evidence) * (0.9 if self.degraded else 1.0), (c["vid"],), box, c["speed"], info)
 
     def _stranded(self, tr, t, boxes):
         """A vehicle that was driving is no longer detected (its track is being dropped), nothing else is detected
@@ -1102,6 +1229,8 @@ def triage(kind, vru, level):
     """Medical dispatch priority of an alert -> (1 IMMEDIATE / 2 URGENT / 3 CHECK, why). kind + vru come from the
     alert's info, level from severity(). It is judged from HOW the crash happened only: a camera cannot see injuries,
     so it leans towards sending help. A heuristic, NOT validated against real outcomes and not a medical assessment."""
+    if kind == "collision with a pedestrian":
+        return 1, "pedestrian struck by a vehicle (unprotected)"
     if vru:
         return 1, "motorcycle or bicycle rider involved (unprotected)"
     if kind == "rollover or wreck":
@@ -1599,6 +1728,8 @@ def main():
     ap.add_argument("--publish", help="also send the AI's view (boxes drawn) as a live stream to this RTSP address, "
                                       "e.g. rtsp://127.0.0.1:8554/CAM-009-ai (the camera gateway does this)")
     ap.add_argument("--no-show", action="store_true", help="no video window (batch/headless runs); implies --speed 0")
+    ap.add_argument("--pedestrians", action="store_true", help="also watch for vehicles hitting people on foot (off by "
+                    "default; the dashboard's camera setting turns it on per camera)")
     ap.add_argument("--camera", default="", help=f"camera id for its profile in {PROFILES_FILE} "
                     "(default: the CAM-nnn in the source address, if any)")
     ap.add_argument("--debug", action="store_true",
@@ -1642,6 +1773,9 @@ def main():
     engine.two_wheel = {c for c, n in model.names.items() if n in ("motorcycle", "bicycle")}
     camera = args.camera or camera_of(str(args.source))
     profile = load_profile(camera)
+    engine.pedestrians = bool(args.pedestrians or profile.get("pedestrians")) and engine.rider_cls is not None
+    if engine.pedestrians:
+        log(f"{camera or 'this camera'}: watching for vehicles hitting pedestrians too")
     if profile.get("scan_weights") and args.damage_weights == SCAN_WEIGHTS and Path(profile["scan_weights"]).exists():
         args.damage_weights = profile["scan_weights"]           # this camera's own crash-scene model
         log(f"{camera}: crash-scene model {args.damage_weights} (camera profile)")

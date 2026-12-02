@@ -3589,3 +3589,6 @@ body.depth-ui[data-theme="dark"] .status-pill { box-shadow: 0 1px 0 rgba(255, 25
 /* thumbnails and map pins */
 body.depth-ui .log-thumb { box-shadow: inset 0 0 0 1px var(--line), 0 4px 10px -6px rgba(16, 24, 40, .45); }
 body.depth-ui .camera-pin { box-shadow: 0 1px 0 rgba(255, 255, 255, .45) inset, 0 -2px 0 rgba(0, 0, 0, .12) inset, 0 6px 14px -2px rgba(16, 32, 26, .4); }
+
+.ped-setting { gap: 6px; }
+.ped-setting .toggle-field { justify-content: flex-start; }

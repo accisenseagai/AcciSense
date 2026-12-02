@@ -29,6 +29,7 @@ struct Detector {
     restarts: u32,
     next_try: Instant,
     note: String,
+    peds: bool, // started with --pedestrians
 }
 
 pub struct Scanner {
@@ -58,7 +59,7 @@ impl Scanner {
         } else {
             log(&hub, "accident scanner off: put this program in sjroad_v2\\gateway (next to the detector) to scan cameras");
         }
-        let pipeline = Detector { child: None, started: Instant::now(), restarts: 0, next_try: Instant::now(), note: String::new() };
+        let pipeline = Detector { child: None, started: Instant::now(), restarts: 0, next_try: Instant::now(), note: String::new(), peds: false };
         let next_sample = Instant::now() + Duration::from_secs(60); // first samples a minute after the start
         Scanner { hub, sjroad, python, detectors: BTreeMap::new(), pipeline, pipeline_cams: Vec::new(), alerts, next_sample, samplers: Vec::new() }
     }
@@ -81,7 +82,7 @@ impl Scanner {
         let off = self.hub.lock().unwrap().scan_off.clone();
         for (cam, _) in pass.sources.iter() {
             let want = pass.live(cam) && !off.contains(cam);
-            let d = self.detectors.entry(cam.clone()).or_insert(Detector { child: None, started: Instant::now(), restarts: 0, next_try: Instant::now(), note: String::new() });
+            let d = self.detectors.entry(cam.clone()).or_insert(Detector { child: None, started: Instant::now(), restarts: 0, next_try: Instant::now(), note: String::new(), peds: false });
             if let Some(child) = d.child.as_mut() {
                 if let Ok(Some(status)) = child.try_wait() {
                     d.child = None;
@@ -93,13 +94,23 @@ impl Scanner {
                     log(&self.hub, &format!("{cam}: scanner stopped ({status}) after {} s: {}. Restarting in {} s.", ran.as_secs(), d.note, wait.as_secs()));
                 }
             }
+            let peds = pass.peds.contains(cam);
+            if d.peds != peds {
+                if let Some(mut child) = d.child.take() {
+                    let _ = child.kill(); // the pedestrian setting changed in the dashboard: start again with it
+                    log(&self.hub, &format!("{cam}: pedestrian watch switched {}: restarting the scanner", if peds { "on" } else { "off" }));
+                    d.restarts = 0;
+                    d.next_try = Instant::now();
+                }
+            }
             if want && d.child.is_none() && Instant::now() >= d.next_try {
                 let stream = &pass.streams[cam];
-                match spawn_detector(&sj, &self.python, cam, stream) {
+                match spawn_detector(&sj, &self.python, cam, stream, peds) {
                     Ok(child) => {
                         d.child = Some(child);
                         d.started = Instant::now();
-                        log(&self.hub, &format!("{cam}: accident scanner started"));
+                        d.peds = peds;
+                        log(&self.hub, &format!("{cam}: accident scanner started{}", if peds { " (also watching for pedestrians)" } else { "" }));
                     }
                     Err(e) => {
                         d.note = e.clone();
@@ -340,7 +351,7 @@ fn last_line(path: &Path) -> String {
     text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string()
 }
 
-fn spawn_detector(sj: &Path, python: &Path, cam: &str, stream: &str) -> Result<Child, String> {
+fn spawn_detector(sj: &Path, python: &Path, cam: &str, stream: &str, peds: bool) -> Result<Child, String> {
     let folder = sj.join("incidents_live").join(cam);
     fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
     let out = OpenOptions::new().create(true).append(true).open(folder.join("detector.log")).map_err(|e| e.to_string())?;
@@ -351,6 +362,7 @@ fn spawn_detector(sj: &Path, python: &Path, cam: &str, stream: &str) -> Result<C
     py(python)
         .args(["-u", "detect_accidents.py", &source, "--no-show", "--no-sound", "--publish", &format!("rtsp://127.0.0.1:8554/{stream}-ai"), "--incidents"])
         .arg(&folder)
+        .args(if peds { &["--pedestrians"][..] } else { &[][..] })
         .current_dir(sj)
         .env("PYTHONIOENCODING", "utf-8")
         .stdin(Stdio::null())

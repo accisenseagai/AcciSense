@@ -125,7 +125,9 @@
       streamUrl: pick(row, "streamUrl") || "",
       streamAiUrl: pick(row, "streamAiUrl") || "",   // optional: the same feed with the detector's boxes drawn on it   // what a browser can open: HLS .m3u8, MP4/WebM or MJPEG (see the camera_streams migration)
       linkStats: pick(row, "linkStats") || null,  // from the stream gateway: { state, error, kbps, loss_pct, checked_at }
-      gatewayId: pick(row, "gatewayId") || ""     // the gateway PC that relays and scans it; "" = the primary gateway
+      gatewayId: pick(row, "gatewayId") || "",    // the gateway PC that relays and scans it; "" = the primary gateway
+      detectPedestrians: pick(row, "detectPedestrians") === true,   // its scanner also watches for vehicles hitting people
+      pedestriansReady: "detect_pedestrians" in row || "detectPedestrians" in row   // the database has that setting yet
     };
   }
 
