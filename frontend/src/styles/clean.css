@@ -3532,3 +3532,60 @@ body[data-theme="dark"] .button-danger-soft:hover { color: #ffffff; }
 
 .status-pill.status-response-failed { color: var(--amber); border-color: color-mix(in srgb, var(--amber) 35%, transparent); background: color-mix(in srgb, var(--amber) 12%, transparent); }
 .status-pill.status-response-failed i { background: var(--amber); }
+
+/* ---- 3D depth, the rest of the dashboard: the same light-from-above model as the cards above ----
+   Raised things get a 1px top highlight and a soft shadow under them; fields and tracks are sunk in.
+   Resting styles only: hover, selected and focus keep their own shadows (hence the :not(...) guards). */
+body.depth-ui {
+  --d-hi: rgba(255, 255, 255, .9);
+  --d-raise-sm: 0 1px 0 var(--d-hi) inset, 0 1px 2px rgba(16, 24, 40, .08), 0 3px 8px -4px rgba(16, 24, 40, .14);
+  --d-raise: 0 1px 0 var(--d-hi) inset, 0 1px 2px rgba(16, 24, 40, .05), 0 10px 22px -14px rgba(16, 24, 40, .26);
+  --d-float: 0 1px 0 var(--d-hi) inset, 0 2px 6px rgba(16, 24, 40, .06), 0 24px 56px -20px rgba(16, 24, 40, .34);
+  --d-well: inset 0 1px 2px rgba(16, 24, 40, .09), inset 0 -1px 0 rgba(255, 255, 255, .7);
+  --d-tile: inset 0 1px 0 rgba(255, 255, 255, .55), inset 0 -2px 4px -2px rgba(16, 24, 40, .14), 0 2px 6px -3px rgba(16, 24, 40, .2);
+}
+body.depth-ui[data-theme="dark"] {
+  --d-hi: rgba(255, 255, 255, .06);
+  --d-raise-sm: 0 1px 0 var(--d-hi) inset, 0 2px 6px rgba(0, 0, 0, .3);
+  --d-raise: 0 1px 0 var(--d-hi) inset, 0 12px 26px -14px rgba(0, 0, 0, .65);
+  --d-float: 0 1px 0 var(--d-hi) inset, 0 28px 60px -18px rgba(0, 0, 0, .75);
+  --d-well: inset 0 1px 3px rgba(0, 0, 0, .4), inset 0 -1px 0 rgba(255, 255, 255, .03);
+  --d-tile: inset 0 1px 0 rgba(255, 255, 255, .08), inset 0 -2px 4px -2px rgba(0, 0, 0, .4), 0 2px 6px -3px rgba(0, 0, 0, .5);
+}
+
+/* overlays float highest: dialogs, the incident panel, menus, toasts, the bulk bar, the sign-in card */
+body.depth-ui :is(.modal-card, .incident-drawer, .toast, .gate-card, .logs-advanced, .map-filter-popover, .nearest-tooltip, .ui-select-list),
+body.depth-ui:not(.glass-ui) :is(.popover, .search-results) { box-shadow: var(--d-float); }
+body.depth-ui .incident-drawer { box-shadow: 0 1px 0 var(--d-hi) inset, -24px 0 60px -20px rgba(16, 24, 40, .34); }
+body.depth-ui[data-theme="dark"] .incident-drawer { box-shadow: 0 1px 0 var(--d-hi) inset, -24px 0 60px -16px rgba(0, 0, 0, .75); }
+body.depth-ui .bulk-bar { box-shadow: var(--d-raise), 0 16px 32px -20px color-mix(in srgb, var(--accent-text) 55%, transparent); }
+
+/* clickable cards: raised at rest, their own lift on hover */
+body.depth-ui :is(.camera-preview-card, .camera-list-item, .merged-alert, .outcome-option):not(:hover, :focus-visible),
+body.depth-ui .theme-option:not(:hover, .selected),
+body.depth-ui .responder-choice:not(:hover, :has(input:checked)),
+body.depth-ui .mode-option:not(:has(input:checked)) { box-shadow: var(--d-raise); }
+body.depth-ui .outcome-option:is(:hover, :focus-visible) { box-shadow: 0 1px 0 var(--d-hi) inset, 0 14px 28px -14px color-mix(in srgb, var(--tone) 70%, transparent); }
+
+/* small controls: table buttons, chips, icon buttons, pagination, selects */
+body.depth-ui :is(.button-table, .icon-button, .theme-button, .page-number, .page-arrow, .sev-chip:not(.on), .ui-select-button):not(:hover, :active),
+body.depth-ui .filter-chip:not(.on, :active),
+body.depth-ui .notification-button:not(:hover, .has-unread, .open),
+body.depth-ui .button-danger:not(:hover, :active) { box-shadow: var(--d-raise-sm); }
+body.depth-ui :is(.button-table, .page-number, .page-arrow):hover { box-shadow: 0 1px 0 var(--d-hi) inset, var(--shadow-lift); }
+body.depth-ui .button-danger { background-image: linear-gradient(180deg, rgba(255, 255, 255, .14), transparent 60%); }
+body.depth-ui :is(.filter-chip.on, .sev-chip.on) { box-shadow: 0 1px 0 rgba(255, 255, 255, .45) inset, 0 4px 10px -4px color-mix(in srgb, var(--accent-text) 50%, transparent); }
+
+/* text fields and filters sit into the surface (focus rings are left alone) */
+body.depth-ui :is(.global-search-wrap, .logs-search, .search-field, .select-compact, .filter-select, .toolbar-select, .setting-select, .date-filter):not(:focus-within),
+body.depth-ui .settings-content :is(.quiet-hours-fields input, .ops-form input, .ops-form textarea, .ops-form select, .staff-row input, .staff-row select, .responder-row input, .responder-row select):not(:focus) { box-shadow: var(--d-well); }
+body.depth-ui .settings-content .setting-select select:not(:focus) { box-shadow: none; }   /* the wrapper already carries the well */
+
+/* icon tiles and status pills: a little bevel */
+body.depth-ui :is(.metric-icon, .outcome-icon, .settings-card-icon, .panel-title-icon) { box-shadow: var(--d-tile); }
+body.depth-ui .status-pill { box-shadow: 0 1px 0 rgba(255, 255, 255, .5) inset, 0 1px 2px rgba(16, 24, 40, .06); }
+body.depth-ui[data-theme="dark"] .status-pill { box-shadow: 0 1px 0 rgba(255, 255, 255, .05) inset; }
+
+/* thumbnails and map pins */
+body.depth-ui .log-thumb { box-shadow: inset 0 0 0 1px var(--line), 0 4px 10px -6px rgba(16, 24, 40, .45); }
+body.depth-ui .camera-pin { box-shadow: 0 1px 0 rgba(255, 255, 255, .45) inset, 0 -2px 0 rgba(0, 0, 0, .12) inset, 0 6px 14px -2px rgba(16, 32, 26, .4); }
