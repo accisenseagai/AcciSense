@@ -1,0 +1,15 @@
+{
+  "CAM-010": {
+    "corroborate": true,
+    "false_alarms": 316,
+    "real": 0,
+    "scan_weights": "accm_v2.pt",
+    "thresholds": {
+      "DMG_PEAK_CONF": 0.6,
+      "DMG_KEEP_CONF": 0.4,
+      "CORROB_CONF": 0.4,
+      "CORROB_LOOKS": 2
+    },
+    "why": "316 alerts marked false alarm and 0 real by operators"
+  }
+}

@@ -53,11 +53,12 @@ def dets(objs):
     return np.array([[x, y, x + w, y + h, t, c, k] for t, (x, y, w, h, k, c) in objs.items()], np.float32).reshape(-1, 7)
 
 
-def run(frames, cond=None):
+def run(frames, cond=None, profile=None):
     """frames from build(), or (frames, scan[, view]) where scan(k) -> damaged-vehicle boxes the damage model reports at
-    frame k and view(k) -> the small grey picture of frame k (see painted())"""
+    frame k and view(k) -> the small grey picture of frame k (see painted()); profile = a camera_profiles.json entry"""
     frames, scan, view = (tuple(frames) + (None, None))[:3] if isinstance(frames, tuple) else (frames, None, None)
     eng, alerts, notes = ns["AccidentEngine"](), [], []
+    eng.apply_profile(profile)
     for k, objs in enumerate(frames):
         c = cond(k) if callable(cond) else cond
         alerts += eng.update(k / FPS, dets(objs), c, view(k) if view else None)
@@ -535,6 +536,19 @@ def main():
             ("two cars, severe impact -> IMMEDIATE", ns["triage"]("collision", False, 3)[0], 1),
             ("two cars, moderate impact -> URGENT", ns["triage"]("collision", False, 2)[0], 2),
             ("two cars, minor impact -> CHECK", ns["triage"]("collision", False, 1)[0], 3)]:
+        fails += got != want
+        print(f"  {'PASS' if got == want else 'FAIL'}  {name:62s} {'' if got == want else f'got {got}'}")
+
+    print("\nCamera with many false alarms: motion alerts need the crash-scene model to agree (camera_profiles.json)")
+    strict, crash = {"corroborate": True}, t_stop_dead()
+    for name, got, want in [
+            ("collision, crash-scene model sees nothing there -> no alert", len(run((crash, lambda k: []), None, strict)[0]), 0),
+            ("collision, the model sees a crash at the spot -> 1 alert",
+             len(run((crash, lambda k: [dmg(320, 100, 180, 60, 0.8)] if k >= 26 else []), None, strict)[0]), 1),
+            ("collision, the model sees a crash elsewhere -> no alert",
+             len(run((crash, lambda k: [dmg(900, 400, 100, 60, 0.8)] if k >= 26 else []), None, strict)[0]), 0),
+            ("camera without a profile: the collision alerts as before", len(run((crash, lambda k: []))[0]), 1),
+            ("'crash scene' alerts are not held", len(run(t_wall_crash(), None, strict)[0]), 1)]:
         fails += got != want
         print(f"  {'PASS' if got == want else 'FAIL'}  {name:62s} {'' if got == want else f'got {got}'}")
 

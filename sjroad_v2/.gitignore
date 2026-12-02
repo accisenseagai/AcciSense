@@ -25,3 +25,8 @@ labels_reviewed_*.csv
 gateway/gateway_id.txt
 gateway/gateway*.log
 gateway/yt-dlp*
+# Google Drive backup (drive_sync.py): sign-in files and upload state stay on this PC
+drive_credentials.json
+drive_token.json
+drive_state.json
+drive_sync.lock

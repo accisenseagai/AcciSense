@@ -279,6 +279,21 @@ DMG_BRAKE, DMG_BRAKE_S = 0.4, 4.0   # a tracked vehicle at the site must have lo
                         # a crash scene (3 false alarms in 57 min, hardest stop there 0 %; real crashes 56-98 %).
                         # Price: a crash where the tracker loses every vehicle BEFORE it brakes is no longer flagged
 
+# Cameras that taught us they are hard (camera_profiles.json, written by hard_negatives.py profile from the verdicts
+# operators gave in the dashboard): there, an alert raised from vehicle MOTION alone (collision, single-vehicle crash,
+# rollover/wreck) is held until the crash-scene model also sees a crash at that spot. CAM-010 (a market street full of
+# tricycles and motorcycles weaving through each other) raised 316 false alarms in 15 hours that way, and boxes that
+# overlap on screen while the vehicles pass at different depths look like contact to the motion logic. "crash scene"
+# alerts come from that model already and are not held. Cameras without a profile are not affected at all.
+PROFILES_FILE = "camera_profiles.json"
+PROFILE_KNOBS = ("DMG_PEAK_CONF", "DMG_KEEP_CONF", "CORROB_CONF", "CORROB_LOOKS")   # what a profile may change
+MOTION_KINDS = ("collision", "single-vehicle crash", "rollover or wreck")
+CORROB_CONF = 0.50      # a look counts when the crash-scene model reports an accident box this sure...
+CORROB_PAD = 0.5        # ...whose centre is within the alert's box grown by this share of its size (or that overlaps it)
+CORROB_LOOKS = 3        # ...and at least this many such looks...
+CORROB_PRE_S = 1.0      # ...from this long before the event...
+CORROB_WAIT_S = 4.0     # ...until this long after it. Then the held alert is dropped (it stays in the event log).
+
 
 # ===== ENGINE START (pure NumPy: how a crash is recognised) =============================
 def ramp(x, lo, hi):
@@ -408,13 +423,16 @@ class AccidentEngine:
         self.sky = deque(maxlen=25)     # per view: median grey of the top fifth (dark night sky, see NIGHT_SKY)
         self.glare = deque(maxlen=25)   # per view: (saturated blobs, saturated %), see GLARE_BLOOMS
         self.crowd = deque()            # (t, vehicles in view, two-wheelers in view) of the last 5 s, see CROWD_VEHICLES
+        self.corroborate = False        # camera profile: motion alerts need the crash-scene model to agree (PROFILES_FILE)
+        self.looks = deque()            # (t, [(x1, y1, x2, y2, conf), ...]) crash-scene model looks of the last seconds
+        self.held = []                  # motion alerts waiting for that agreement
 
     def scene_cut(self):
         """The video jumped to a different camera/clip: every track, contact and pending candidate is meaningless now."""
         for d in (self.tracks, self.hits, self.muted, self.alias, self.contact, self.movers, self.scans, self.wheeled,
-                  self.views, self.sky, self.glare, self.crowd):
+                  self.views, self.sky, self.glare, self.crowd, self.looks):
             d.clear()
-        self.pending, self.sites, self.scan_start, self.recent = [], [], None, []
+        self.pending, self.sites, self.scan_start, self.recent, self.held = [], [], None, [], []
 
     @property
     def night_sky(self):
@@ -490,7 +508,50 @@ class AccidentEngine:
         self.crowd.append((t, n, two))
         while self.crowd and t - self.crowd[0][0] > 5.0:
             self.crowd.popleft()
-        return self._crowd_check(t, self._update(t, dets, cond, view))
+        return self._hold(t, self._crowd_check(t, self._update(t, dets, cond, view)))
+
+    def apply_profile(self, profile):
+        """profile: one camera's entry of PROFILES_FILE (or None): 'corroborate', plus 'thresholds' for the
+        crash-scene model this camera uses ('scan_weights'), set module-wide (one camera per detector process)."""
+        self.corroborate = bool((profile or {}).get("corroborate"))
+        for name, value in ((profile or {}).get("thresholds") or {}).items():
+            if name in PROFILE_KNOBS:
+                globals()[name] = type(globals()[name])(value)
+
+    def _hold(self, t, alerts):
+        """Corroboration (see CORROB_*): motion alerts of a profiled camera wait here; returns what may go out now."""
+        if not self.corroborate:
+            return alerts
+        out = []
+        for a in alerts:
+            if a[4].get("kind") in MOTION_KINDS:
+                self.held.append(a)
+            else:
+                out.append(a)
+        return out + self._release(t)
+
+    def _release(self, t):
+        out, keep = [], []
+        for a in self.held:
+            t0, (x1, y1, x2, y2) = a[4]["t_event"], a[2]
+            px, py = CORROB_PAD * (x2 - x1), CORROB_PAD * (y2 - y1)
+            seen = [lt for lt, boxes in self.looks if t0 - CORROB_PRE_S <= lt <= t0 + CORROB_WAIT_S and any(
+                    c >= CORROB_CONF and (x1 - px <= (b0 + b2) / 2 <= x2 + px and y1 - py <= (b1 + b3) / 2 <= y2 + py
+                                          or overlap(a[2], (b0, b1, b2, b3))[0] >= 0.3) for b0, b1, b2, b3, c in boxes)]
+            if len(seen) >= CORROB_LOOKS:
+                a[4]["reasons"].append(f"the crash-scene model sees a crash there too ({len(seen)} looks)")
+                out.append(a)
+                self.events.append(f"[agreed]   {t0:6.2f}s  {a[4]['kind']}: the crash-scene model sees it too "
+                                   f"({len(seen)} looks): alert")
+            elif t > t0 + CORROB_WAIT_S:
+                self.recent = [r for r in self.recent if not (tuple(r[1]) == tuple(a[2]) and r[2] == set(a[1]))]   # free the
+                self.events.append(                                     # spot: _claim kept it for this alertf"[unconfirmed] {t0:6.2f}s  {a[4]['kind']} ({a[0]:.2f}) on a camera with many false "
+                                   f"alarms: the crash-scene model did not see a crash there ({len(seen)} of "
+                                   f"{CORROB_LOOKS} looks), ignored")
+            else:
+                keep.append(a)
+        self.held = keep
+        return out
 
     def _update(self, t, dets, cond=None, view=None):
         """dets: Nx7 array (x1,y1,x2,y2,track_id,conf,cls); cond: {"shake","low_light","blurry"} flags from SceneMonitor;
@@ -852,7 +913,10 @@ class AccidentEngine:
         return due
 
     def damage_scan(self, t, boxes):
-        return self._crowd_check(t, self._damage_scan(t, boxes))
+        self.looks.append((t, [tuple(float(v) for v in b[:5]) for b in boxes]))
+        while self.looks and t - self.looks[0][0] > CORROB_PRE_S + CORROB_WAIT_S + 2.0:
+            self.looks.popleft()
+        return self._crowd_check(t, self._damage_scan(t, boxes)) + (self._release(t) if self.held else [])
 
     def _damage_scan(self, t, boxes):
         """boxes: [(x1, y1, x2, y2, conf, level 1-4), ...] = damaged vehicles the damage model sees in this frame.
@@ -1365,6 +1429,24 @@ def print_summary(st, engine, fps):
                 damage_model_hits=s["damage"], alerts=st["alerts"], hints=hints)
 
 
+def camera_of(text):
+    """'rtsp://127.0.0.1:8554/CAM-010-d5237c50458c?run=1' -> 'CAM-010' ('' if there is none)."""
+    m = re.search(r"CAM-\d+", text or "")
+    return m[0] if m else ""
+
+
+def load_profile(camera):
+    """This camera's entry in PROFILES_FILE (next to this file), or {}."""
+    path = Path(__file__).resolve().parent / PROFILES_FILE
+    if not camera or not path.exists():
+        return {}
+    try:
+        return json.loads(path.read_text(encoding="utf-8")).get(camera, {})
+    except (OSError, ValueError) as e:
+        log(f"{PROFILES_FILE} unreadable ({e}): no camera profile")
+        return {}
+
+
 def clean_source(source):
     """The source without a camera login: 'rtsp://user:pass@host/x' -> 'rtsp://host/x'. For logs and file names."""
     return re.sub(r"//[^/]*@", "//", str(source))
@@ -1446,6 +1528,8 @@ def main():
     ap.add_argument("--publish", help="also send the AI's view (boxes drawn) as a live stream to this RTSP address, "
                                       "e.g. rtsp://127.0.0.1:8554/CAM-009-ai (the camera gateway does this)")
     ap.add_argument("--no-show", action="store_true", help="no video window (batch/headless runs); implies --speed 0")
+    ap.add_argument("--camera", default="", help=f"camera id for its profile in {PROFILES_FILE} "
+                    "(default: the CAM-nnn in the source address, if any)")
     ap.add_argument("--debug", action="store_true",
                     help="show pair scores on screen and write debug_pairs.csv (why was/wasn't it flagged?)")
     args = ap.parse_args()
@@ -1485,7 +1569,18 @@ def main():
     if model.names.get(RIDER_CLS) != "person":          # your own model: its class 0 is a vehicle, not a pedestrian
         engine.rider_cls = None
     engine.two_wheel = {c for c, n in model.names.items() if n in ("motorcycle", "bicycle")}
+    camera = args.camera or camera_of(str(args.source))
+    profile = load_profile(camera)
+    if profile.get("scan_weights") and args.damage_weights == SCAN_WEIGHTS and Path(profile["scan_weights"]).exists():
+        args.damage_weights = profile["scan_weights"]           # this camera's own crash-scene model
+        log(f"{camera}: crash-scene model {args.damage_weights} (camera profile)")
     scan_models = [m for m in (load_damage_model(w.strip(), args.imgsz) for w in args.damage_weights.split(",") if w.strip()) if m]
+    if profile.get("corroborate") and not scan_models:
+        log(f"{camera}: its profile asks for the crash-scene model to confirm motion alerts, but no such model is "
+            "loaded: motion alerts go out unconfirmed")
+    elif profile.get("corroborate"):
+        engine.apply_profile(profile)
+        log(f"{camera}: {profile.get('why', 'many false alarms')} -> motion alerts need the crash-scene model to agree")
     sev_model = None
     if Path(SEV_WEIGHTS).exists() and SEV_WEIGHTS not in args.damage_weights:
         sev_model = load_damage_model(SEV_WEIGHTS, args.imgsz)

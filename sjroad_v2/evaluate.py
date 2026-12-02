@@ -94,9 +94,21 @@ def views(video, fps, cache):
     return {i * step: v for i, v in enumerate(out)}
 
 
-def replay(fps, dets, conds, scans=None, log=None, seen=None):
-    """Run the accident engine over cached tracks (+ damage scans, + views) -> list of alerts as (event time, box)."""
+def replay(fps, dets, conds, scans=None, log=None, seen=None, profile=None):
+    """Run the accident engine over cached tracks (+ damage scans, + views) -> list of alerts as (event time, box).
+    profile: the clip's camera profile (camera_profiles.json entry), applied as the live detector would."""
     eng, times = da.AccidentEngine(), []
+    saved = {k: getattr(da, k) for k in da.PROFILE_KNOBS}
+    if profile and scans:
+        eng.apply_profile(profile)
+    try:
+        return _replay(eng, times, fps, dets, conds, scans, log, seen)
+    finally:
+        for k, v in saved.items():
+            setattr(da, k, v)
+
+
+def _replay(eng, times, fps, dets, conds, scans, log, seen):
     for k, (d, c) in enumerate(zip(dets, conds)):
         if c.get("cut"):
             eng.scene_cut()
@@ -120,6 +132,8 @@ def main():
                     help="trained scan model(s), comma-separated ('' = vehicle-motion logic only)")
     ap.add_argument("--redetect", action="store_true", help="re-run YOLO even if cached tracks exist")
     ap.add_argument("--why", action="store_true", help="print the engine's notes (verified / rejected / damage) per clip")
+    ap.add_argument("--profile", default=None, help="apply this camera's profile to EVERY clip (e.g. CAM-010: what its "
+                    "strictness would cost on the crash clips); '' = no profiles. Default: the CAM-nnn in each row")
     args = ap.parse_args()
     tag = f"{Path(args.weights).name.removesuffix('.pt')}_c{args.conf}_s{args.imgsz}"   # yolo11s.engine gets its own cache
     da.DET_SIDE = args.imgsz
@@ -134,13 +148,15 @@ def main():
         spots = [tuple(float(v) for v in p.split(":")) for p in (row.get("crash_xy") or "").split(";") if p.strip()]
         crashes = [(c, spots[i] if i < len(spots) else None) for i, c in enumerate(crashes)]
         fps, dets, conds = detect(video, args, Path("cache") / f"{video.stem}_{tag}.npz")
+        cam = args.profile if args.profile is not None else da.camera_of(row["video"] + " " + (row.get("note") or ""))
+        prof = da.load_profile(cam)
         scans = None
-        for m in models:
+        for m in ([Path(prof["scan_weights"])] if prof.get("scan_weights") and args.damage_weights == da.SCAN_WEIGHTS else models):
             got = scan(video, m, args, Path("cache") / f"{video.stem}_dmg_{m.stem}_{int(m.stat().st_mtime)}_s{args.imgsz}.npz")
             scans = got if scans is None else [a + b for a, b in zip(scans, got)]
         notes = []
         seen = views(video, fps, Path("cache") / f"{video.stem}_views_{max(1, round(fps * da.VIEW_EVERY_S))}.npz")
-        alerts = replay(fps, dets, conds, scans, notes, seen)
+        alerts = replay(fps, dets, conds, scans, notes, seen, prof)
         hit = sum(any(matches(a, c) for a in alerts) for c in crashes)
         false = [a for a in alerts if not any(matches(a, c) for c in crashes)]
         caught[kind] = caught.get(kind, 0) + hit

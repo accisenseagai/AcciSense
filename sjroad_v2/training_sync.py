@@ -9,6 +9,8 @@ material. The camera gateway runs it every 10 minutes (primary gateway only); by
 It also asks the dashboard's Training page "Is this a vehicle?" about boxes the vehicle detector was unsure of in the
 15 s camera samples (training/samples), and collects the answers into training/vehicles/labels.csv.
 
+After each run the new clips are also backed up to Google Drive (drive_sync.py), once this PC has signed in there.
+
 The CSVs are rebuilt from the answers every run, so a changed or removed answer moves or drops the clip. Answers
 are not trained on automatically: retraining runs on a schedule and goes live only when the test sets improve.
 """
@@ -190,9 +192,22 @@ def collect_vehicle_answers(db):
     print(f"vehicle answers: {yes} vehicle(s), {len(rows) - yes} not a vehicle")
 
 
+def backup_to_drive():
+    """New clips and labels -> Google Drive (drive_sync.py), once this PC has signed in there. A Drive problem never
+    fails the training sync itself: the clips stay here and go up on the next run."""
+    import drive_sync
+    if not drive_sync.TOKEN.exists():
+        return
+    try:
+        drive_sync.sync(quiet=True)
+    except Exception as error:      # network, expired sign-in, quota: report it, retry next time
+        print(f"! Google Drive backup skipped: {error}")
+
+
 if __name__ == "__main__":
     try:
         main()
     except (requests.RequestException, SystemExit) as error:
         print(f"! training sync failed: {error}")
         sys.exit(1)
+    backup_to_drive()
