@@ -2683,7 +2683,10 @@
 
   // ===== Training page: short A-or-B questions; every answer teaches the system. The primary gateway asks the vehicle
   // questions (training_sync.py, from the 15 s camera samples) and collects all answers every 10 minutes. =====
-  const VEHICLE_TYPES = ["car", "motorcycle", "bus", "truck"];
+  // The types operators can give a vehicle: the street as it is here, not only the detector's four COCO types. Keys 1-9, 0.
+  // tricycle includes e-trikes; multicab = the small Suzuki-type utility vans and pickups; pedicab = a bicycle with a sidecar.
+  const VEHICLE_TYPES = ["car", "motorcycle", "tricycle", "jeepney", "multicab", "van", "bus", "truck", "bicycle", "pedicab"];
+  const typeKey = (i) => (i === 9 ? "0" : String(i + 1));
   const training = { tab: "vehicles", items: [], answered: 0, loaded: false, loading: false, error: "", kind: null, last: null, done: 0 };
   async function loadTrainingItems() {
     if (!isLive()) return;
@@ -2699,7 +2702,7 @@
   function trainingPage() {
     const vehicles = training.items, incidents = openIncidents();
     const tabs = `<div class="segmented pill-tabs training-tabs" data-seg="training-tab"><span class="seg-indicator" aria-hidden="true"></span><span class="seg-hover" aria-hidden="true"></span>${[["vehicles", "Is it a vehicle?", vehicles.length], ["incidents", "Was it an accident?", incidents.length]].map(([key, label, n]) => `<button class="${training.tab === key ? "selected" : ""}" data-action="training-tab" data-tab="${key}">${label} <span>${n}</span></button>`).join("")}</div>`;
-    const head = `${pageHeading("Training", tabs)}<p class="page-lead">Answer what the system was unsure about: each answer goes into its training and test sets (collected every 10 minutes). Keys: <kbd>A</kbd> / <kbd>B</kbd> to answer, <kbd>S</kbd> to skip${training.tab === "vehicles" ? ", <kbd>1</kbd>–<kbd>4</kbd> to correct the vehicle type" : ""}.${training.answered || training.done ? ` <strong>${training.answered + training.done}</strong> answered so far.` : ""}</p>`;
+    const head = `${pageHeading("Training", tabs)}<p class="page-lead">Answer what the system was unsure about: each answer goes into its training and test sets (collected every 10 minutes). Keys: <kbd>A</kbd> / <kbd>B</kbd> to answer, <kbd>S</kbd> to skip${training.tab === "vehicles" ? ", <kbd>1</kbd>–<kbd>0</kbd> to give the vehicle type (tricycle, jeepney, multicab…)" : ""}.${training.answered || training.done ? ` <strong>${training.answered + training.done}</strong> answered so far.` : ""}</p>`;
     if (!isLive()) return `${head}<div class="panel empty-state"><span class="empty-icon">${icon("training", 19)}</span><strong>Sign in to the live workspace</strong><small>Questions come from the live cameras.</small></div>`;
     const edit = can("operator");
     const card = training.tab === "vehicles" ? vehicleCard(vehicles[0], edit) : incidentCard(incidents[0], edit);
@@ -2718,7 +2721,7 @@
         <h2>Is the thing in the yellow box a vehicle?</h2>
         <p class="muted">The detector thought: <strong>${escapeHtml(item.guess || "vehicle")}</strong> (${Math.round((item.confidence || 0) * 100)}% sure).</p>
         <div class="training-answers"><button class="button button-primary training-a" data-action="training-answer" data-answer="yes" ${edit ? "" : "disabled"}><kbd>A</kbd> Yes, a vehicle</button><button class="button button-secondary training-b" data-action="training-answer" data-answer="no" ${edit ? "" : "disabled"}><kbd>B</kbd> No</button><button class="button button-quiet" data-action="training-answer" data-answer="skip" ${edit ? "" : "disabled"}><kbd>S</kbd> Not sure</button></div>
-        <div class="training-types" role="radiogroup" aria-label="Vehicle type, if yes">${VEHICLE_TYPES.map((v, i) => `<button role="radio" aria-checked="${v === type}" class="${v === type ? "selected" : ""}" data-action="training-type" data-type="${v}"><kbd>${i + 1}</kbd> ${v}</button>`).join("")}</div>
+        <div class="training-types" role="radiogroup" aria-label="Vehicle type, if yes">${VEHICLE_TYPES.map((v, i) => `<button role="radio" aria-checked="${v === type}" class="${v === type ? "selected" : ""}" data-action="training-type" data-type="${v}"><kbd>${typeKey(i)}</kbd> ${v}</button>`).join("")}</div>
         <div class="training-foot"><small class="muted">${training.items.length - 1} more waiting${edit ? "" : " · operators and admins answer"}</small>${undoButton()}</div>
       </div></section>`;
   }
@@ -2776,7 +2779,7 @@
   document.addEventListener("keydown", (event) => {
     if (state.page !== "training" || event.ctrlKey || event.metaKey || event.altKey || event.target.closest?.("input, textarea, select, [contenteditable]")) return;
     const key = event.key.toLowerCase();
-    if (training.tab === "vehicles" && ["1", "2", "3", "4"].includes(key) && training.items[0]) { training.kind = { id: training.items[0].id, value: VEHICLE_TYPES[Number(key) - 1] }; renderPage(); return; }
+    if (training.tab === "vehicles" && /^[0-9]$/.test(key) && training.items[0]) { const v = VEHICLE_TYPES[key === "0" ? 9 : Number(key) - 1]; if (v) { training.kind = { id: training.items[0].id, value: v }; renderPage(); } return; }
     const value = { a: training.tab === "vehicles" ? "yes" : "real", b: training.tab === "vehicles" ? "no" : "false_alarm", s: "skip" }[key];
     if (!value) return;
     event.preventDefault();
