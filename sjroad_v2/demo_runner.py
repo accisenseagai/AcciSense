@@ -15,6 +15,7 @@ import os
 import secrets
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -30,6 +31,8 @@ MAX_RUN_S = 30 * 60
 MEDIAMTX_API = "http://127.0.0.1:9997"
 RTSP = "rtsp://127.0.0.1:8554"
 PYTHON = sys.executable
+START_TIMEOUT_S = 120      # the scanner loads its models in about 10 s (longer on the first run after a restart)
+AI_VIEW_WAIT_S = 15        # how long to wait for MediaMTX to receive the first AI frames
 
 
 def now():
@@ -90,6 +93,25 @@ def ai_stream(db, cam):
         return None, None
 
 
+def wait_ai_view(path):
+    """Until MediaMTX has the first AI frames on the path, so the dashboard's AI view plays at once."""
+    end = time.time() + AI_VIEW_WAIT_S
+    while time.time() < end:
+        try:
+            if requests.get(f"{MEDIAMTX_API}/v3/paths/get/{quote(path)}", timeout=3).json().get("ready"):
+                return True
+        except (requests.RequestException, ValueError):
+            pass
+        time.sleep(0.5)
+    log(f"{path}: the AI view is not on the gateway yet; showing the camera anyway")
+    return False
+
+
+def cancelled_now(db, rid):
+    state = db.get("demo_runs", f"select=status&id=eq.{rid}")
+    return bool(state) and state[0]["status"] == "cancelled"
+
+
 def upload(folder, cam, *extra):
     out = subprocess.run([PYTHON, "upload_supabase.py", "--folder", str(folder), "--camera", cam, *extra],
                          cwd=HERE, capture_output=True, text=True, encoding="utf-8", errors="replace")
@@ -107,26 +129,57 @@ def handle(db, run):
     path, ai_url = None, None
     status, message = "failed", ""
     try:
+        # The camera stays "starting" (no video on the dashboard) until the scanner has loaded its models and is
+        # sending its AI view: the clip and the AI view then start together, and the AI view never shows as unreachable.
+        db.update("cameras", f"id=eq.{quote(cam)}", {"status": "maintenance", "stream_url": None, "stream_ai_url": None})
+        patch(db, "demo_runs", f"id=eq.{rid}", {"message": "Starting the AI scanner"})
         log(f"{cam}: downloading {run['title']}")
         download(db, run["clip_url"], video)
         path, ai_url = ai_stream(db, cam)
         cmd = [PYTHON, "-u", "detect_accidents.py", str(video.relative_to(HERE)), "--no-show", "--speed", "1", "--no-sound",
                "--incidents", str(folder)] + (["--publish", f"{RTSP}/{path}"] if path else [])
+        ready_line = "publishing the AI view live" if path else "ready - starting video"
         with open(folder / "detector.log", "a", encoding="utf-8") as out:
-            child = subprocess.Popen(cmd, cwd=HERE, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+            child = subprocess.Popen(cmd, cwd=HERE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                     text=True, encoding="utf-8", errors="replace", bufsize=1,
                                      env={**os.environ, "PYTHONIOENCODING": "utf-8"})
-            if ai_url:
-                db.update("cameras", f"id=eq.{quote(cam)}", {"stream_ai_url": ai_url})
-            log(f"{cam}: scanning")
-            started, cancelled = time.time(), False
+            ready = threading.Event()
+
+            def copy_log():
+                for line in child.stdout:
+                    out.write(line)
+                    out.flush()
+                    if ready_line in line:
+                        ready.set()
+            copier = threading.Thread(target=copy_log, daemon=True)
+            copier.start()
+            log(f"{cam}: starting the AI scanner")
+            started = time.time()
+            while not ready.wait(1):
+                if child.poll() is not None or time.time() - started > START_TIMEOUT_S or cancelled_now(db, rid):
+                    break
+            if ready.is_set():
+                if path:
+                    wait_ai_view(path)
+                db.update("cameras", f"id=eq.{quote(cam)}", {"status": "live", "stream_url": run["clip_url"], "stream_ai_url": ai_url})
+                patch(db, "demo_runs", f"id=eq.{rid}", {"message": ""})
+                log(f"{cam}: scanning (started in {time.time() - started:.0f} s)")
+            elif child.poll() is None and not cancelled_now(db, rid):
+                child.kill()
+                raise RuntimeError(f"the AI scanner did not start within {START_TIMEOUT_S} s: see incidents_live\\{cam}\\detector.log")
+            started = time.time()
+            cancelled = cancelled_now(db, rid)
+            if cancelled:
+                child.kill()
             while child.poll() is None:
                 time.sleep(POLL_S)
                 upload(folder, cam, "--min-age", "20")   # alerts reach the dashboard while the clip still plays
-                state = db.get("demo_runs", f"select=status&id=eq.{rid}")
-                cancelled = bool(state) and state[0]["status"] == "cancelled"
+                cancelled = cancelled_now(db, rid)
                 if cancelled or time.time() - started > MAX_RUN_S:
                     child.kill()
                     break
+            child.wait()
+            copier.join(10)   # the last lines reach detector.log before it closes
         upload(folder, cam, "--min-age", "0")
         upload(folder, cam, "--backfill-clips")
         alerts = sum(1 for a in read_jsonl(folder / "incidents.jsonl") if Path(str(a.get("source", ""))).name == video.name)

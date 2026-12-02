@@ -177,9 +177,10 @@
   const isDemoFeed = (url) => /\/assets\/demo\//.test(url || "");
   function streamSurface(camera, compact = false) {
     const url = isLive() ? streamFor(camera) : "";
-    const reason = url ? "Connecting…" : camera.status === "offline" ? "Camera offline" : camera.status === "maintenance" ? "Maintenance in progress"
+    const demoStarting = camera.status === "maintenance" && camera.id.startsWith("DEMO-");
+    const reason = url ? "Connecting…" : camera.status === "offline" ? "Camera offline" : demoStarting ? "Starting the AI scanner…" : camera.status === "maintenance" ? "Maintenance in progress"
       : isLive() ? "No stream address yet" : "Stream source not configured";
-    const hint = compact || url ? "" : isLive() ? (can("admin") ? "Add the camera's HLS or MJPEG address in its camera settings." : "An admin adds the stream address in camera settings.")
+    const hint = compact || url ? "" : demoStarting ? "The video starts with the AI view once the scanner on the laptop is ready (about 10 seconds)." : isLive() ? (can("admin") ? "Add the camera's HLS or MJPEG address in its camera settings." : "An admin adds the stream address in camera settings.")
       : "Video sources can be attached through the frontend stream adapter.";
     return `<div class="stream-surface ${compact ? "compact-stream" : ""}" data-camera-id="${escapeHtml(camera.id)}"${url ? ` data-stream="${escapeHtml(url)}"` : ""}${url && camera.streamAiUrl ? ` data-stream-raw="${escapeHtml(camera.streamUrl)}" data-stream-ai="${escapeHtml(camera.streamAiUrl)}"` : ""}><video ${compact ? "" : 'id="camera-video"'} class="stream-video" data-camera-id="${escapeHtml(camera.id)}" muted playsinline crossorigin="anonymous"></video><div class="stream-empty">${icon("camera", compact ? 18 : 24)}<strong>${reason}</strong>${hint ? `<small>${hint}</small>` : ""}</div><span class="stream-status ${camera.status}"><i></i>${escapeHtml(cameraState(camera))}</span>${url && isDemoFeed(url) ? `<span class="stream-demo" title="This camera plays a recorded test clip on a loop">Test clip</span>` : ""}${url && camera.streamAiUrl && !isDemoFeed(camera.streamAiUrl) ? `<span class="stream-scan" title="The accident scanner is watching this camera live (its AI view is being published)"><i></i>AI scanning</span>` : ""}${url && camera.streamAiUrl && !compact ? viewSwitch(true) : ""}</div>`;
   }
@@ -1717,9 +1718,10 @@
     clearTimeout(demoRunTimer);
     if (onTab && state.demoRuns.some((r) => r.status === "queued" || r.status === "running")) {
       demoRunTimer = setTimeout(async () => {
-        const was = state.demoRuns.map((r) => r.status).join();
+        const sig = () => state.demoRuns.map((r) => `${r.status}:${r.message || ""}`).join();
+        const was = sig();
         await loadDemoClips();
-        if (state.demoRuns.map((r) => r.status).join() !== was) { lastDataSignature = ""; loadLiveData(); }   // new incidents, camera off
+        if (sig() !== was) { lastDataSignature = ""; loadLiveData(); }   // camera live once the AI started, new incidents, camera off
       }, 5000);
     }
   }
@@ -1748,10 +1750,11 @@
     const placeOptions = cams.filter((c) => !c.id.startsWith("DEMO-") && c.lat != null).map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)} · ${escapeHtml(c.location || c.id)}</option>`).join("");
     const runState = { queued: ["pill-warn", "Waiting for the laptop scanner"], running: ["pill-run", "AI scanning"], done: ["pill-ok", "Done"], failed: ["pill-bad", "Failed"], cancelled: ["", "Stopped"] };
     const runs = (state.demoRuns || []).map((r) => {
-      const [cls, label] = runState[r.status] || ["", r.status];
+      const starting = r.status === "running" && /^Starting/.test(r.message || "");
+      const [cls, label] = starting ? ["pill-warn", "Starting AI…"] : runState[r.status] || ["", r.status];
       return `<li class="demo-run"><div><strong>${escapeHtml(r.title)}</strong><small>${escapeHtml(r.camera_id)} · ${escapeHtml(new Date(r.created_at).toLocaleString())}${r.message ? ` · ${escapeHtml(r.message)}` : ""}</small></div><span class="pill ${cls}">${label}</span>${r.status === "queued" || r.status === "running" ? `<button type="button" class="text-button" data-action="demo-run-cancel" data-id="${escapeHtml(r.id)}" data-camera="${escapeHtml(r.camera_id)}" data-status="${r.status}" ${busy}>Stop</button>` : "<span></span>"}</li>`;
     }).join("");
-    const aiRun = `<section class="panel settings-card hack-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("spark", 17)}</span><div><h2>Run the AI on a video</h2><p>For demos: upload a crash video. It plays as a temporary camera while the accident scanner on the laptop watches it at real time. Crashes it finds become real incidents and send the alert texts and calls. When the video ends the camera switches itself off; the incidents stay.</p></div></div>
+    const aiRun = `<section class="panel settings-card hack-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("spark", 17)}</span><div><h2>Run the AI on a video</h2><p>For demos: upload a crash video. It plays as a temporary camera once the accident scanner on the laptop has started (about 10 seconds), so the video and the AI view start together. Crashes it finds become real incidents and send the alert texts and calls. When the video ends the camera switches itself off; the incidents stay.</p></div></div>
       <form id="demo-run-form" class="ops-form">
         <div class="form-columns">
           <label class="form-field"><span class="field-label">Video</span><input name="video" type="file" accept="video/mp4" required/><small class="field-hint">MP4, up to 100 MB. Short clips (under 2 minutes) demo best.</small></label>
@@ -2298,7 +2301,7 @@
       return demoTask("Uploading the video…", async () => {
         const clipUrl = await window.ACCISENSE_DATA.uploadDemo(video, `run-${cameraId.toLowerCase()}.mp4`);
         await window.ACCISENSE_DATA.write("POST", "cameras", "", { id: cameraId, name: `Demo: ${title}`, location: place.location || null, location_description: place.locationDescription || null,
-          lat: place.lat, lng: place.lng, x: place.x, y: place.y, status: "live", stream_url: clipUrl }, "return=minimal");
+          lat: place.lat, lng: place.lng, x: place.x, y: place.y, status: "maintenance", stream_url: null }, "return=minimal");   // the scanner switches it live once its AI view is running
         await window.ACCISENSE_DATA.write("POST", "demo_runs", "", { camera_id: cameraId, clip_url: clipUrl, title }, "return=minimal");
         form.reset();
       }, `AI run queued on ${cameraId}`);
