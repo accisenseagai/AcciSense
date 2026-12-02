@@ -6,6 +6,9 @@
     python vehicle_types.py train      # small image classifier (YOLO11n-cls) -> runs/classify/vtype*/weights/best.pt
     python vehicle_types.py score W    # accuracy per type on the test crops (after SPLIT_HOUR), never trained on
 
+vehicle_types.pt = the best model so far: vtype_experiment.py e3 224 80 200 (224 px, rare types repeated to 200 train
+crops), data built 3 Dec 02:40: 460/733 test crops right (62.8%), the 128 px "train" model above 420/733 (57.3%).
+
 Why a second model instead of new detector classes: the detector finds and tracks vehicles, and detect_accidents.py's
 crash logic is tuned to how it does that. A classifier only looks at each box the detector already found, needs a few
 hundred examples per type instead of thousands of boxed frames, and cannot make tracking worse.
@@ -133,10 +136,11 @@ def cmd_train():
 def cmd_score():
     from ultralytics import YOLO
     model = YOLO(sys.argv[2])
+    imgsz = ((model.ckpt or {}).get("train_args") or {}).get("imgsz", 128)   # score at the size the model learned
     right, total, confusion = {}, {}, {}
     for d in sorted((OUT / "data" / "test").iterdir()):
         for f in d.glob("*.jpg"):
-            got = model.names[int(model.predict(str(f), imgsz=128, verbose=False)[0].probs.top1)]
+            got = model.names[int(model.predict(str(f), imgsz=imgsz, verbose=False)[0].probs.top1)]
             total[d.name] = total.get(d.name, 0) + 1
             right[d.name] = right.get(d.name, 0) + (got == d.name)
             if got != d.name:
