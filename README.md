@@ -28,7 +28,7 @@ AcciSense watches existing road CCTV cameras, detects vehicle accidents, and put
 - **Forgotten password:** an admin clicks "Send password link" next to the person.
 - **Remove access:** switch the person off. It takes effect at once. Accounts are kept so the incident history still shows who did what.
 - **Keep public sign-ups off** (Supabase, then Authentication, then Sign In / Providers). Accounts come only from admins.
-- **First admin:** created once by the `alerts` function's `bootstrap-admin` action, which needs the database trigger secret and refuses when an admin already exists.
+- **First admin:** created once by the "alerts" function's `bootstrap-admin` action, which needs the database trigger secret and refuses when an admin already exists.
 
 ## Live camera video
 
