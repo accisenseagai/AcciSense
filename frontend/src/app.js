@@ -148,7 +148,8 @@
     broadcast: '<circle cx="12" cy="12" r="2"/><path d="M16.2 7.8a6 6 0 0 1 0 8.4M7.8 16.2a6 6 0 0 1 0-8.4M19.1 4.9a10 10 0 0 1 0 14.2M4.9 19.1a10 10 0 0 1 0-14.2"/>',
     trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><path d="M10 11v6"/><path d="M14 11v6"/>',
     history: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>',
-    keyboard: '<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M8 13h.01M12 13h.01M16 13h.01M8 16h8"/>'
+    keyboard: '<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M8 13h.01M12 13h.01M16 13h.01M8 16h8"/>',
+    info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 7.5h.01"/>'
   };
   function icon(name, size = 18, extra = "") {
     return `<svg class="icon ${extra}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ICONS.spark}</svg>`;
@@ -2687,7 +2688,7 @@
   // tricycle includes e-trikes; multicab = the small Suzuki-type utility vans and pickups; pedicab = a bicycle with a sidecar.
   const VEHICLE_TYPES = ["car", "motorcycle", "tricycle", "jeepney", "multicab", "van", "bus", "truck", "bicycle", "pedicab"];
   const typeKey = (i) => (i === 9 ? "0" : String(i + 1));
-  const training = { tab: "vehicles", items: [], answered: 0, loaded: false, loading: false, error: "", kind: null, last: null, done: 0 };
+  const training = { tab: "vehicles", items: [], answered: 0, loaded: false, loading: false, error: "", kind: null, last: null, done: 0, guide: false };
   async function loadTrainingItems() {
     if (!isLive()) return;
     training.loading = true;
@@ -2721,9 +2722,30 @@
         <h2>Is the thing in the yellow box a vehicle?</h2>
         <p class="muted">The detector thought: <strong>${escapeHtml(item.guess || "vehicle")}</strong> (${Math.round((item.confidence || 0) * 100)}% sure).</p>
         <div class="training-answers"><button class="button button-primary training-a" data-action="training-answer" data-answer="yes" ${edit ? "" : "disabled"}><kbd>A</kbd> Yes, a vehicle</button><button class="button button-secondary training-b" data-action="training-answer" data-answer="no" ${edit ? "" : "disabled"}><kbd>B</kbd> No</button><button class="button button-quiet" data-action="training-answer" data-answer="skip" ${edit ? "" : "disabled"}><kbd>S</kbd> Not sure</button></div>
-        <div class="training-types" role="radiogroup" aria-label="Vehicle type, if yes">${VEHICLE_TYPES.map((v, i) => `<button role="radio" aria-checked="${v === type}" class="${v === type ? "selected" : ""}" data-action="training-type" data-type="${v}"><kbd>${typeKey(i)}</kbd> ${v}</button>`).join("")}</div>
+        <div class="training-types" role="radiogroup" aria-label="Vehicle type, if yes">${VEHICLE_TYPES.map((v, i) => `<button role="radio" aria-checked="${v === type}" class="${v === type ? "selected" : ""}" data-action="training-type" data-type="${v}"><kbd>${typeKey(i)}</kbd> ${v}</button>`).join("")}<button type="button" class="training-guide-button ${training.guide ? "open" : ""}" data-action="training-guide" aria-expanded="${training.guide}" aria-controls="vehicle-guide" aria-label="Examples of each vehicle type" title="What each type looks like">${icon("info", 16)}</button></div>
+        ${training.guide ? vehicleGuide() : ""}
         <div class="training-foot"><small class="muted">${training.items.length - 1} more waiting${edit ? "" : " · operators and admins answer"}</small>${undoButton()}</div>
       </div></section>`;
+  }
+  // The "i" next to the types: what each answer should look like, with real examples from these cameras, so every
+  // operator answers the same way (most mix-ups: jeepney vs multicab vs van, and a tricycle called a motorcycle).
+  const VEHICLE_GUIDE = {
+    car: "Sedan, hatchback, SUV or pickup used as a private car.",
+    motorcycle: "Two wheels and an engine, with or without riders. Nothing attached at the side.",
+    tricycle: "Motorcycle with a sidecar or cab for passengers or cargo. E-trikes count as tricycles too.",
+    jeepney: "Passenger jeep (PUJ): long body, open at the back, passengers on side benches.",
+    multicab: "Small boxy Suzuki-type mini pickup or mini van, shorter than a car.",
+    van: "Closed van: Hiace, Urvan, L300 FB, panel van.",
+    bus: "Large passenger bus.",
+    truck: "Cargo truck: box, flatbed or tanker, bigger than a pickup.",
+    bicycle: "Pedal bicycle without a sidecar.",
+    pedicab: "Pedal bicycle with a sidecar (padyak).",
+    not_vehicle: "Answer No for these: stalls, tarps, umbrellas, signs, fences, piles of goods.",
+  };
+  const GUIDE_PICS = { car: 2, motorcycle: 2, tricycle: 2, jeepney: 2, multicab: 2, van: 2, bus: 0, truck: 2, bicycle: 2, pedicab: 2, not_vehicle: 2 };
+  function vehicleGuide() {
+    const card = (type) => `<figure class="guide-item"><figcaption><strong>${type === "not_vehicle" ? "Not a vehicle" : escapeHtml(type)}</strong><span>${escapeHtml(VEHICLE_GUIDE[type])}</span></figcaption>${GUIDE_PICS[type] ? `<div class="guide-pics">${Array.from({ length: GUIDE_PICS[type] }, (_, n) => `<img src="src/assets/vehicle-types/${type.replace("_", "-")}-${n + 1}.jpg" alt="Example: ${type === "not_vehicle" ? "not a vehicle" : escapeHtml(type)}" loading="lazy" width="200" height="150"/>`).join("")}</div>` : `<div class="guide-pics guide-none">No example from these cameras yet</div>`}</figure>`;
+    return `<div class="vehicle-guide" id="vehicle-guide" role="region" aria-label="What each vehicle type looks like"><div class="guide-head"><strong>What each type looks like</strong><button type="button" class="icon-button tiny" data-action="training-guide" aria-label="Close the examples">${icon("close", 14)}</button></div><div class="guide-grid">${[...VEHICLE_TYPES, "not_vehicle"].map(card).join("")}</div></div>`;
   }
   function incidentCard(incident, edit) {
     if (!incident) return `<div class="panel empty-state"><span class="empty-icon">${icon("check", 19)}</span><strong>Every incident with a clip is answered</strong><small>New alerts appear here.</small>${undoButton()}</div>`;
@@ -3367,6 +3389,7 @@
       case "training-tab": training.tab = target.dataset.tab; renderPage(); break;
       case "training-answer": answerVehicle(target.dataset.answer); break;
       case "training-verdict": answerIncident(target.dataset.verdict); break;
+      case "training-guide": training.guide = !training.guide; renderPage(); break;
       case "training-type": if (training.items[0]) { training.kind = { id: training.items[0].id, value: target.dataset.type }; renderPage(); } break;
       case "training-undo": undoTraining(); break;
       case "osm-import": importOsmResponders(); break;
