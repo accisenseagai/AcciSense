@@ -3592,3 +3592,5 @@ body.depth-ui .camera-pin { box-shadow: 0 1px 0 rgba(255, 255, 255, .45) inset, 
 
 .ped-setting { gap: 6px; }
 .ped-setting .toggle-field { justify-content: flex-start; }
+.twilio-test { display: grid; gap: 6px; }
+.twilio-test .field-hint { color: var(--muted); font-size: 12px; }

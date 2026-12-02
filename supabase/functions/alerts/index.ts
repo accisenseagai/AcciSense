@@ -278,6 +278,7 @@ const roleRank = (r: string | null | undefined) => ROLES.indexOf(r ?? "");
 const NEEDS: Record<string, string> = {
   auto: "operator", voice: "operator", bridge: "operator", checked: "operator", routes: "operator",
   "save-token": "admin", "invite-staff": "admin", "reset-link": "admin", "update-staff": "admin", "save-secrets": "admin", "test-sms": "admin",
+  "test-twilio": "admin",
 };
 const validOrigin = (o: unknown) => typeof o === "string" && /^(https:\/\/[a-z0-9.-]+|http:\/\/(localhost|127\.0\.0\.1)(:\d+)?)$/i.test(o);
 const validEmail = (e: unknown) => typeof e === "string" && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
@@ -542,6 +543,27 @@ async function handle(req: Request): Promise<Response> {
     // call: true asks the AcciSense Gateway app to ring the number instead (a "[call]" message)
     const r = await smsGate(to, payload.call ? "[call] This is an AcciSense test call. If you can hear this message, spoken alerts work on this phone." : "AcciSense test: texts from the dashboard reach this number through the SMS gateway phone.");
     await audit(userId, payload.call ? "test call" : "test SMS", to, { ok: r.ok, error: r.ok ? null : r.error });
+    return json(r, r.ok ? 200 : 502);
+  }
+
+  // Settings > Emergency alerts and Settings > Hackathon: one Twilio text or call to a number the admin typed, to show
+  // the setup works. Sent even while alerts are off or in test mode (it is a test, never an alert), and kept in the admin log.
+  if (payload.action === "test-twilio") {
+    const to = e164(payload.to);
+    if (!to) return json({ error: "enter the number in international format, like +639171234567" }, 400);
+    const { data: settings } = await db.from("alert_settings").select("twilio_account_sid, twilio_from_number").eq("id", 1).single();
+    const token = secrets?.twilio_auth_token ?? null;
+    if (!token || !settings?.twilio_account_sid || !settings?.twilio_from_number)
+      return json({ error: "Twilio is not set up: save the Account SID, Auth Token and sender number first" }, 400);
+    const sample = "AcciSense TEST alert: collision at a demo camera, severity High. Nearest responder notified. This is a test from the dashboard, no action needed.";
+    const r = payload.call
+      ? await twilio(settings, token, "Calls", { To: to, Twiml: `<Response><Say voice="Polly.Joanna">${xml("This is an AcciSense test call. " +
+          "When a severe crash is detected, the nearest responder hears a message like this one, with the place and the severity. Test complete.")}</Say></Response>` })
+      : await twilio(settings, token, "Messages", { To: to, Body: sample });
+    await audit(userId, payload.call ? "Twilio test call" : "Twilio test SMS", to, { ok: r.ok, error: r.ok ? null : r.error });
+    // a trial account reaches verified numbers only: say how to fix it instead of Twilio's bare code
+    if (!r.ok && /^2160[89]|^21219|unverified/i.test(r.error ?? ""))
+      return json({ ok: false, error: `${r.error}. A Twilio trial account can only reach verified numbers: add this one under Phone Numbers > Verified Caller IDs in Twilio.` }, 502);
     return json(r, r.ok ? 200 : 502);
   }
 

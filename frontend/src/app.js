@@ -1861,7 +1861,10 @@
         <div><strong>${tests.length} test incident${tests.length === 1 ? "" : "s"}</strong><small>Shown in Incident logs with a Test label.</small></div><button class="button button-secondary" data-action="demo-clear-incidents" ${tests.length ? busy : "disabled"}>${icon("trash", 14)} Remove test incidents</button>
         <div><strong>${feeds.length} camera${feeds.length === 1 ? "" : "s"} playing a test clip</strong><small>${feeds.map((c) => escapeHtml(c.id)).join(", ") || "None"}</small></div><button class="button button-secondary" data-action="demo-clear-feeds" ${feeds.length ? busy : "disabled"}>${icon("close", 14)} Stop test feeds</button>
       </div></section>`;
-    return `<div class="settings-grid hack-settings">${aiRun}${upload}${library}${cleanup}</div>`;
+    const s = state.alertSettings || {};
+    const twilioCard = `<section class="panel settings-card hack-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("bell", 17)}</span><div><h2>Test the Twilio alerts</h2><p>For demos: send a sample alert text or a test call to a phone in the room, to show how responders are reached. ${s.twilio_from_number ? `Sent from ${escapeHtml(s.twilio_from_number)}.` : ""}</p></div></div>
+      ${twilioTestRow(s)}</section>`;
+    return `<div class="settings-grid hack-settings">${aiRun}${twilioCard}${upload}${library}${cleanup}</div>`;
   }
 
   // The first frame worth showing, as a JPEG, for the incident's snapshot and the clip's poster.
@@ -2246,6 +2249,14 @@
     return `<div class="settings-grid alerts-settings">${can("admin") ? alertModeCard() + cameraLocationsCard() : ""}${respondersCard()}</div>`;
   }
 
+  // One Twilio text or call to a typed number (default: the first test number), to show the setup works.
+  function twilioTestRow(s) {
+    const ready = Boolean(s?.twilio_account_sid && s?.twilio_token_set && s?.twilio_from_number);
+    return `<div class="twilio-test"><div class="msgkey-test"><input type="tel" inputmode="tel" value="${escapeHtml((s?.test_numbers || [])[0] || "")}" placeholder="+639171234567" aria-label="Number for a Twilio test"/>
+      <button type="button" class="button button-secondary" data-action="test-twilio" ${ready ? "" : "disabled"}>${icon("broadcast", 15)} Send test SMS</button>
+      <button type="button" class="button button-secondary" data-action="test-twilio" data-call="1" ${ready ? "" : "disabled"}>${icon("bell", 15)} Test call</button></div>
+      <small class="field-hint">${ready ? "Sends a sample alert text, or a call that speaks a short test message, through Twilio to this number. Sent even while alerts are off; never to responders." : "Save the Account SID, Auth Token and sender number first."}</small></div>`;
+  }
   // Off / Test / Live as one choice, a readiness checklist, then who gets what. Twilio keys and routing are tucked away.
   function alertModeCard() {
     const s = state.alertSettings || {};
@@ -2287,7 +2298,8 @@
             <label class="form-field"><span class="field-label">Account SID</span><input name="twilio_account_sid" value="${escapeHtml(s.twilio_account_sid || "")}" placeholder="AC…" autocomplete="off" spellcheck="false"/></label>
             <label class="form-field"><span class="field-label">Auth Token</span><input name="twilio_auth_token" type="password" autocomplete="new-password" placeholder="${s.twilio_token_set ? "Saved · type a new one to replace it" : "Not set"}"/><small class="field-hint">Stored on the server, never sent back to the browser.</small></label>
             <label class="form-field"><span class="field-label">Sender number</span><input name="twilio_from_number" value="${escapeHtml(s.twilio_from_number || "")}" placeholder="+1…" inputmode="tel"/></label>
-          </div></details>
+          </div>
+          <h3 class="form-section-title">Test Twilio</h3>${twilioTestRow(s)}</details>
         <details class="form-details"><summary><span>${icon("layers", 15)} Advanced</span><span class="muted">${escapeHtml(s.responder_radius_km ?? 15)} km radius</span></summary>
           <div class="form-columns">
             <label class="form-field"><span class="field-label">Responder search radius (km by road)</span><input name="responder_radius_km" type="number" min="1" max="100" step="1" value="${escapeHtml(s.responder_radius_km ?? 15)}"/></label>
@@ -3632,6 +3644,18 @@ Their current password keeps working until they use the link.`)) staffAction({ a
         const fields = { brevo: { brevo_api_key: "" }, gmail: { gmail_app_password: "" }, sms: { smsgate_user: "", smsgate_password: "" } }[group];
         const label = { brevo: "the Brevo key", gmail: "the Gmail app password", sms: "the SMS gateway login" }[group];
         if (fields && window.confirm(`Remove ${label}? Messages that need it stop until a new one is saved.`)) opsWrite(() => window.ACCISENSE_DATA.alerts({ action: "save-secrets", ...fields }), "Removed");
+        break;
+      }
+      case "test-twilio": {
+        const input = target.closest(".twilio-test")?.querySelector("input");
+        const to = (input?.value || "").replace(/[\s()-]/g, "");
+        if (!/^\+\d{8,15}$/.test(to)) { showToast("Enter a number", "In international format, like +639171234567."); break; }
+        const call = target.dataset.call === "1";
+        target.disabled = true;
+        window.ACCISENSE_DATA.alerts({ action: "test-twilio", to, call })
+          .then(() => showToast(call ? "Twilio test call placed" : "Twilio test SMS sent", call ? `${to} should ring in a few seconds.` : `It should reach ${to} within a minute.`))
+          .catch((error) => showToast(call ? "Twilio test call failed" : "Twilio test SMS failed", error.message))
+          .finally(() => { target.disabled = false; });
         break;
       }
       case "test-sms": {
