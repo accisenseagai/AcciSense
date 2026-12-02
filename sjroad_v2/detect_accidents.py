@@ -437,6 +437,7 @@ class AccidentEngine:
         self.two_wheel = set(TWO_WHEEL_CLS)
         self.wheeled = set()    # tracker ids seen as a vehicle at least once (forgotten with the vehicle's track)
         self.dets = []          # this frame's detections without pedestrians
+        self.walkers = []       # this frame's people on foot (pedestrian mode only), for drawing
         self.views = deque()    # (t, grey picture, frame width, frame height, [(vehicle id or -1, box), ...]) of the last seconds
         self.sky = deque(maxlen=25)     # per view: median grey of the top fifth (dark night sky, see NIGHT_SKY)
         self.glare = deque(maxlen=25)   # per view: (saturated blobs, saturated %), see GLARE_BLOOMS
@@ -587,6 +588,7 @@ class AccidentEngine:
         self.wheeled.update(int(i) for i in dets[dets[:, 6] != self.rider_cls, 4])
         walkers = [d for d in everything if self.pedestrians and self.rider_cls is not None and int(d[6]) == self.rider_cls
                    and int(d[4]) not in self.wheeled]
+        self.walkers = walkers                          # drawn on the AI view as "person" (pedestrian mode only)
         dets = self.dets = dets[[int(i) in self.wheeled for i in dets[:, 4]]]
         rows = [(float(d[0]), float(d[1]), float(d[2]), float(d[3]), int(d[4]), int(d[6]), float(d[5])) for d in dets]
         present = {self.canon(r[4]) for r in rows if r[4] in self.alias or r[4] in self.tracks}
@@ -1949,6 +1951,9 @@ def main():
             kind = "rider" if int(cls) == RIDER_CLS else kind     # people are tracked only as motorcycle riders
             label = f"{kind} #{cid}".strip() + (f" {SEVERITY_NAMES[dmg].lower()} damage" if dmg else "")
             cv2.putText(frame, label, (int(x1), int(y1) - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 220, 0), 2)
+        for x1, y1, x2, y2, *_ in engine.walkers if draw else ():   # people on foot: a thin box, never part of crash scoring
+            cv2.rectangle(frame, (int(x1), int(y1)), (int(x2), int(y2)), (255, 200, 0), 1)
+            cv2.putText(frame, "person", (int(x1), int(y1) - 4), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 200, 0), 1)
         for s in engine.sites if draw else ():          # what the damage model keeps seeing at one spot
             if len(s["hits"]) >= DMG_MIN_SCANS and s["level"]:   # only a damage level, not an unconfirmed "accident?" guess
                 x1, y1, x2, y2 = (int(v) for v in s["box"])
