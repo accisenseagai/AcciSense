@@ -1881,7 +1881,10 @@
         <div class="save-bar hack-save"><span class="muted save-note">Leave a phone empty to switch it off. A Twilio trial account only reaches numbers verified in Twilio. Alerts must be on (Settings › Emergency alerts).</span><button class="button button-primary" type="submit" ${busy}>${icon("check", 15)} Save phones</button></div>
       </form>
       ${lastRun ? `<p class="muted">Latest run: <strong>${escapeHtml(lastRun.title)}</strong> on ${escapeHtml(lastRun.camera_id)}</p>${rank ? `<ul class="demo-runs">${rank}</ul>` : `<p class="muted">No demo phone in range of this run's camera.</p>`}${sends ? `<ul class="demo-runs">${sends}</ul>` : `<p class="muted">Nothing sent yet: the text and call go out when the AI detects the crash.</p>`}` : `<p class="muted">Start an AI run to rank the phones.</p>`}</section>`;
-    return `<div class="settings-grid hack-settings">${aiRun}${phoneCard}${twilioCard}${upload}${library}${cleanup}</div>`;
+    const pitchCam = getCamera(PITCH.camera);
+    const pitchCard = `<section class="panel settings-card hack-card pitch-card"><div class="settings-card-heading"><span class="settings-card-icon">${icon("play", 17)}</span><div><h2>Pitch day</h2><p>One button for the stage. Opens full screen with ${escapeHtml(PITCH.camera)} live and its AI view, then switches to a recorded crash: a car hits a motorcyclist. The crash shows at 0:25: the incident is filed, and the nearest demo phone gets the alert text and call. The feed stops at 0:35. The crash and its AI view were recorded from the real detector (rated Critical), so the result is the same every time.</p></div></div>
+      <div class="save-bar hack-save"><span class="muted save-note">${!pitchCam ? `${escapeHtml(PITCH.camera)} is not in the camera list.` : demoPhoneSlots().some((p) => p?.active) ? "Uses the demo phones below. Press Esc to close." : "Save the demo phones below first, or the alert goes to the test numbers."}</span><button type="button" class="button button-primary" data-action="pitch-day" ${pitchCam && !state.demoBusy ? "" : "disabled"}>${icon("play", 15)} Start pitch day</button></div></section>`;
+    return `<div class="settings-grid hack-settings">${pitchCard}${aiRun}${phoneCard}${twilioCard}${upload}${library}${cleanup}</div>`;
   }
 
   // The first frame worth showing, as a JPEG, for the incident's snapshot and the clip's poster.
@@ -1910,6 +1913,122 @@
       if (p?.active) await window.ACCISENSE_DATA.write("PATCH", "responders", `?id=eq.${p.id}`, { lat: spot.lat + (i + 1) / KM_PER_DEG_LAT, lng: spot.lng, updated_at: new Date().toISOString() }, "return=minimal");
     }
   }
+  // ===== Pitch day (Settings > Hackathon): a fixed 35 s demo for the stage =====
+  // 0 s: PITCH.camera's live feed and live AI view. At alertAt - detectAt the recorded crash takes over (test_video_4: a car hits a
+  // motorcyclist; its AI view recorded from the real detector, which flags the crash detectAt s in and rates it CRITICAL), so the crash
+  // shows at alertAt. Then a test incident is filed on a temporary DEMO-PITCH camera at the same spot and the alert is
+  // requested: the real nearest-responder check picks the nearest demo phone, which is texted and called. Stops at endAt.
+  // Own players and its own element on <body>: page re-renders (stopStreams) never touch it.
+  const PITCH = { camera: "CAM-010", raw: "src/assets/demo/pitch-cam.mp4", ai: "src/assets/demo/pitch-ai.mp4", poster: "src/assets/demo/pitch.jpg",
+                  detectAt: 7.84, alertAt: 25, endAt: 35 };
+  let pitch = null;
+  const pitchClock = (t) => `0:${String(Math.min(Math.floor(t), PITCH.endAt)).padStart(2, "0")}`;
+  function pitchLog(text, tone = "") {
+    if (!pitch) return;
+    const li = Object.assign(document.createElement("li"), { className: tone });
+    li.innerHTML = `<time>${pitchClock(pitch.now || 0)}</time><span>${escapeHtml(text)}</span>`;
+    $(".pitch-log", pitch.el).append(li);
+  }
+  function pitchPlay(video, url) {
+    if (streamKind(url) !== "hls") { video.src = url; video.play().catch(() => {}); return; }
+    loadHls().then((Hls) => {
+      if (!pitch || !video.isConnected) return;
+      if (!Hls?.isSupported()) { video.src = url; video.play().catch(() => {}); return; }
+      const player = new Hls({ lowLatencyMode: true, liveSyncDuration: 1, liveMaxLatencyDuration: 10, maxLiveSyncPlaybackRate: 1.5 });
+      pitch.players.push(player);
+      player.loadSource(url); player.attachMedia(video); video.play().catch(() => {});
+    }).catch(() => {});
+  }
+  async function pitchSetup(cam) {
+    // the temporary camera the incident belongs to: CAM-010's spot, never streamed (the scanner leaves it alone)
+    await window.ACCISENSE_DATA.write("POST", "cameras", "", { id: pitch.cameraId, name: "Demo: Pitch day", location: cam.location || null,
+      location_description: cam.locationDescription || null, lat: cam.lat, lng: cam.lng, x: cam.x, y: cam.y, status: "maintenance", stream_url: null }, "return=minimal");
+    if (!demoPhoneSlots().some((p) => p?.active)) { pitchLog("No demo phones saved: the alert goes to the test numbers", "warn"); return; }
+    await placeDemoPhones(cam);
+    await window.ACCISENSE_DATA.alerts({ action: "routes", camera_ids: [pitch.cameraId] }).catch(() => {});
+  }
+  async function pitchFile() {
+    const at = new Date(), pad = (n) => String(n).padStart(2, "0"), abs = (path) => new URL(path, location.href).href;
+    const cam = getCamera(PITCH.camera) || {};
+    pitchLog("Accident detected: car hits a motorcyclist, severity CRITICAL", "bad");
+    try {
+      await pitch.setup;
+      const id = `TEST-PITCH-${pitch.stamp}`;
+      await window.ACCISENSE_DATA.write("POST", "incidents", "", {
+        id, is_test: true, date: localDateKey(at), time: `${pad(at.getHours() % 12 || 12)}:${pad(at.getMinutes())} ${at.getHours() < 12 ? "AM" : "PM"}`,
+        severity: "High", type: "collision with a motorcycle or bicycle", kind: "collision", vru: true, description: "Pitch day demo (Settings › Hackathon): recorded crash, recorded AI result.",
+        camera_id: pitch.cameraId, location: cam.location || null, location_description: cam.locationDescription || null,
+        footage_ref: abs(PITCH.poster), clip_ref: abs(PITCH.raw), clip_ai_ref: abs(PITCH.ai), source: `hackathon:pitch:${pitch.stamp}`, t_event: PITCH.detectAt,
+        confidence: 0.53, detector_severity: "CRITICAL", final_severity: "CRITICAL", impact_level: "CRITICAL", final_medical: "IMMEDIATE",
+        final_medical_why: "motorcycle or bicycle rider involved (unprotected)", final_confidence: 0.53, vehicles_involved: 2, debris: false
+      }, "return=minimal");
+      pitchLog(`Incident ${id} filed`);
+      const r = await window.ACCISENSE_DATA.alerts({ action: "auto", incident_id: id, request_key: crypto.randomUUID() });
+      pitchLog(`Nearest responder: ${r.responder || "none in range"}`);
+      for (const x of r.results || []) pitchLog(x.ok ? "Alert text sent" : `Text not sent: ${x.error || "failed"}`, x.ok ? "ok" : "bad");
+      if (r.called) pitchLog(r.called.ok ? `Calling ${r.responder}` : `Call failed: ${r.called.error || "failed"}`, r.called.ok ? "ok" : "bad");
+    } catch (error) {
+      pitchLog(`Alert not sent: ${error.message}`, "bad");
+    }
+  }
+  function pitchStart() {
+    if (pitch) return;
+    const cam = getCamera(PITCH.camera);
+    if (!cam) return showToast(`${PITCH.camera} is not in the camera list`);
+    const now = new Date(), pad = (n) => String(n).padStart(2, "0");
+    const stamp = `${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+    const el = Object.assign(document.createElement("div"), { className: "pitch" });
+    el.setAttribute("role", "dialog"); el.setAttribute("aria-modal", "true"); el.setAttribute("aria-label", "Pitch day demo");
+    const pane = (label, cls) => `<figure class="pitch-pane"><video class="${cls}-live" muted playsinline crossorigin="anonymous"></video><video class="${cls}-rec" muted playsinline preload="auto" hidden></video><figcaption>${label}</figcaption></figure>`;
+    el.innerHTML = `<header class="pitch-head"><div><strong>AcciSense</strong><span>${escapeHtml(cam.name)}</span></div><span class="pitch-live">Live</span><time class="pitch-clock">0:00</time><button type="button" class="pitch-close" aria-label="Close the pitch demo">${icon("close", 18)}</button></header>
+      <div class="pitch-panes">${pane("Camera", "cam")}${pane("AI vision", "ai")}<div class="pitch-end" hidden><strong>Feed ended</strong><span>The incident and the alerts are in Incident logs.</span></div></div>
+      <ol class="pitch-log" aria-live="polite"></ol>`;
+    document.body.append(el);
+    pitch = { el, stamp, cameraId: `DEMO-PITCH-${stamp}`, players: [], now: 0, switched: false, filed: false, ended: false };
+    const [camLive, camRec, aiLive, aiRec] = ["cam-live", "cam-rec", "ai-live", "ai-rec"].map((c) => $(`.${c}`, el));
+    camRec.src = PITCH.raw; aiRec.src = PITCH.ai;   // loaded now, so the switch is instant
+    if (cam.streamUrl) pitchPlay(camLive, cam.streamUrl);
+    if (cam.streamAiUrl) pitchPlay(aiLive, cam.streamAiUrl);
+    pitchLog(`${PITCH.camera} live, AI scanning`);
+    pitch.setup = pitchSetup(cam).catch((error) => pitchLog(`Setup problem: ${error.message}`, "bad"));
+    $(".pitch-close", el).addEventListener("click", pitchClose);
+    const t0 = performance.now(), switchAt = PITCH.alertAt - PITCH.detectAt;
+    const tick = () => {
+      if (!pitch || pitch.el !== el) return;
+      // after the switch the clip's own time drives the clock, so a slow network never moves the crash off 0:25
+      pitch.now = pitch.switched ? switchAt + camRec.currentTime : (performance.now() - t0) / 1000;
+      $(".pitch-clock", el).textContent = pitchClock(pitch.now);
+      if (!pitch.switched && pitch.now >= switchAt) {
+        pitch.switched = true;
+        pitch.players.forEach((player) => player.destroy()); pitch.players = [];
+        [camLive, aiLive].forEach((v) => { v.pause(); v.hidden = true; });
+        [camRec, aiRec].forEach((v) => { v.hidden = false; v.currentTime = 0; v.play().catch(() => {}); });
+      }
+      if (pitch.switched && !pitch.filed && camRec.currentTime >= PITCH.detectAt) { pitch.filed = true; pitchFile(); }
+      if (pitch.switched && camRec.currentTime >= PITCH.detectAt + PITCH.endAt - PITCH.alertAt) return pitchEnd();
+      pitch.raf = requestAnimationFrame(tick);
+    };
+    pitch.raf = requestAnimationFrame(tick);
+  }
+  function pitchEnd() {
+    if (!pitch || pitch.ended) return;
+    pitch.ended = true;
+    $$("video", pitch.el).forEach((v) => v.pause());
+    $(".pitch-end", pitch.el).hidden = false;
+    $(".pitch-live", pitch.el).textContent = "Ended";
+    pitchLog("Camera stopped");
+    window.ACCISENSE_DATA.write("PATCH", "cameras", `?id=eq.${encodeURIComponent(pitch.cameraId)}`, { status: "offline" }, "return=minimal").catch(() => {});
+  }
+  function pitchClose() {
+    if (!pitch) return;
+    cancelAnimationFrame(pitch.raf);
+    if (!pitch.ended) window.ACCISENSE_DATA.write("PATCH", "cameras", `?id=eq.${encodeURIComponent(pitch.cameraId)}`, { status: "offline" }, "return=minimal").catch(() => {});
+    pitch.players.forEach((player) => player.destroy());
+    pitch.el.remove();
+    pitch = null;
+    lastDataSignature = ""; loadLiveData(); loadDemoClips();
+  }
+  document.addEventListener("keydown", (event) => { if (event.key === "Escape" && pitch) pitchClose(); });
   async function demoTask(label, work, okTitle) {
     state.demoBusy = label; renderPage();
     let failure = null;
@@ -3670,6 +3789,7 @@ Their current password keeps working until they use the link.`)) staffAction({ a
         }, "AI run stopped");
         break;
       }
+      case "pitch-day": pitchStart(); break;
       case "demo-clear-feeds": {
         const ids = state.cameras.filter((c) => /\/storage\/v1\/object\/public\/demo\/|\/assets\/demo\//.test(c.streamUrl || "")).map((c) => c.id);
         if (window.confirm(`Stop the test clip on ${ids.join(", ")}? Their stream address is cleared.`)) demoTask("Stopping test feeds…", async () => { for (const id of ids) await window.ACCISENSE_DATA.write("PATCH", "cameras", `?id=eq.${encodeURIComponent(id)}`, { stream_url: null, stream_ai_url: null }); }, "Test feeds stopped");

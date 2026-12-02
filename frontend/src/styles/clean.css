@@ -3594,3 +3594,30 @@ body.depth-ui .camera-pin { box-shadow: 0 1px 0 rgba(255, 255, 255, .45) inset, 
 .ped-setting .toggle-field { justify-content: flex-start; }
 .twilio-test { display: grid; gap: 6px; }
 .twilio-test .field-hint { color: var(--muted); font-size: 12px; }
+
+/* Pitch day (Settings > Hackathon): full-screen stage view, drawn on <body> above the dashboard */
+.pitch { position: fixed; inset: 0; z-index: 1000; display: grid; grid-template-rows: auto 1fr auto; gap: 14px; padding: 18px 22px; background: #0d1110; color: #f2f5f3; font-family: var(--font); }
+.pitch-head { display: flex; align-items: center; gap: 16px; }
+.pitch-head > div { display: grid; gap: 2px; margin-right: auto; }
+.pitch-head strong { font-family: var(--display); font-size: 20px; }
+.pitch-head span { color: #a7b3ae; font-size: 14px; }
+.pitch-live { padding: 4px 12px; border-radius: 999px; background: #c62828; color: #fff !important; font-size: 13px !important; font-weight: 700; }
+.pitch-clock { min-width: 64px; font-family: var(--display); font-size: 30px; font-variant-numeric: tabular-nums; text-align: right; }
+.pitch-close { display: grid; place-items: center; width: 40px; height: 40px; border: 1px solid #2c3532; border-radius: 12px; background: transparent; color: inherit; cursor: pointer; }
+.pitch-close:hover, .pitch-close:focus-visible { background: #1c2422; }
+.pitch-panes { position: relative; display: grid; grid-template-columns: 1fr 1fr; gap: 14px; min-height: 0; }
+.pitch-pane { position: relative; margin: 0; min-height: 0; border-radius: 14px; overflow: hidden; background: #000; }
+.pitch-pane video { width: 100%; height: 100%; object-fit: contain; display: block; }
+.pitch-pane video[hidden] { display: none; }
+.pitch-pane figcaption { position: absolute; top: 10px; left: 10px; padding: 3px 10px; border-radius: 8px; background: rgba(0, 0, 0, .6); font-size: 13px; font-weight: 600; }
+.pitch-end { position: absolute; inset: 0; display: grid; place-content: center; gap: 6px; text-align: center; border-radius: 14px; background: rgba(13, 17, 16, .82); }
+.pitch-end[hidden] { display: none; }
+.pitch-end strong { font-family: var(--display); font-size: 28px; }
+.pitch-end span { color: #a7b3ae; }
+.pitch-log { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; max-height: 22vh; overflow: auto; font-size: 15px; }
+.pitch-log li { display: flex; gap: 12px; }
+.pitch-log time { color: #7d8a85; font-variant-numeric: tabular-nums; }
+.pitch-log .ok span { color: #7bd88f; }
+.pitch-log .bad span { color: #ff8a80; }
+.pitch-log .warn span { color: #ffd27a; }
+@media (max-width: 760px) { .pitch-panes { grid-template-columns: 1fr; } }
