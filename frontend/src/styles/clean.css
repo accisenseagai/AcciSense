@@ -3625,3 +3625,39 @@ body.depth-ui .camera-pin { box-shadow: 0 1px 0 rgba(255, 255, 255, .45) inset, 
 .pitch-pane.is-switch::after { content: "Switching camera…"; position: absolute; inset: 0; display: grid; place-items: center; background: #000; color: #fff; font-weight: 700; animation: pitch-switch .8s ease-out forwards; pointer-events: none; }
 @keyframes pitch-switch { 0%, 50% { opacity: 1; } 100% { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .pitch-pane.is-switch::after { animation-duration: .01s; } }
+
+/* Pitch day calling card: detected -> phones compared by distance -> calling the nearest */
+.pitch-call { position: absolute; left: 50%; bottom: 18px; z-index: 2; width: min(780px, calc(100% - 24px)); transform: translateX(-50%); animation: pitch-call-pop .35s ease-out; pointer-events: none; }
+.pitch-call-box { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 14px 20px; padding: 22px 24px; border: 1px solid #2c3532; border-radius: 18px; background: rgba(13, 17, 16, .94); box-shadow: 0 18px 48px rgba(0, 0, 0, .45); }
+.pitch-call-text { display: grid; gap: 2px; }
+.pitch-call-title { font-family: var(--display); font-size: clamp(22px, 2.4vw, 32px); }
+.pitch-call-sub { color: #a7b3ae; font-size: clamp(14px, 1.3vw, 17px); }
+.pitch-call-ring { position: relative; display: grid; place-items: center; width: 68px; height: 68px; border-radius: 50%; background: #c62828; color: #fff; }
+.pitch-call-ring::before, .pitch-call-ring::after { content: ""; position: absolute; inset: 0; border-radius: 50%; border: 2px solid currentColor; opacity: 0; animation: pitch-ring 1.6s ease-out infinite; }
+.pitch-call-ring::after { animation-delay: .8s; }
+.pitch-call[data-stage="detect"] .pitch-call-ring svg { animation: pitch-shake .5s ease-in-out infinite; }
+.pitch-call[data-stage="rank"] .pitch-call-ring { background: #455a64; }
+.pitch-call[data-stage="calling"] .pitch-call-ring { background: #2e7d32; }
+.pitch-call[data-stage="calling"] .pitch-call-ring svg { animation: pitch-shake .35s ease-in-out infinite; }
+.pitch-call[data-stage="sent"] .pitch-call-ring { background: #2e7d32; }
+.pitch-call[data-stage="failed"] .pitch-call-ring { background: #8d3a2f; }
+.pitch-call[data-stage="sent"] .pitch-call-ring::before, .pitch-call[data-stage="sent"] .pitch-call-ring::after,
+.pitch-call[data-stage="failed"] .pitch-call-ring::before, .pitch-call[data-stage="failed"] .pitch-call-ring::after { animation: none; }
+.pitch-call-phones { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; margin: 0; padding: 0; list-style: none; }
+.pitch-call-phones:empty { display: none; }
+.pitch-call-phones li { position: relative; display: grid; grid-template-columns: auto 1fr; gap: 0 8px; align-items: center; padding: 10px 12px; border: 1px solid #2c3532; border-radius: 12px; background: #151b19; opacity: 0; animation: pitch-call-in .3s ease-out forwards, pitch-scan 1.35s ease-in-out 1; animation-delay: calc(var(--i) * .45s), calc(var(--i) * .45s); transition: opacity .3s, border-color .3s, background .3s, transform .3s; }
+.pitch-call-phones li b { font-size: 16px; }
+.pitch-call-phones li small { grid-column: 2; color: #a7b3ae; font-size: 13px; font-variant-numeric: tabular-nums; }
+.pitch-call-phone { grid-row: span 2; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: #1f2826; color: #a7b3ae; }
+.pitch-call-phones li.is-pick { border-color: #7bd88f; background: #16301d; transform: scale(1.04); }
+.pitch-call-phones li.is-pick .pitch-call-phone { background: #2e7d32; color: #fff; }
+.pitch-call-phones li.is-out { opacity: .35 !important; }
+@keyframes pitch-call-in { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+@keyframes pitch-call-pop { from { opacity: 0; transform: translate(-50%, 12px); } to { opacity: 1; transform: translateX(-50%); } }
+@keyframes pitch-ring { from { transform: scale(1); opacity: .7; } to { transform: scale(1.7); opacity: 0; } }
+@keyframes pitch-shake { 0%, 100% { transform: rotate(0); } 25% { transform: rotate(-14deg); } 75% { transform: rotate(14deg); } }
+@keyframes pitch-scan { 0%, 100% { border-color: #2c3532; } 50% { border-color: #ffd27a; } }
+@media (prefers-reduced-motion: reduce) {
+  .pitch-call, .pitch-call-phones li { animation-duration: .01s !important; animation-delay: 0s !important; }
+  .pitch-call-ring::before, .pitch-call-ring::after, .pitch-call-ring svg { animation: none !important; }
+}

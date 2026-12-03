@@ -123,6 +123,7 @@
     recordStop: '<rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" stroke="none"/>',
     fullscreen: '<path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3"/>',
     check: '<path d="m5 12 4 4L19 6"/>',
+    phone: '<path d="M13.832 16.568a1 1 0 0 0 1.213-.303l.355-.465A2 2 0 0 1 17 15h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2A18 18 0 0 1 2 4a2 2 0 0 1 2-2h3a2 2 0 0 1 2 2v3a2 2 0 0 1-.8 1.6l-.468.351a1 1 0 0 0-.292 1.233 14 14 0 0 0 6.392 6.384"/>',
     alert: '<path d="M10.3 3.9 2.8 17a2 2 0 0 0 1.7 3h15a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4m0 4h.01"/>',
     clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
     filter: '<path d="M4 6h16M7 12h10m-7 6h4"/>',
@@ -1944,11 +1945,48 @@
     if (!demoPhoneSlots().some((p) => p?.active)) { pitchLog("No demo phones saved: the alert goes to the test numbers", "warn"); return; }
     await placeDemoPhones(cam);
     await window.ACCISENSE_DATA.alerts({ action: "routes", camera_ids: [pitch.cameraId] }).catch(() => {});
+    if (pitch) pitch.rank = await window.ACCISENSE_DATA.nearestResponders(pitch.cameraId, 3).catch(() => []);   // what the calling card shows
+  }
+  // Calling card over the panes: 1 accident detected, contacting; 2 the 3 nearest phones compared by distance (the same
+  // nearest_responders ranking the alert uses); 3 "Calling" on the phone the alert function really picked, shown once its
+  // Twilio call was placed, so the phone rings while the card says so.
+  const pitchWait = (ms) => new Promise((ok) => setTimeout(ok, ms));
+  function pitchCall() {
+    const card = Object.assign(document.createElement("div"), { className: "pitch-call" });
+    card.dataset.stage = "detect";
+    card.innerHTML = `<div class="pitch-call-box" role="status" aria-live="assertive"><span class="pitch-call-ring">${icon("phone", 28)}</span><div class="pitch-call-text"><strong class="pitch-call-title">Accident detected</strong><span class="pitch-call-sub">Contacting the nearest responder…</span></div><ol class="pitch-call-phones"></ol></div>`;
+    $(".pitch-panes", pitch.el).append(card);
+    const set = (stage, title, sub) => { card.dataset.stage = stage; $(".pitch-call-title", card).textContent = title; $(".pitch-call-sub", card).textContent = sub; };
+    const dist = (r) => r.by_road ? `${r.distance_km.toFixed(1)} km by road` : `${r.straight_km.toFixed(1)} km away`;
+    let rank = [];
+    const ranked = (async () => {
+      await pitchWait(1500);
+      rank = (pitch?.rank?.length ? pitch.rank : demoPhoneSlots().map((p, i) => p?.active && { ...p, straight_km: i + 1 }).filter(Boolean)).slice(0, 3);
+      if (!rank.length) return;
+      set("rank", "Finding the nearest phone", `Comparing ${rank.length} responders by distance`);
+      $(".pitch-call-phones", card).innerHTML = rank.map((r, i) => `<li style="--i:${i}"><span class="pitch-call-phone">${icon("phone", 16)}</span><b>${escapeHtml(r.name)}</b><small>${escapeHtml(dist(r))}</small></li>`).join("");
+      await pitchWait(900 + rank.length * 450);
+    })();
+    const pick = (name) => $$(".pitch-call-phones li", card).forEach((li, i) => li.classList.add(rank[i]?.name === name ? "is-pick" : "is-out"));
+    return {
+      async done(r) {
+        await ranked;
+        if (!card.isConnected) return;
+        pick(r.responder);
+        const hit = rank.find((x) => x.name === r.responder), tail = String(hit?.hotline || "").slice(-4);
+        if (!r.responder) set("failed", "No responder in range", "The alert went to the test numbers");
+        else if (r.called?.ok) set("calling", `Calling ${r.responder}`, `${tail ? `•••• ${tail} · ` : ""}${hit ? `${dist(hit)} · ` : ""}ringing now`);
+        else if (r.called) set("failed", `Call to ${r.responder} failed`, r.called.error || "Twilio did not place the call");
+        else set("sent", `Alert sent to ${r.responder}`, (r.results || []).some((x) => x.ok) ? "Text message sent" : "No call for this alert");
+      },
+      async failed(message) { await ranked; if (card.isConnected) set("failed", "Alert not sent", message); }
+    };
   }
   async function pitchFile() {
     const at = new Date(), pad = (n) => String(n).padStart(2, "0"), abs = (path) => new URL(path, location.href).href;
     const cam = getCamera(PITCH.camera) || {};
     pitchLog("Accident detected: car hits a motorcyclist, severity CRITICAL", "bad");
+    const call = pitchCall();
     try {
       if (!(await pitch.setup)) { pitchLog("Retrying setup"); await pitchSetup(cam); }   // a network blip at 0:00 must not cost the alert
       const id = `TEST-PITCH-${pitch.stamp}`;
@@ -1965,8 +2003,10 @@
       pitchLog(`Nearest responder: ${r.responder || "none in range"}`);
       for (const x of r.results || []) pitchLog(x.ok ? "Alert text sent" : `Text not sent: ${x.error || "failed"}`, x.ok ? "ok" : "bad");
       if (r.called) pitchLog(r.called.ok ? `Calling ${r.responder}` : `Call failed: ${r.called.error || "failed"}`, r.called.ok ? "ok" : "bad");
+      call.done(r);
     } catch (error) {
       pitchLog(`Alert not sent: ${error.message}`, "bad");
+      call.failed(error.message);
     }
   }
   function pitchStart() {
