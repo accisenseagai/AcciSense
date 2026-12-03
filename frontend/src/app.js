@@ -322,10 +322,6 @@
   function pageHeading(title, action = "") {
     return `<div class="page-heading"><div><div class="breadcrumb"><span>${escapeHtml(MOCKS.workspaceName)}</span>${icon("chevronRight", 13)}<span class="breadcrumb-current">${escapeHtml(title)}</span></div><h1>${escapeHtml(title)}</h1></div>${action ? `<div class="page-heading-actions">${action}</div>` : ""}</div>`;
   }
-  function locationOptions(placeholder = "Select a monitoring area") {
-    return `<option value="">${escapeHtml(placeholder)}</option>${state.locations.map((location) => `<option value="${escapeHtml(location.name)}">${escapeHtml(location.name)}</option>`).join("")}`;
-  }
-
   const classPart = (v) => String(v).toLowerCase().replace(/\s+/g, "-").replace(/[^a-z0-9-]/g, "");   // DB text inside class="": never a quote
   function severityPill(severity) { return `<span class="severity-pill severity-${classPart(severity)}"><i></i>${escapeHtml(severity)}</span>`; }
   function statusPill(status) { return `<span class="status-pill status-${classPart(status)}"><i></i>${escapeHtml(status)}</span>`; }
@@ -2787,7 +2783,7 @@
         <div class="modal-header"><div><span class="modal-kicker">Local camera fixture</span><h2 id="modal-title">Set up a camera</h2></div><button class="icon-button" data-action="close-modal" aria-label="Close dialog">${icon("close", 18)}</button></div>
         <form id="camera-form" novalidate>
           <label class="form-field">Camera name<input name="name" type="text" maxlength="80" placeholder="e.g. Central Avenue · Northbound" required/><small class="field-error" data-error="name" role="alert"></small></label>
-          <label class="form-field">Location / area<select name="location" required>${locationOptions()}</select>${icon("chevron", 13)}<small class="field-error" data-error="location" role="alert"></small></label>
+          <label class="form-field">Location / area<input name="location" list="cam-area-list" maxlength="120" placeholder="Type any place, e.g. Makati, EDSA" required autocomplete="off"/><datalist id="cam-area-list">${state.locations.map((l) => `<option value="${escapeHtml(l.name)}"></option>`).join("")}</datalist><small class="field-error" data-error="location" role="alert"></small></label>
           <label class="form-field">IP address or RTSP address<input name="endpointAddress" type="text" maxlength="240" placeholder="192.168.1.25 or rtsp://camera.local/stream" required autocomplete="off"/><small class="field-error" data-error="endpointAddress" role="alert"></small></label>
           <div class="camera-setup-note">This adds an offline fixture to this session. The address stays in local page state; no connection is attempted.</div>
           <div class="modal-actions"><button type="button" class="button button-secondary" data-action="close-modal">Cancel</button><button type="submit" class="button button-primary">Add camera ${icon("arrow", 14)}</button></div>
@@ -2871,7 +2867,7 @@
       <form id="camera-edit-form" novalidate>
         ${camera ? "" : `<label class="form-field">Camera ID<input name="camera_id" maxlength="32" placeholder="CAM-009" required autocomplete="off"/><small class="field-hint">Use the same ID as the detector, so its alerts land on this camera.</small><small class="field-error" data-error="camera_id" role="alert"></small></label>`}
         <label class="form-field">Camera name<input name="name" maxlength="80" value="${escapeHtml(camera?.name || "")}" placeholder="e.g. Rizal Avenue · northbound" required/><small class="field-error" data-error="name" role="alert"></small></label>
-        <div class="form-pair"><label class="form-field">Area<select name="location">${places.map((name) => `<option ${name === camera?.location ? "selected" : ""}>${escapeHtml(name)}</option>`).join("")}</select>${icon("chevron", 13)}</label>
+        <div class="form-pair"><label class="form-field">Area<input name="location" list="cam-area-list" maxlength="120" value="${escapeHtml(camera?.location || "")}" placeholder="Type any place, e.g. Makati, EDSA" autocomplete="off"/><datalist id="cam-area-list">${places.map((name) => `<option value="${escapeHtml(name)}"></option>`).join("")}</datalist><small class="field-hint">Pick a saved area or type a new one.</small></label>
         <label class="form-field">Status<select name="status">${["live", "maintenance", "offline"].map((v) => `<option value="${v}" ${v === status ? "selected" : ""}>${titleCase(v)}</option>`).join("")}</select>${icon("chevron", 13)}</label></div>
         <label class="form-field">Camera RTSP address or YouTube live link<input name="rtsp_url" maxlength="500" value="${escapeHtml(state.cameraSources[camera?.id]?.rtsp_url || "")}" placeholder="rtsp://user:password@192.168.1.64:554/Streaming/Channels/101 or https://www.youtube.com/watch?v=…" autocomplete="off" spellcheck="false"/><small class="field-hint">${state.alertSettings?.stream_gateway_url || state.gateways.length ? "The camera gateway picks it up within about 10 seconds and fills in the stream address below. A YouTube link must be a live stream: public traffic cameras work." : "Needs the camera gateway running next to the cameras: see Settings › Integrations › Camera gateway."} Only admins can see this address.</small><small class="field-error" data-error="rtsp_url" role="alert"></small></label>
         ${state.gateways.length > 1 || camera?.gatewayId ? `<label class="form-field">Gateway<select name="gateway_id"><option value="">Automatic: the primary gateway${primaryGateway() ? ` (${escapeHtml(primaryGateway().name)})` : ""}</option>${state.gateways.map((g) => `<option value="${escapeHtml(g.id)}" ${g.id === camera?.gatewayId ? "selected" : ""}>${escapeHtml(g.name)}${g.platform ? ` · ${OS_NAME[g.platform] || g.platform}` : ""}${g.is_primary ? " · primary" : ""}</option>`).join("")}</select>${icon("chevron", 13)}<small class="field-hint">The PC that relays this camera and runs the accident AI on it. Pick the one on the camera's network (an RTSP camera) or with spare capacity (a YouTube stream).</small></label>` : ""}
@@ -2906,7 +2902,7 @@
   async function saveCamera(form) {
     const f = form.elements;
     const editing = state.cameraEditId;
-    const row = { name: f.name.value.trim(), location: f.location.value, status: f.status.value, stream_url: f.stream_url.value.trim() || null,
+    const row = { name: f.name.value.trim(), location: f.location.value.trim() || null, status: f.status.value, stream_url: f.stream_url.value.trim() || null,
       ...(f.stream_ai_url ? { stream_ai_url: f.stream_ai_url.value.trim() || null } : {}),
       ...(f.detect_pedestrians ? { detect_pedestrians: f.detect_pedestrians.checked } : {}),
       ...(f.gateway_id ? { gateway_id: f.gateway_id.value || null } : {}) };
@@ -2921,7 +2917,8 @@
     };
     // the area's description and map position travel with it (also when an existing camera moves to another area)
     const area = state.locations.find((l) => l.name === row.location);
-    if (area && (!editing || getCamera(editing)?.location !== row.location)) Object.assign(row, { location_description: area.description || null, x: area.x ?? null, y: area.y ?? null });
+    // a typed new area has no saved description: drop the old area's, the map position comes from lat/lng
+    if (!editing || getCamera(editing)?.location !== row.location) Object.assign(row, { location_description: area?.description || null, x: area?.x ?? null, y: area?.y ?? null });
     if (!editing) {
       row.id = f.camera_id.value.trim();   // not "id": a field named id would shadow form.id
       errors.camera_id = !/^[A-Za-z0-9_-]{2,32}$/.test(row.id) ? "Use 2 to 32 letters, digits, - or _." : getCamera(row.id) ? "A camera with this ID already exists." : "";
