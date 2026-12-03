@@ -3661,3 +3661,31 @@ body.depth-ui .camera-pin { box-shadow: 0 1px 0 rgba(255, 255, 255, .45) inset, 
   .pitch-call, .pitch-call-phones li { animation-duration: .01s !important; animation-delay: 0s !important; }
   .pitch-call-ring::before, .pitch-call-ring::after, .pitch-call-ring svg { animation: none !important; }
 }
+
+/* Pitch day calling card map: radar at the crash, lines out to each phone, triangle between them */
+.pitch-call-map { grid-column: 1 / -1; height: clamp(200px, 32vh, 300px); border: 1px solid #2c3532; border-radius: 12px; overflow: hidden; background: #0d1110; }
+.pitch-call-map[hidden] { display: none; }
+.pitch-call-map .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(.8) contrast(.9) saturate(.6); }
+.pitch-call-map .leaflet-control-attribution { background: rgba(13, 17, 16, .7); color: #7d8a85; font-size: 10px; }
+.pitch-call-map .leaflet-control-attribution a { color: #a7b3ae; }
+.pc-range { stroke: #ffd27a; stroke-opacity: .45; stroke-width: 1.5; stroke-dasharray: 4 6; fill: #ffd27a; fill-opacity: .05; }
+.pc-sweep { display: block; border-radius: 50%; background: conic-gradient(from 0deg, rgba(255, 210, 122, .32), rgba(255, 210, 122, 0) 22%, rgba(255, 210, 122, 0)); animation: pc-spin 2.2s linear infinite; }
+.pc-crash { position: relative; display: block; width: 18px; height: 18px; border-radius: 50%; background: #e53935; border: 2px solid #fff; }
+.pc-crash i { position: absolute; inset: -2px; border-radius: 50%; border: 2px solid #e53935; animation: pitch-ring 1.6s ease-out infinite; }
+.pc-crash i + i { animation-delay: .8s; }
+.pc-line { stroke: #ffd27a; stroke-width: 2.5; stroke-dasharray: 7 7; fill: none; animation: pc-dash .7s linear infinite, pc-fade-in .4s ease-out; transition: stroke .3s, stroke-width .3s, opacity .3s; }
+.pc-line.is-pick { stroke: #7bd88f; stroke-width: 5; stroke-dasharray: none; animation: pc-fade-in .3s ease-out; }
+.pc-line.is-out { opacity: .2; }
+.pc-tri { stroke: #a7b3ae; stroke-opacity: .55; stroke-width: 1.5; stroke-dasharray: 2 6; fill: #a7b3ae; fill-opacity: .07; animation: pc-fade-in .6s ease-out; }
+.pc-phone { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: #1f2826; color: #fff; border: 2px solid #ffd27a; animation: pc-pop .35s ease-out; transition: background .3s, border-color .3s, opacity .3s, transform .3s; }
+.pc-phone.is-pick { background: #2e7d32; border-color: #7bd88f; transform: scale(1.25); }
+.pc-phone.is-out { opacity: .35; }
+.leaflet-tooltip.pc-tip { padding: 2px 8px; border: 1px solid #2c3532; border-radius: 8px; background: rgba(13, 17, 16, .9); color: #f2f5f3; font: 600 12px var(--font); box-shadow: none; }
+.leaflet-tooltip.pc-tip::before { display: none; }
+.leaflet-tooltip.pc-tip.is-pick { border-color: #7bd88f; color: #7bd88f; }
+.leaflet-tooltip.pc-tip.is-out { opacity: .4 !important; }
+@keyframes pc-spin { to { transform: rotate(360deg); } }
+@keyframes pc-dash { to { stroke-dashoffset: -14; } }
+@keyframes pc-fade-in { from { opacity: 0; } }
+@keyframes pc-pop { from { transform: scale(0); } }
+@media (prefers-reduced-motion: reduce) { .pc-sweep, .pc-line, .pc-crash i { animation: none !important; } }

@@ -1904,11 +1904,14 @@
   function demoPhoneSlots() {
     return [1, 2, 3].map((n) => (state.demoPhones || []).find((r) => r.name === `Demo Phone ${n}`) || null);
   }
-  // Phone n sits n km due north of the spot: one line, so the road ranking follows the 1 / 2 / 3 km order
-  const KM_PER_DEG_LAT = 111.32;
+  // Phone n sits n km from the spot, the three spread around it (north-east, south-east, west) so the Pitch day map shows
+  // them on all sides; the 1 / 2 / 3 km gaps keep the road ranking in that order on ordinary streets
+  const KM_PER_DEG_LAT = 111.32, DEMO_BEARINGS = [40, 160, 280];
   async function placeDemoPhones(spot) {
+    const kmPerDegLng = KM_PER_DEG_LAT * Math.cos(spot.lat * Math.PI / 180);
     for (const [i, p] of demoPhoneSlots().entries()) {
-      if (p?.active) await window.ACCISENSE_DATA.write("PATCH", "responders", `?id=eq.${p.id}`, { lat: spot.lat + (i + 1) / KM_PER_DEG_LAT, lng: spot.lng, updated_at: new Date().toISOString() }, "return=minimal");
+      const b = DEMO_BEARINGS[i] * Math.PI / 180, km = i + 1;
+      if (p?.active) await window.ACCISENSE_DATA.write("PATCH", "responders", `?id=eq.${p.id}`, { lat: spot.lat + km * Math.cos(b) / KM_PER_DEG_LAT, lng: spot.lng + km * Math.sin(b) / kmPerDegLng, updated_at: new Date().toISOString() }, "return=minimal");
     }
   }
   // ===== Pitch day (Settings > Hackathon): a fixed 35 s demo for the stage =====
@@ -1951,23 +1954,59 @@
   // nearest_responders ranking the alert uses); 3 "Calling" on the phone the alert function really picked, shown once its
   // Twilio call was placed, so the phone rings while the card says so.
   const pitchWait = (ms) => new Promise((ok) => setTimeout(ok, ms));
-  function pitchCall() {
+  // The card's map: crash spot with a radar sweep, a line out to each phone as it is compared, the triangle between the
+  // phones, then the chosen line turns green. Positions are the real ones from the database. Shows nothing without Leaflet.
+  function pitchMap(host, spot, rank) {
+    const L = window.L, pts = rank.filter((r) => r.lat != null && r.lng != null);
+    if (!L || spot?.lat == null || spot?.lng == null || !pts.length) return null;
+    host.hidden = false;
+    const map = L.map(host, { zoomControl: false, dragging: false, scrollWheelZoom: false, doubleClickZoom: false, boxZoom: false, keyboard: false, touchZoom: false });
+    map.attributionControl.setPrefix(false);
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>' }).addTo(map);
+    const at = [spot.lat, spot.lng], ll = pts.map((r) => [r.lat, r.lng]);
+    map.fitBounds(L.latLngBounds([at, ...ll]), { padding: [34, 34] });
+    const far = ll.reduce((a, b) => (map.distance(at, b) > map.distance(at, a) ? b : a));
+    const px = Math.round(map.latLngToLayerPoint(at).distanceTo(map.latLngToLayerPoint(far)) * 1.1);
+    L.circle(at, { radius: map.distance(at, far) * 1.1, className: "pc-range", interactive: false }).addTo(map);
+    L.marker(at, { icon: L.divIcon({ className: "", html: `<span class="pc-sweep" style="width:${2 * px}px;height:${2 * px}px"></span>`, iconSize: [2 * px, 2 * px], iconAnchor: [px, px] }), interactive: false, keyboard: false }).addTo(map);
+    L.marker(at, { icon: L.divIcon({ className: "", html: '<span class="pc-crash"><i></i><i></i></span>', iconSize: [18, 18], iconAnchor: [9, 9] }), interactive: false, keyboard: false, zIndexOffset: 500 }).addTo(map);
+    const dist = (r) => r.by_road ? `${r.distance_km.toFixed(1)} km` : `${r.straight_km.toFixed(1)} km`;
+    const items = pts.map((r, i) => {
+      const line = L.polyline([at, [r.lat, r.lng]], { className: "pc-line", interactive: false });
+      const dot = L.marker([r.lat, r.lng], { icon: L.divIcon({ className: "", html: `<span class="pc-phone">${icon("phone", 12)}</span>`, iconSize: [26, 26], iconAnchor: [13, 13] }), interactive: false, keyboard: false })
+        .bindTooltip(`${escapeHtml(r.name)} · ${dist(r)}`, { permanent: true, direction: "top", offset: [0, -14], className: "pc-tip" });
+      setTimeout(() => { if (host.isConnected) { line.addTo(map); dot.addTo(map); } }, i * 450);
+      return { name: r.name, line, dot };
+    });
+    if (ll.length > 2) setTimeout(() => { if (host.isConnected) L.polygon(ll, { className: "pc-tri", interactive: false }).addTo(map).bringToBack(); }, ll.length * 450);
+    return {
+      pick(name) {
+        for (const it of items) {
+          const cls = it.name === name ? "is-pick" : "is-out";
+          [it.line.getElement(), it.dot.getElement(), it.dot.getTooltip()?.getElement()].forEach((el) => el?.classList.add(cls));
+          if (it.name === name) it.line.bringToFront();
+        }
+      }
+    };
+  }
+  function pitchCall(spot) {
     const card = Object.assign(document.createElement("div"), { className: "pitch-call" });
     card.dataset.stage = "detect";
-    card.innerHTML = `<div class="pitch-call-box" role="status" aria-live="assertive"><span class="pitch-call-ring">${icon("phone", 28)}</span><div class="pitch-call-text"><strong class="pitch-call-title">Accident detected</strong><span class="pitch-call-sub">Contacting the nearest responder…</span></div><ol class="pitch-call-phones"></ol></div>`;
+    card.innerHTML = `<div class="pitch-call-box" role="status" aria-live="assertive"><span class="pitch-call-ring">${icon("phone", 28)}</span><div class="pitch-call-text"><strong class="pitch-call-title">Accident detected</strong><span class="pitch-call-sub">Contacting the nearest responder…</span></div><div class="pitch-call-map" hidden></div><ol class="pitch-call-phones"></ol></div>`;
     $(".pitch-panes", pitch.el).append(card);
     const set = (stage, title, sub) => { card.dataset.stage = stage; $(".pitch-call-title", card).textContent = title; $(".pitch-call-sub", card).textContent = sub; };
     const dist = (r) => r.by_road ? `${r.distance_km.toFixed(1)} km by road` : `${r.straight_km.toFixed(1)} km away`;
-    let rank = [];
+    let rank = [], map = null;
     const ranked = (async () => {
       await pitchWait(1500);
       rank = (pitch?.rank?.length ? pitch.rank : demoPhoneSlots().map((p, i) => p?.active && { ...p, straight_km: i + 1 }).filter(Boolean)).slice(0, 3);
       if (!rank.length) return;
-      set("rank", "Finding the nearest phone", `Comparing ${rank.length} responders by distance`);
+      set("rank", "Finding the nearest phone", `Triangulating ${rank.length} responders by road distance`);
       $(".pitch-call-phones", card).innerHTML = rank.map((r, i) => `<li style="--i:${i}"><span class="pitch-call-phone">${icon("phone", 16)}</span><b>${escapeHtml(r.name)}</b><small>${escapeHtml(dist(r))}</small></li>`).join("");
-      await pitchWait(900 + rank.length * 450);
+      try { map = pitchMap($(".pitch-call-map", card), spot, rank); } catch { map = null; }   // a map problem must never stop the call card
+      await pitchWait((map ? 1500 : 900) + rank.length * 450);
     })();
-    const pick = (name) => $$(".pitch-call-phones li", card).forEach((li, i) => li.classList.add(rank[i]?.name === name ? "is-pick" : "is-out"));
+    const pick = (name) => { $$(".pitch-call-phones li", card).forEach((li, i) => li.classList.add(rank[i]?.name === name ? "is-pick" : "is-out")); map?.pick(name); };
     return {
       async done(r) {
         await ranked;
@@ -1986,7 +2025,7 @@
     const at = new Date(), pad = (n) => String(n).padStart(2, "0"), abs = (path) => new URL(path, location.href).href;
     const cam = getCamera(PITCH.camera) || {};
     pitchLog("Accident detected: car hits a motorcyclist, severity CRITICAL", "bad");
-    const call = pitchCall();
+    const call = pitchCall(cam);
     try {
       if (!(await pitch.setup)) { pitchLog("Retrying setup"); await pitchSetup(cam); }   // a network blip at 0:00 must not cost the alert
       const id = `TEST-PITCH-${pitch.stamp}`;
